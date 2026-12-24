@@ -1,0 +1,411 @@
+//! With DATABASE_URL set to a test PostgreSQL server allowing CREATEDB, run
+//! `cargo test --locked --test knowledge -- --ignored`. SQLx isolates each test.
+#![cfg(feature = "server")]
+
+use fridica_scholar::knowledge::{
+    AuthorInput, Decision, Error, ExternalItem, Filter, Match, PaperInput, Result, Status, Store,
+};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+fn paper(doi: &str) -> PaperInput {
+    PaperInput {
+        title: "Jupiter winds".into(),
+        year: Some(2025),
+        journal: None,
+        doi: Some(doi.into()),
+        arxiv_id: None,
+        bibcode: None,
+        external: None,
+    }
+}
+
+fn item(library: &str, collection: &str, tag: &str) -> ExternalItem {
+    ExternalItem {
+        manager: "Zotero".into(),
+        library: library.into(),
+        key: "ABC12345".into(),
+        version: 1,
+        modified_at: None,
+        expected_revision: None,
+        collections: vec![collection.into()],
+        tags: vec![tag.into()],
+    }
+}
+
+fn profile(name: &str) -> AuthorInput {
+    AuthorInput {
+        id: None,
+        name: name.into(),
+        orcid: None,
+        aliases: vec![],
+    }
+}
+
+fn decision(status: Status, expected_revision: i64) -> Decision {
+    Decision {
+        status,
+        expected_revision,
+        evidence: None,
+    }
+}
+
+async fn ids(store: &Store, filter: Filter) -> Result<Vec<Uuid>> {
+    Ok(store
+        .papers(filter)
+        .await?
+        .into_iter()
+        .map(|p| p.id)
+        .collect())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires PostgreSQL"]
+async fn concurrent_imports_and_workers_survive_reconnect(pool: PgPool) -> Result<()> {
+    let store = Store::from_pool(pool.clone());
+    store.migrate().await?;
+    let mut input = paper("https://doi.org/10.1000/WINDS");
+    input.external = Some(item("group:1", "C1", "read"));
+    let mut retry = input.clone();
+    retry.doi = Some("10.1000/winds".into());
+    let (first, second) = tokio::try_join!(
+        store.import(input.clone(), "client-a"),
+        store.import(retry, "client-b")
+    )?;
+    assert_eq!(first.id, second.id);
+    assert_eq!(first.external_items.len(), 1);
+    assert_eq!(first.versions.len(), 1);
+    assert_eq!(store.history(first.id).await?.len(), 1);
+
+    let search = |word: &str| Filter {
+        text: Some(word.into()),
+        ..Filter::default()
+    };
+    assert!(ids(&store, search("winds")).await?.is_empty());
+    let options = pool.connect_options();
+    pool.close().await;
+    let reopened = PgPool::connect_with((*options).clone()).await?;
+    let store = Store::from_pool(reopened.clone());
+    store.migrate().await?;
+    let (a, b) = tokio::try_join!(store.index_pending(), store.index_pending())?;
+    assert_eq!(a + b, 1);
+    assert_eq!(ids(&store, search("winds")).await?, [first.id]);
+    store.import(input.clone(), "retry").await?;
+    assert_eq!(store.index_pending().await?, 0);
+    assert_eq!(store.history(first.id).await?.len(), 1);
+
+    input.title = "Jupiter clouds".into();
+    input.external.as_mut().unwrap().version += 1;
+    assert_eq!(store.import(input, "edit").await?.id, first.id);
+    assert_eq!(store.index_pending().await?, 1);
+    assert!(ids(&store, search("winds")).await?.is_empty());
+    assert_eq!(ids(&store, search("clouds")).await?, [first.id]);
+    reopened.close().await;
+    Ok(())
+}
+
+#[sqlx::test]
+#[ignore = "requires PostgreSQL"]
+async fn preprint_versions_and_publication_share_a_paper(pool: PgPool) -> Result<()> {
+    let store = Store::from_pool(pool);
+    let mut draft = paper("10.48550/arXiv.2501.12345v1");
+    draft.external = Some(item("user:1", "drafts", "read"));
+    let first = store.import(draft.clone(), "reader").await?;
+    assert_eq!(first.arxiv_id.as_deref(), Some("2501.12345"));
+    assert_eq!(first.doi, None);
+    let mut publication = paper("10.1000/winds");
+    publication.title = "Published winds".into();
+    publication.arxiv_id = Some("arXiv:2501.12345v2".into());
+    publication.bibcode = Some("2025PSJ.....6..109S".into());
+    publication.external = Some(item("group:1", "papers", "published"));
+    let published = store.import(publication.clone(), "editor").await?;
+    assert_eq!(published.id, first.id);
+    assert_eq!(published.doi, publication.doi);
+    assert_eq!(published.bibcode, publication.bibcode);
+    assert_eq!(published.external_items.len(), 2);
+    let mut preprints: Vec<_> = published
+        .versions
+        .iter()
+        .filter(|v| v.kind == "preprint")
+        .map(|v| v.identifier.as_str())
+        .collect();
+    preprints.sort_unstable();
+    assert_eq!(preprints, ["2501.12345v1", "2501.12345v2"]);
+    draft.external.as_mut().unwrap().version += 1;
+    assert_eq!(
+        store.import(draft, "reader").await?.title,
+        publication.title
+    );
+    assert_eq!(ids(&store, Filter::default()).await?, [first.id]);
+    Ok(())
+}
+
+#[sqlx::test]
+#[ignore = "requires PostgreSQL"]
+async fn conflicting_item_versions_and_identifiers_are_atomic(pool: PgPool) -> Result<()> {
+    let store = Store::from_pool(pool);
+    let mut input = paper("10.1000/one");
+    input.external = Some(item("group:1", "papers", "read"));
+    let first = store.import(input.clone(), "reader").await?;
+    let other = store.import(paper("10.1000/two"), "reader").await?;
+    assert_ne!(other.id, first.id);
+    assert_eq!(store.index_pending().await?, 2);
+    input.title = "Divergent edit".into();
+    for version in [0, 1] {
+        input.external.as_mut().unwrap().version = version;
+        assert!(matches!(
+            store.import(input.clone(), "reader").await,
+            Err(Error::Conflict(_))
+        ));
+    }
+    input.external.as_mut().unwrap().version = 2;
+    for doi in ["10.1000/two", "10.1000/new"] {
+        input.doi = Some(doi.into());
+        assert!(matches!(
+            store.import(input.clone(), "reader").await,
+            Err(Error::Conflict(_))
+        ));
+    }
+    let stored = store.paper(first.id).await?;
+    assert_eq!(stored.title, first.title);
+    assert_eq!(stored.external_items[0].version, 1);
+    assert!(store.paper(other.id).await?.external_items.is_empty());
+    assert_eq!(store.history(first.id).await?.len(), 1);
+    assert_eq!(store.index_pending().await?, 0);
+    Ok(())
+}
+
+#[sqlx::test]
+#[ignore = "requires PostgreSQL"]
+async fn author_profile_retries_respect_orcid_and_namesakes(pool: PgPool) -> Result<()> {
+    let store = Store::from_pool(pool);
+    let mut input = profile("J. Smith");
+    input.id = Some(Uuid::new_v4());
+    input.orcid = Some("https://orcid.org/0000-0002-1825-0097".into());
+    input.aliases = vec!["Smith, J.".into(), " Smith, J. ".into()];
+    let author = store.create_author(input.clone(), "curator").await?;
+    assert_eq!(Some(author.id), input.id);
+    assert_eq!(author.aliases, ["Smith, J."]);
+    assert_eq!(author.orcid.as_deref(), Some("0000-0002-1825-0097"));
+    input.orcid = Some("0000000218250097".into());
+    assert_eq!(
+        store.create_author(input.clone(), "retry").await?.id,
+        author.id
+    );
+    input.id = None;
+    assert_eq!(
+        store.create_author(input.clone(), "retry").await?.id,
+        author.id
+    );
+    let other = store.create_author(profile("J. Smith"), "curator").await?;
+    assert_ne!(author.id, other.id);
+    input.id = Some(other.id);
+    assert!(matches!(
+        store.create_author(input, "curator").await,
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(store.authors().await?.len(), 2);
+    assert_eq!(store.history(author.id).await?.len(), 1);
+    Ok(())
+}
+
+#[sqlx::test]
+#[ignore = "requires PostgreSQL"]
+async fn decisions_preserve_evidence_and_protect_human_corrections(pool: PgPool) -> Result<()> {
+    let store = Store::from_pool(pool);
+    let p = store.import(paper("10.1000/one"), "reader").await?.id;
+    let a = store.create_author(profile("River"), "reader").await?.id;
+    let by_author = || Filter {
+        author_ids: vec![a],
+        ..Filter::default()
+    };
+    let mut suggestion = decision(Status::Suggested, 0);
+    assert!(matches!(
+        store.decide(p, a, suggestion.clone(), "bot").await,
+        Err(Error::Invalid(_))
+    ));
+    suggestion.evidence = Some("Matching alias".into());
+    store.decide(p, a, suggestion.clone(), "bot").await?;
+    assert_eq!(
+        store
+            .decide(p, a, suggestion.clone(), "bot")
+            .await?
+            .revision,
+        1
+    );
+    let mut different = suggestion.clone();
+    different.evidence = Some("Different source".into());
+    assert!(matches!(
+        store.decide(p, a, different, "bot").await,
+        Err(Error::Conflict(_))
+    ));
+    assert!(ids(&store, by_author()).await?.is_empty());
+    let reject = decision(Status::Rejected, 1);
+    store.decide(p, a, reject.clone(), "reader").await?;
+    assert_eq!(store.decide(p, a, reject, "retry").await?.revision, 2);
+    suggestion.expected_revision = 2;
+    assert!(matches!(
+        store.decide(p, a, suggestion, "bot").await,
+        Err(Error::Conflict(_))
+    ));
+    assert!(ids(&store, by_author()).await?.is_empty());
+
+    store
+        .decide(p, a, decision(Status::Confirmed, 2), "editor")
+        .await?;
+    assert_eq!(ids(&store, by_author()).await?, [p]);
+    store
+        .decide(p, a, decision(Status::Unlinked, 3), "editor")
+        .await?;
+    assert!(matches!(
+        store
+            .decide(p, a, decision(Status::Confirmed, 2), "reader")
+            .await,
+        Err(Error::Conflict(_))
+    ));
+    assert!(ids(&store, by_author()).await?.is_empty());
+    let record = store.paper(p).await?;
+    assert_eq!(record.authors[0].status, Status::Unlinked);
+    assert_eq!(record.authors[0].revision, 4);
+    let history = store.history(p).await?;
+    assert_eq!(history.len(), 5);
+    assert_eq!(history[1]["actor"], "bot");
+    assert_eq!(history[1]["details"]["evidence"], "Matching alias");
+    assert_eq!(history[2]["details"]["link"]["status"], "rejected");
+    assert_eq!(history[3]["details"]["link"]["status"], "confirmed");
+    assert_eq!(history[4]["details"]["link"]["status"], "unlinked");
+    Ok(())
+}
+
+#[sqlx::test]
+#[ignore = "requires PostgreSQL"]
+async fn concurrent_first_decisions_allow_only_one_winner(pool: PgPool) -> Result<()> {
+    let store = Store::from_pool(pool);
+    let p = store.import(paper("10.1000/one"), "reader").await?.id;
+    let a = store.create_author(profile("River"), "reader").await?.id;
+    let decisions = tokio::join!(
+        store.decide(p, a, decision(Status::Confirmed, 0), "curator"),
+        store.decide(p, a, decision(Status::Rejected, 0), "reader")
+    );
+    let winner = match decisions {
+        (Ok(link), Err(Error::Conflict(_))) | (Err(Error::Conflict(_)), Ok(link)) => link,
+        unexpected => panic!("unexpected decisions {unexpected:?}"),
+    };
+    assert_eq!(winner.revision, 1);
+    assert_eq!(store.paper(p).await?.authors[0].status, winner.status);
+    assert_eq!(store.history(p).await?.len(), 2);
+    Ok(())
+}
+
+#[sqlx::test]
+#[ignore = "requires PostgreSQL"]
+async fn joint_query_combines_confirmed_authors_year_and_one_library_copy(
+    pool: PgPool,
+) -> Result<()> {
+    let store = Store::from_pool(pool);
+    let a = store.create_author(profile("River"), "reader").await?.id;
+    let b = store.create_author(profile("Sky"), "reader").await?.id;
+    let mut both = paper("10.1000/joint");
+    both.external = Some(item("user:1", "C1", "read"));
+    let joint = store.import(both.clone(), "reader").await?.id;
+    both.external = Some(item("group:1", "C2", "unread"));
+    store.import(both, "reader").await?;
+    let mut solo = paper("10.1000/solo");
+    solo.year = Some(2024);
+    let single = store.import(solo, "reader").await?.id;
+    for (p, author) in [(joint, a), (joint, b), (single, a)] {
+        store
+            .decide(p, author, decision(Status::Confirmed, 0), "reader")
+            .await?;
+    }
+    store
+        .decide(single, b, decision(Status::Rejected, 0), "reader")
+        .await?;
+    let joint_filter = || Filter {
+        author_ids: vec![a, b, a],
+        ..Filter::default()
+    };
+    assert_eq!(ids(&store, joint_filter()).await?, [joint]);
+    assert_eq!(
+        ids(
+            &store,
+            Filter {
+                mode: Match::Any,
+                ..joint_filter()
+            }
+        )
+        .await?,
+        [joint, single]
+    );
+    let copy = || Filter {
+        manager: Some("zotero".into()),
+        library: Some("user:1".into()),
+        collection: Some("C1".into()),
+        tag: Some("read".into()),
+        year_from: Some(2025),
+        year_to: Some(2025),
+        ..joint_filter()
+    };
+    assert_eq!(ids(&store, copy()).await?, [joint]);
+    for negative in [
+        Filter {
+            tag: Some("unread".into()),
+            ..copy()
+        },
+        Filter {
+            collection: Some("C2".into()),
+            ..copy()
+        },
+        Filter {
+            library: Some("group:1".into()),
+            ..copy()
+        },
+        Filter {
+            year_from: None,
+            year_to: Some(2024),
+            ..copy()
+        },
+        Filter {
+            year_from: Some(2026),
+            year_to: None,
+            ..copy()
+        },
+    ] {
+        assert!(ids(&store, negative).await?.is_empty());
+    }
+    Ok(())
+}
+
+#[sqlx::test]
+#[ignore = "requires PostgreSQL"]
+async fn offline_membership_changes_require_current_confirmation(pool: PgPool) -> Result<()> {
+    let store = Store::from_pool(pool);
+    let mut input = paper("10.1000/collection");
+    let mut copy = item("local/user", "one", "review");
+    copy.version = 0;
+    input.external = Some(copy);
+    let paper = store.import(input.clone(), "curator").await?;
+    input.external.as_mut().unwrap().collections = vec!["two".into()];
+    assert!(matches!(
+        store.import(input.clone(), "curator").await,
+        Err(Error::MembershipConflict(1))
+    ));
+    input.external.as_mut().unwrap().expected_revision = Some(1);
+    for _ in 0..2 {
+        let record = store.import(input.clone(), "curator").await?;
+        assert_eq!(record.external_items[0].collections, ["two"]);
+    }
+    input.external.as_mut().unwrap().collections = vec!["three".into()];
+    assert!(matches!(
+        store.import(input.clone(), "curator").await,
+        Err(Error::Conflict(_))
+    ));
+    input.external.as_mut().unwrap().expected_revision = Some(2);
+    input.title = "Attempted title change".into();
+    assert!(matches!(
+        store.import(input, "curator").await,
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(store.history(paper.id).await?.len(), 2);
+    Ok(())
+}

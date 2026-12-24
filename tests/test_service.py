@@ -1,0 +1,244 @@
+"""Opt-in live tests for the installed wheel and the debug Rust server.
+
+Set SCHOLAR_TEST_DATABASE_URL to opt in and PGHOST, PGPORT, PGUSER and
+PGPASSWORD for a disposable PostgreSQL server with CREATEDB privileges.
+Each test creates its own database and only runs migrations there.
+"""
+
+import json
+import os
+import re
+import secrets
+import select
+import shutil
+import signal
+import subprocess
+import unittest
+import uuid
+from contextlib import closing, contextmanager
+from http.client import HTTPConnection
+from pathlib import Path
+from urllib.parse import quote, urlsplit
+
+import fridica_scholar as scholar
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@unittest.skipUnless(os.environ.get("SCHOLAR_TEST_DATABASE_URL"), "requires PostgreSQL")
+class ServiceTests(unittest.TestCase):
+    def setUp(self):
+        name = "scholar_service_" + secrets.token_hex(12)
+        user = quote(os.environ["PGUSER"], safe="")
+        password = quote(os.environ["PGPASSWORD"], safe="")
+        host, port = os.environ["PGHOST"], int(os.environ["PGPORT"])
+        self.database = f"postgresql://{user}:{password}@{host}:{port}/{name}"
+        self.curator = secrets.token_hex(24)
+        self.agent = secrets.token_hex(24)
+        subprocess.run(["createdb", "-w", "--template=template0", name], check=True)
+        self.addCleanup(subprocess.run, ["dropdb", "-w", name], check=True)
+
+    @contextmanager
+    def server(self):
+        env = dict(
+            os.environ,
+            SCHOLAR_DATABASE_URL=self.database,
+            SCHOLAR_TOKEN=self.curator,
+            SCHOLAR_AGENT_TOKEN=self.agent,
+        )
+        with subprocess.Popen(
+            [ROOT / "target/debug/fridica-scholar", "serve", "--listen", "127.0.0.1:0"],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        ) as process:
+            try:
+                self.assertTrue(select.select([process.stderr], [], [], 20)[0], "startup timed out")
+                line = process.stderr.readline().strip()
+                match = re.fullmatch(r"Scholar listening on (http://127\.0\.0\.1:\d+)", line)
+                self.assertIsNotNone(match, "Scholar did not report a loopback listener")
+                yield match.group(1)
+            finally:
+                if process.poll() is None:
+                    process.send_signal(signal.SIGINT)
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+            self.assertEqual(process.returncode, 0)
+
+    @contextmanager
+    def rejected(self, status):
+        with self.assertRaises(scholar.LibraryError) as error:
+            yield
+        self.assertEqual(error.exception.status, status)
+
+    def test_permissions_and_joint_query_across_restart(self):
+        item = {
+            "title": "Jupiter winds",
+            "year": 2025,
+            "doi": "10.1000/winds",
+            "external": {
+                "manager": "zotero",
+                "library": "groups/42",
+                "key": "ABC12345",
+                "version": 1,
+                "collections": ["C1"],
+                "tags": ["review"],
+            },
+        }
+        with self.server() as url:
+            with closing(HTTPConnection(urlsplit(url).netloc, timeout=5)) as connection:
+                connection.request("GET", "/v1/health")
+                with connection.getresponse() as response:
+                    self.assertEqual(response.status, 401)
+                    self.assertEqual(response.headers["WWW-Authenticate"], "Bearer")
+            with self.rejected(401):
+                scholar.Library(url, secrets.token_hex(24)).health()
+            db = scholar.Library(url, self.curator)
+            agent = scholar.Library(url, self.agent)
+            self.assertEqual(db.health()["status"], "ok")
+            with self.rejected(403):
+                agent.create_author("A. Lee")
+            with self.rejected(403):
+                agent.import_paper(item)
+            first = str(uuid.uuid4())
+            author = db.create_author("A. Lee", id=first, aliases=["Lee, A."])
+            with self.rejected(403):
+                agent.update_author({**author, "name": "Changed"})
+            updated = db.update_author({**author, "name": "Changed"})
+            self.assertEqual(updated["revision"], author["revision"] + 1)
+            with self.rejected(409):
+                db.update_author({**author, "name": "Stale edit"})
+            second = db.create_author("B. Wang", orcid="0000-0002-1825-0097")["id"]
+            paper = db.import_paper(item)["id"]
+            self.assertEqual(db.import_paper(item)["id"], paper)
+            self.assertEqual(len(db.events(paper)), 1)
+            with self.rejected(409):
+                db.import_paper({**item, "title": "Concurrent edit"})
+            with self.rejected(403):
+                agent.set_authorship(paper, first, "confirmed", expected_revision=0)
+            link = agent.set_authorship(
+                paper, first, "suggested", expected_revision=0, evidence="Matching alias"
+            )
+            self.assertEqual(db.papers(author_ids=[first]), [])
+            db.set_authorship(paper, first, "confirmed", expected_revision=link["revision"])
+            db.set_authorship(paper, second, "confirmed", expected_revision=0)
+
+        with self.server() as url:
+            db = scholar.Library(url, self.curator)
+            agent = scholar.Library(url, self.agent)
+            authors = {a["id"]: a for a in db.authors()}
+            self.assertEqual(set(authors), {first, second})
+            self.assertEqual(authors[first], updated)
+            self.assertEqual(authors[first]["name"], "Changed")
+            joint = dict(author_ids=[first, second], match="all")
+            rows = agent.papers(
+                **joint,
+                library="groups/42",
+                collection="C1",
+                tag="review",
+                year_from=2025,
+                year_to=2025,
+            )
+            self.assertEqual(rows, [db.paper(paper)])
+            self.assertEqual(db.papers(**joint, tag="other"), [])
+            self.assertEqual(db.papers(**joint, year_to=2024), [])
+            with self.rejected(403):
+                agent.set_authorship(paper, first, "unlinked", expected_revision=2)
+            db.set_authorship(paper, first, "unlinked", expected_revision=2)
+            with self.rejected(409):
+                db.set_authorship(paper, first, "confirmed", expected_revision=2)
+            self.assertEqual(db.papers(**joint), [])
+            self.assertEqual(db.papers(author_ids=[first, second], match="any"), [db.paper(paper)])
+            events = db.events(paper)
+            self.assertEqual([e["actor"] for e in events], ["curator", "agent"] + ["curator"] * 3)
+            self.assertEqual(events[1]["details"]["evidence"], "Matching alias")
+            self.assertEqual(events[-1]["details"]["link"]["status"], "unlinked")
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node with fetch")
+    def test_zotero_helpers_and_python_share_records(self):
+        with self.server() as url:
+            db = scholar.Library(url, self.curator)
+            author = db.create_author("A. Lee")["id"]
+            result = subprocess.run(
+                ["node", "--input-type=module"],
+                cwd=ROOT / "plugins/zotero",
+                env=dict(PATH=os.environ["PATH"], SERVER=url, TOKEN=self.curator, AUTHOR=author),
+                capture_output=True,
+                text=True,
+                timeout=15,
+                input="""
+                    import fs from "node:fs";
+                    import vm from "node:vm";
+                    const Zotero = {
+                        Libraries: { userLibraryID: 1 },
+                        Users: { getCurrentUserID: () => 42 },
+                        Collections: { get: () => ({ key: "C1" }) },
+                    };
+                    const plugin = vm.createContext({ Zotero, fetch, URL });
+                    vm.runInContext(fs.readFileSync("scholar.js", "utf8"), plugin);
+                    const { SERVER, TOKEN, AUTHOR } = process.env;
+                    const { request } = plugin.connectScholar(SERVER, TOKEN);
+                    const item = {
+                        isRegularItem: () => true, libraryID: 1, key: "ABC12345", version: 3,
+                        dateModified: "2025-01-02 03:04:05",
+                        getField: k => ({ title: "Jupiter", DOI: "10.1000/JUPITER" })[k] || "",
+                        getTags: () => [{ tag: "review" }], getCollections: () => [1],
+                    };
+                    const papers = await plugin.syncSelection(request, [item]);
+                    await plugin.changeLinks(request, papers, [AUTHOR], "confirmed");
+                    const filter = plugin.paperFilter(1, [AUTHOR], { match: "all", tag: "review" });
+                    console.log(JSON.stringify(await request("POST", "papers/query", filter)));
+                """,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rows = db.papers(author_ids=[author], library="users/42", collection="C1")
+            self.assertEqual([p["doi"] for p in rows], ["10.1000/jupiter"])
+            self.assertEqual(json.loads(result.stdout), rows)
+
+    def test_curated_relations_and_discovery_first_sync(self):
+        with self.server() as url:
+            db = scholar.Library(url, self.curator)
+            agent = scholar.Library(url, self.agent)
+            author = db.create_author("C. Smith")["id"]
+            discovery = {"title": "Provider title", "doi": "10.1234/one", "authors": ["C. Smith"]}
+            first = db.import_paper(discovery)
+            self.assertEqual(first["authors"], [])
+            item = {
+                "title": "Local title",
+                "doi": first["doi"],
+                "external": {
+                    "manager": "zotero",
+                    "key": "ABC",
+                    "library": "local/me",
+                    "version": 0,
+                },
+            }
+            paper = db.import_paper(item)
+            self.assertEqual(paper["id"], first["id"])
+            self.assertEqual(paper["title"], "Local title")
+            item["external"]["collections"] = ["C2"]
+            with self.assertRaises(scholar.LibraryError) as error:
+                db.import_paper(item)
+            self.assertEqual(error.exception.status, 409)
+            item["external"]["expected_revision"] = error.exception.membership_revision
+            self.assertEqual(db.import_paper(item)["external_items"][0]["collections"], ["C2"])
+            item["external"].pop("expected_revision")
+            item["external"]["version"] = 1
+            item["title"] = "Corrected title"
+            self.assertEqual(db.import_paper(item)["title"], "Corrected title")
+            citing = first["id"]
+            cited = db.import_paper({"title": "Reference", "arxiv_id": "2501.12345v1"})["id"]
+            with self.rejected(403):
+                agent.add_citation(citing, cited, evidence="Reference 1")
+            citation = db.add_citation(citing, cited, evidence="Reference 1")
+            self.assertEqual(agent.citations(cited), [citation])
+            details = dict(start_year=2024, department="Physics", evidence="Byline")
+            with self.rejected(403):
+                agent.add_affiliation(author, "University", **details)
+            affiliation = db.add_affiliation(author, "University", **details)
+            self.assertEqual(affiliation["department"], "Physics")
+            self.assertEqual(agent.affiliations(author), [affiliation])

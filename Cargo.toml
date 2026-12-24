@@ -4,22 +4,29 @@ resolver = "2"
 
 [package]
 name = "fridica-scholar"
-version = "0.2.0"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.89"
-description = "Standalone literature discovery with NASA ADS and alphaXiv"
+description = "Literature discovery and a shared scholarly library for Zotero and research agents"
 repository = "https://github.com/chengcli/fridica-scholar"
 license = "MIT"
-include = ["src/**", "tests/*.rs", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE"]
+include = ["build.rs", "src/**", "migrations/**", "docs/**", "tests/*.rs", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE"]
 
 [features]
-default = ["cli"]
+default = ["cli", "server"]
+server = ["dep:sqlx", "dep:axum", "dep:uuid", "dep:subtle", "dep:chrono", "dep:regex", "dep:serde_json", "dep:thiserror", "dep:tokio", "tokio/signal", "tokio/net"]
 cli = ["sdk", "dep:clap"]
 sdk = ["alphaxiv", "scix", "dep:regex"]
 alphaxiv = ["dep:hosted-mcp-bridge", "dep:rmcp", "dep:anyhow", "dep:serde_json", "dep:tokio"]
 scix = ["dep:anyhow", "dep:reqwest", "dep:rmcp", "dep:serde_json", "dep:tokio"]
 
 [dependencies]
+axum = { version = "0.8", optional = true }
+chrono = { version = "0.4", default-features = false, features = ["std"], optional = true }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "uuid", "json", "migrate", "macros"], optional = true }
+subtle = { version = "2", optional = true }
+thiserror = { version = "2", optional = true }
+uuid = { version = "1", features = ["serde", "v4"], optional = true }
 anyhow = { version = "1", optional = true }
 clap = { version = "4.6", features = ["derive"], optional = true }
 hosted-mcp-bridge = { version = "0.1.0", path = "crates/hosted-mcp-bridge", optional = true }
