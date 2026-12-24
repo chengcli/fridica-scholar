@@ -1,0 +1,32 @@
+name: Build Scholar distributions
+description: Build one CPython stable-ABI wheel for this platform and verify its metadata.
+runs:
+  using: composite
+  steps:
+    - name: Build wheel with Maturin
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [[ "$RUNNER_OS" == Linux ]]; then
+          python -m pip install 'maturin[zig]>=1.9.4,<2' 'ziglang==0.15.2'
+          maturin build --release --locked --out dist --zig --compatibility manylinux_2_28
+          maturin sdist --out dist
+          test -f "dist/fridica_scholar-$(python .github/scripts/release.py check).tar.gz"
+        else
+          python -m pip install 'maturin>=1.9.4,<2'
+          MACOSX_DEPLOYMENT_TARGET=15.0 maturin build --release --locked --out dist
+        fi
+    - name: Verify the installed distribution
+      shell: bash
+      run: |
+        set -euo pipefail
+        version=$(python .github/scripts/release.py check)
+        wheels=(dist/*.whl)
+        if [[ ${#wheels[@]} != 1 || ${wheels[0]} != "dist/fridica_scholar-${version}-cp310-abi3-"* ]]; then
+          echo "Expected one cp310-abi3 wheel for Scholar $version" >&2
+          exit 1
+        fi
+        python -m pip install --no-index --no-deps "${wheels[0]}"
+        test "$(python -c 'from importlib.metadata import version; print(version("fridica-scholar"))')" = "$version"
+        fridica-scholar --version
+        python -m unittest discover -s tests -p test_python.py -v

@@ -1,0 +1,20 @@
+repos:
+  - repo: local
+    hooks:
+      - id: rustfmt
+        name: Rust formatting
+        entry: cargo fmt --all --check
+        language: system
+        types: [rust]
+        pass_filenames: false
+      - id: ruff
+        name: Python lint
+        entry: ruff check --isolated --no-cache
+        language: system
+        types: [python]
+      - id: scholar-versions
+        name: Rust, Python and Zotero versions
+        entry: python .github/scripts/release.py check
+        language: system
+        pass_filenames: false
+        always_run: true

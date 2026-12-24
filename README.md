@@ -155,6 +155,9 @@ can pin both crates to the same Git revision until registry releases are availab
 
 ## Development
 
+See [CI and releases](docs/releases.md) for local checks, downloadable
+artifacts, release labels and the manual PyPI workflow.
+
 Rust integration tests use local HTTP servers. The Python tests run against an
 installed wheel and remove provider credentials. No account is needed.
 The [integration checks](docs/library.md#integration-tests) also exercise
