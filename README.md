@@ -7,6 +7,9 @@ shares papers, author profiles and evidence across machines. The
 [Zotero plugin](plugins/zotero/README.md) can link selected items to researchers
 and find joint publications without changing Zotero collections.
 
+Read the [v0.6.0 release notes](docs/v0.6.0.md) for setup and upgrade
+instructions or see the [project roadmap](docs/roadmap.md) for planned work.
+
 ## Install
 
 With Python 3.10 or newer and a current stable Rust toolchain, install from
