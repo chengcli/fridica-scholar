@@ -4,6 +4,8 @@ use clap::Parser;
 use serde_json::to_string_pretty;
 use std::io::{self, Write};
 
+mod health;
+
 #[derive(Parser)]
 #[command(
     name = "fridica-scholar",
@@ -13,13 +15,15 @@ use std::io::{self, Write};
     after_help = "For discovery, set ADS_TOKEN or ALPHAXIV_TOKEN in the environment."
 )]
 enum Command {
-    /// Manage the PostgreSQL database configured by SCHOLAR_DATABASE_URL.
+    /// Check the Scholar API using SCHOLAR_URL and SCHOLAR_TOKEN.
+    Health,
+    /// Server only. Manage the PostgreSQL database configured by SCHOLAR_DATABASE_URL.
     #[cfg(feature = "server")]
     Db {
         #[command(subcommand)]
         action: DbAction,
     },
-    /// Run the knowledge API with SCHOLAR_TOKEN and optional SCHOLAR_AGENT_TOKEN.
+    /// Server only. Run the knowledge API with SCHOLAR_TOKEN and optional SCHOLAR_AGENT_TOKEN.
     #[cfg(feature = "server")]
     Serve {
         /// Loopback only. Use an HTTPS reverse proxy or SSH tunnel for remote access.
@@ -76,7 +80,9 @@ enum DbAction {
 
 #[cfg(feature = "server")]
 async fn database() -> Result<crate::knowledge::Store> {
-    let url = std::env::var("SCHOLAR_DATABASE_URL").context("set SCHOLAR_DATABASE_URL")?;
+    let url = std::env::var("SCHOLAR_DATABASE_URL").context(
+        "set SCHOLAR_DATABASE_URL on the server. For an existing library use SCHOLAR_URL and the health command",
+    )?;
     let db = crate::knowledge::Store::connect(&url)
         .await
         .map_err(|_| anyhow::anyhow!("cannot connect to Scholar PostgreSQL database"))?;
@@ -88,6 +94,7 @@ async fn database() -> Result<crate::knowledge::Store> {
 
 async fn execute(command: Command) -> Result<String> {
     Ok(match command {
+        Command::Health => health::check().await?,
         #[cfg(feature = "server")]
         Command::Db { action } => {
             let db = database().await?;

@@ -23,6 +23,7 @@ bindings = "pyo3"
 include = [
     { path = "tests/test_*.py", format = "sdist" },
     { path = "scripts/*.py", format = "sdist" },
+    { path = "deploy/lightsail/*", format = "sdist" },
     { path = "plugins/zotero/**/*", format = "sdist" },
     { path = "docs/*.md", format = "sdist" },
 ]

@@ -1,0 +1,20 @@
+[Unit]
+Description=Fridica Scholar library API
+Wants=postgresql.service
+After=postgresql.service
+
+[Service]
+User=scholar
+EnvironmentFile=/etc/fridica-scholar/server.env
+Environment="SCHOLAR_DATABASE_URL=postgresql://scholar@localhost/scholar?host=/var/run/postgresql"
+ExecStart=/opt/fridica-scholar/venv/bin/fridica-scholar serve --listen 127.0.0.1:8710
+Restart=on-failure
+RestartSec=10s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

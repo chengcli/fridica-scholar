@@ -1,0 +1,15 @@
+[Unit]
+Description=Back up the Scholar PostgreSQL database to S3
+Wants=network-online.target postgresql.service
+After=network-online.target postgresql.service
+
+[Service]
+Type=oneshot
+User=scholar
+EnvironmentFile=/etc/fridica-scholar/backup.env
+ExecStart=/opt/fridica-scholar/deploy/lightsail/backup.sh
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true

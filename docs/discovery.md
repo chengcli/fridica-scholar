@@ -7,6 +7,8 @@ links count in author filters, joint publications or the timeline.
 
 ## Upgrade an existing library
 
+Run the following upgrade on the host that owns the database. For the
+[Lightsail deployment](lightsail.md), manage the service through systemd.
 [Back up the database](library.md#backup-and-restore), stop the previous service,
 install the new wheel and run `fridica-scholar db migrate` with the existing
 `SCHOLAR_DATABASE_URL`. Restart `fridica-scholar serve` with your usual tokens.

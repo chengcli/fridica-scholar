@@ -57,6 +57,7 @@ jobs:
           rustup component add rustfmt
           pre-commit run --all-files --show-diff-on-failure
           python -m unittest discover -s .github/scripts -p 'test_*.py' -v
+          python -m unittest discover -s tests -p test_lightsail_backup.py -v
       - name: Validate GitHub Actions workflows
         if: steps.branch.outputs.build == 'true'
         run: |
@@ -96,8 +97,19 @@ jobs:
         run: |
           cargo test --locked --no-default-features --features scix --lib
           cargo test --locked --no-default-features --features alphaxiv --lib
+          cargo test --locked --no-default-features --features cli --test cli
           cargo check --locked --no-default-features --features server
       - uses: ./.github/actions/wheel
+      - name: Validate Lightsail systemd units against the installed CLI
+        if: runner.os == 'Linux'
+        run: |
+          units=$(mktemp -d)
+          for unit in deploy/lightsail/*.service deploy/lightsail/*.timer; do
+            sed -e "s|/opt/fridica-scholar/venv/bin/fridica-scholar|$(command -v fridica-scholar)|" \
+                -e "s|/opt/fridica-scholar/deploy/|$PWD/deploy/|" \
+                "$unit" > "$units/${unit##*/}"
+          done
+          systemd-analyze verify --man=no "$units"/*
       - if: runner.os == 'Linux'
         uses: actions/setup-node@v6
         with:

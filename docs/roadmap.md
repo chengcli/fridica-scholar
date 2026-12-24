@@ -22,7 +22,26 @@ appears in the confirmed records. OpenAlex currently returns one page of up
 to 100 recent works, so older papers may be missing. Scholar keeps institutions
 listed on papers separate from documented affiliations.
 
-## Rollout checks
+## Next · Run one private library on AWS
+
+The [deployment plan](lightsail.md) puts the Scholar API and PostgreSQL on one
+Ubuntu 24.04 LTS Lightsail instance in Ohio (`us-east-2`). Start with two
+vCPUs, 2 GB RAM and 60 GB SSD. Confirm regional quota and instance availability
+before provisioning. A workstation needs only the private API URL and a token.
+
+| Stage | Verify before proceeding |
+| --- | --- |
+| Host | Check SSH access, systemd restart and database ownership. PostgreSQL and the raw API stay off the public network. |
+| Private clients | Use Tailscale HTTPS or an SSH tunnel. From a Mac and a Linux client, verify health, the same paper UUID and review history. Reject an unauthenticated request. |
+| Recovery | Schedule daily PostgreSQL backups to a private S3 bucket. Restore a dump into a separate database and compare a known paper, decision and history. |
+| Cutover | Point Zotero, Python and agents at the verified service. For any existing workstation library, transfer and validate its data before retiring it. |
+
+Keep PDFs and future embedding computation on local machines. The server
+stores shared metadata, evidence and, later, vectors. Monitor memory and disk
+use before adding the vector index. Installing pgvector alone does not enable
+semantic search.
+
+### Other rollout checks
 
 - Test Zotero 8–10 against a disposable library and a running Scholar service.
   The initial Zotero 10 desktop smoke test used a mock service.
@@ -40,7 +59,7 @@ still pins P0. Add library search, timeline lookup and evidence-backed
 suggestions to the agent through Scholar's API. Keep provider logic in
 Scholar and tool approval in Fridica.
 
-**Acceptance test.** Sync a paper from Zotero on one machine. On a second
+**Acceptance test.** Sync a paper from Zotero to the hosted library. On a second
 machine, retrieve the same UUID from Python and the agent. Have the agent
 propose a link, verify it cannot confirm it, then confirm it as curator.
 Both machines should show the decision and its evidence after a restart.
@@ -51,7 +70,7 @@ Today's text index covers titles, journals and identifiers. Start with
 titles and available abstracts, combine keyword results with optional
 pgvector similarity, and record the source and embedding model for each
 indexed text. Keep private notes and attachments out of the index until
-access can be limited beyond the [current service-wide roles](library.md#start-the-service).
+access can be limited beyond the [current service-wide roles](library.md#connect-a-workstation).
 
 **Acceptance test.** Compare both approaches on a fixed set of research
 questions with known relevant papers. Report recall in the first ten results

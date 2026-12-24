@@ -13,6 +13,7 @@ import select
 import shutil
 import signal
 import subprocess
+import sys
 import unittest
 import uuid
 from contextlib import closing, contextmanager
@@ -76,6 +77,27 @@ class ServiceTests(unittest.TestCase):
         with self.assertRaises(scholar.LibraryError) as error:
             yield
         self.assertEqual(error.exception.status, status)
+
+    def test_workstation_health_uses_only_the_api(self):
+        client_env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith(("PG", "SCHOLAR_"))
+            and key not in ("DATABASE_URL", "ADS_TOKEN", "ALPHAXIV_TOKEN")
+        }
+        with self.server() as url:
+            for token in (self.curator, self.agent):
+                # Exercise the wheel as a client with no PostgreSQL settings.
+                result = subprocess.run(
+                    [sys.executable, "-m", "fridica_scholar", "health"],
+                    env=dict(client_env, SCHOLAR_URL=url, SCHOLAR_TOKEN=token),
+                    capture_output=True,
+                    check=True,
+                    text=True,
+                    timeout=15,
+                )
+                self.assertEqual(json.loads(result.stdout), scholar.Library(url, token).health())
+                self.assertEqual(result.stderr, "")
 
     def test_permissions_and_joint_query_across_restart(self):
         item = {

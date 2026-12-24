@@ -7,12 +7,15 @@ collections, tags, attachments or files.
 
 ## Install and connect
 
-1. Start the [Scholar service](../../README.md) version 0.6 with a curator token.
-2. Build the plugin from the repository root with `python3 plugins/zotero/build.py`.
-   The build uses only the Python standard library.
+1. Obtain the [shared service URL](../../docs/library.md#connect-a-workstation)
+   and a curator token. Connect to the private network or open the SSH tunnel.
+   PostgreSQL runs on the server.
+2. Download the XPI from [GitHub releases](https://github.com/chengcli/fridica-scholar/releases)
+   or build it from the repository root with `python3 plugins/zotero/build.py`.
 3. In Zotero, open **Tools → Plugins**. In the gear menu, choose **Install Plugin
-   From File…** and select `target/fridica-scholar-zotero.xpi`.
-4. Open **Tools → Scholar authors…**. Check the server URL, paste the service's
+   From File…** and select `fridica-scholar-zotero.xpi`.
+4. Open **Tools → Scholar authors…**. Enter the private HTTPS base URL
+   without `/v1` (or the loopback URL for an SSH tunnel), paste the service's
    `SCHOLAR_TOKEN` and choose **Connect**. Connecting reads the author list.
    Syncing items requires a separate action.
 

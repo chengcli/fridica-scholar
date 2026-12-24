@@ -2,8 +2,8 @@
 
 Search NASA ADS and alphaXiv from Python, Rust or a terminal. Scholar can resolve
 a paper identifier, follow citations and export a bibliography without Fridica,
-a database or Docker. For persistent research, the optional PostgreSQL service
-shares papers, author profiles and evidence across machines. The
+a database or Docker. For persistent research, connect to one shared Scholar
+API. The server keeps papers, author profiles and evidence in PostgreSQL. The
 [Zotero plugin](plugins/zotero/README.md) can link selected items to researchers
 and find joint publications without changing Zotero collections.
 
@@ -94,13 +94,15 @@ adapter allows only the eight research operations listed in
 
 ## Share a library
 
-[Set up PostgreSQL and start Scholar](docs/library.md) on one machine. The
-service runs from the same wheel or native CLI. Agents can read the library
-and suggest authorships with evidence. A curator reviews those suggestions,
-manages profiles and controls what gets saved.
+[Connect to an existing library](docs/library.md#connect-a-workstation) using
+its private HTTPS URL and a token. A Mac or Linux client needs no PostgreSQL
+installation. To host a library, follow the [AWS Lightsail guide](docs/lightsail.md)
+to run Scholar and PostgreSQL together on Ubuntu. Agents can read the library
+and suggest authorships with evidence. A curator reviews those suggestions.
 
-For a running service with `SCHOLAR_URL` and `SCHOLAR_TOKEN` configured, save a
-selected search result explicitly and find papers by confirmed authors.
+With `SCHOLAR_URL` and a curator's `SCHOLAR_TOKEN` configured, verify the
+connection with `fridica-scholar health`. Then save a selected search result
+explicitly and find papers by confirmed authors.
 
 ```python
 import fridica_scholar as scholar
