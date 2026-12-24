@@ -85,6 +85,7 @@ class Library:
         *,
         id: str | None = None,
         orcid: str | None = None,
+        openalex_id: str | None = None,
         aliases: Iterable[str] = (),
     ) -> dict:
         """Supply a stable UUID or ORCID for retryable creation. Names may repeat."""
@@ -95,6 +96,7 @@ class Library:
                 "id": id,
                 "name": name,
                 "orcid": orcid,
+                "openalex_id": openalex_id,
                 "aliases": list(aliases),
             },
         )
@@ -109,6 +111,7 @@ class Library:
                 "name": author["name"],
                 "aliases": author["aliases"],
                 "orcid": author["orcid"],
+                **({"openalex_id": author["openalex_id"]} if "openalex_id" in author else {}),
             },
         )
 
@@ -117,8 +120,42 @@ class Library:
 
         Author strings from a search never create or confirm author profiles.
         """
-        fields = ("title", "year", "doi", "arxiv_id", "bibcode", "journal", "external")
-        return self._request("POST", "papers", {k: paper[k] for k in fields if k in paper})
+        fields = (
+            "title",
+            "year",
+            "doi",
+            "arxiv_id",
+            "bibcode",
+            "journal",
+            "external",
+            "openalex_id",
+            "contributors",
+            "topics",
+        )
+        payload = {k: paper[k] for k in fields if k in paper}
+        # Discovery results carry a list of byline strings. Never treat a
+        # Scholar paper's existing reviewed link objects as a raw byline.
+        if "contributors" not in paper and isinstance(paper.get("authors"), list):
+            payload["contributors"] = [
+                {"name": name}
+                for name in paper["authors"]
+                if isinstance(name, str) and name.strip()
+            ]
+        return self._request("POST", "papers", payload)
+
+    def discover(self, author_id: str, *, provider: str = "local", limit: int = 50) -> dict:
+        """Refresh local proposals or explicitly look up recent OpenAlex works."""
+        return self._request(
+            "POST", f"authors/{UUID(author_id)}/discover", {"provider": provider, "limit": limit}
+        )
+
+    def suggestions(self, author_id: str) -> list[dict]:
+        """Return the pending authorships with evidence and revision numbers."""
+        return self._request("GET", f"authors/{UUID(author_id)}/suggestions")
+
+    def trajectory(self, author_id: str) -> dict:
+        """List confirmed papers, topic history, collaborators and dated affiliations."""
+        return self._request("GET", f"authors/{UUID(author_id)}/trajectory")
 
     def paper(self, id: str) -> dict:
         return self._request("GET", f"papers/{UUID(id)}")

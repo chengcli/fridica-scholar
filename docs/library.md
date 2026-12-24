@@ -3,7 +3,8 @@
 Run one Scholar service for a trusted research team or a personal library.
 A paper has one Scholar UUID even when several reference managers or Zotero
 libraries contain copies. Author profiles and review history live in PostgreSQL.
-Searching ADS or alphaXiv by itself never saves a result.
+Searching ADS or alphaXiv by itself never saves a result. For publication
+matching, researcher timelines and upgrades, see [author discovery](discovery.md).
 
 ## Start the service
 
@@ -109,7 +110,7 @@ strings. No automatic author assignment or background library upload runs.
 
 ## Metadata and sync
 
-- Import a title plus a DOI, arXiv ID, ADS bibcode or external mapping. Scholar
+- Import a title plus a DOI, arXiv ID, ADS bibcode, OpenAlex work ID or external mapping. Scholar
   normalizes identifiers and retains preprint revisions. A matching identifier
   or exact manager, library and item key reuses the UUID. Conflicting known
   identifiers fail atomically. Similar titles or author names never cause a merge.
@@ -141,7 +142,7 @@ records, 409 for conflicts and 400 or 422 for invalid inputs.
 | --- | --- | --- |
 | GET /health | health() | Database readiness and index backlog |
 | GET /authors | authors() | List profiles with aliases, ORCID and revision |
-| POST /authors | create_author(name, id=…, orcid=…, aliases=…) | Create or retry a profile |
+| POST /authors | create_author(name, id=…, orcid=…, openalex_id=…, aliases=…) | Create or retry a profile |
 | PUT /authors/{id} | update_author(profile) | Replace profile fields with expected_revision |
 | POST /papers | import_paper(record) | Save selected metadata or sync a copy |
 | GET /papers/{id} | paper(id) | Load all link states, copies and versions |
@@ -189,7 +190,7 @@ before running the Python and plugin checks.
 ```sh
 export SCHOLAR_TEST_DATABASE_URL="$DATABASE_URL"
 cargo build --locked --bin fridica-scholar
-cargo test --locked --test knowledge --test relations -- --ignored
+cargo test --locked --lib --test knowledge --test relations --test discovery --test trajectory -- --ignored
 python3 scripts/test_backup.py
 python -m unittest discover -s tests -p test_service.py -v
 node --test plugins/zotero/tests/*.test.js

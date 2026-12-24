@@ -102,12 +102,30 @@ function openPanel(window) {
         field(name).onclick = () => run(action);
     }
 
+    function checkedAuthor() {
+        return selected.size === 1 ? authors.find(author => selected.has(author.id)) : null;
+    }
+
+    function showDetails(view = null) {
+        field("detail").replaceChildren();
+        field("detail").hidden = field("hide").hidden = !view;
+        for (const id of ["review", "timeline"]) {
+            field(id).setAttribute("aria-pressed", String(id === view));
+        }
+    }
+
     function updateActions() {
         field("link").disabled = field("unlink").disabled = !(papers.length && selected.size);
         field("edit").disabled = selected.size !== 1;
         field("results").hidden = true;
         field("other").disabled = !!(field("collection").value || field("tag").value.trim());
         if (field("other").disabled) field("other").checked = false;
+        const author = checkedAuthor();
+        field("research-actions").hidden = !author;
+        field("person").textContent = author
+            ? [author.name, author.orcid, author.openalex_id, author.id.slice(0, 8)].filter(Boolean).join(" · ")
+            : "Check one author for suggestions and a timeline";
+        showDetails();
     }
 
     function renderAuthors() {
@@ -116,7 +134,7 @@ function openPanel(window) {
         list.replaceChildren();
         for (const author of authors) {
             const checked = selected.has(author.id);
-            const terms = [author.name, author.orcid, author.id, ...author.aliases];
+            const terms = [author.name, author.orcid, author.openalex_id, author.id, ...author.aliases];
             if (!checked && !terms.join(" ").toLowerCase().includes(search)) continue;
             const label = element("label", "");
             const checkbox = element("input", "");
@@ -128,7 +146,7 @@ function openPanel(window) {
                 updateActions();
             };
             label.title = author.id;
-            label.append(checkbox, author.name + " · " + (author.orcid || author.id.slice(0, 8)));
+            label.append(checkbox, author.name + " · " + (author.orcid || author.openalex_id || author.id.slice(0, 8)));
             list.append(label);
         }
         if (!list.childElementCount) list.textContent = "No matching authors";
@@ -187,6 +205,132 @@ function openPanel(window) {
         panel.close();
     }
 
+    function actionButton(label, action) {
+        const node = element("button", label);
+        node.onclick = () => run(action);
+        return node;
+    }
+
+    function paperHeading(paper) {
+        const row = element("div", "");
+        row.className = "row";
+        const title = element("strong", paper.title);
+        title.className = "grow";
+        row.append(title);
+        if (paper.external_items.some(copy => copy.manager === "zotero" && copy.library === library)) {
+            row.append(actionButton("Select in Zotero", async () => {
+                const ids = await localItemIDs(libraryID, paper);
+                if (!ids.length) throw new Error("This item is unavailable locally.");
+                await select(ids);
+            }));
+        }
+        else {
+            const external = element("span", "Outside this library");
+            external.className = "muted";
+            row.append(external);
+        }
+        return row;
+    }
+
+    function paperMetadata(paper) {
+        return element("p", [paper.year, paper.journal, paper.doi || paper.arxiv_id
+            || paper.bibcode || paper.openalex_id || paper.id].filter(Boolean).join(" · "));
+    }
+
+    async function review(author, openalexID) {
+        showDetails();
+        const suggestions = await request("GET", "authors/" + encodeURIComponent(author.id) + "/suggestions");
+        showDetails("review");
+        const detail = field("detail");
+        if (openalexID) {
+            detail.append(element("p", "OpenAlex returned " + openalexID + ". "
+                + (author.openalex_id === openalexID ? "This matches the saved ID."
+                    : "Verify this identity before saving it with Edit checked author.")));
+        }
+        detail.append(element("h3", suggestions.length
+            ? "Suggested papers (" + suggestions.length + ")" : "No pending suggestions"));
+        for (const suggestion of suggestions) {
+            const { paper, score, source, evidence } = suggestion;
+            const card = element("section", "");
+            const decide = async status => {
+                const link = await reviewSuggestion(request, author, suggestion, status, text => window.confirm(text));
+                if (!link) return;
+                const synced = papers.find(item => item.id === paper.id);
+                if (synced) updateLink(synced, link);
+                renderSelection();
+                await review(author, openalexID);
+                return (status === "confirmed" ? "Confirmed " : "Rejected ") + paper.title;
+            };
+            const actions = element("div", "");
+            actions.className = "row";
+            const origin = element("span", sourceLabel(source) + (score == null ? "" : " · Score " + score));
+            origin.className = "grow";
+            actions.append(origin, actionButton("Confirm", () => decide("confirmed")),
+                actionButton("Reject", () => decide("rejected")));
+            card.append(paperHeading(paper), paperMetadata(paper), element("p", evidence), actions);
+            detail.append(card);
+        }
+    }
+
+    async function discover(provider) {
+        const author = checkedAuthor();
+        const result = await discoverPapers(request, author, provider, text => window.confirm(text));
+        if (!result) return;
+        await review(author, result.openalex_id);
+        return "Scanned " + result.scanned + " · Suggested " + result.suggested + " · Skipped " + result.skipped;
+    }
+
+    async function trajectory() {
+        const author = checkedAuthor();
+        showDetails();
+        const data = await request("GET", "authors/" + encodeURIComponent(author.id) + "/trajectory");
+        showDetails("timeline");
+        const detail = field("detail");
+        detail.append(element("h3", data.papers.length + " confirmed papers · "
+            + data.collaborators.length + " confirmed collaborators"));
+        if (data.affiliations.length) {
+            const history = element("section", "");
+            history.append(element("h3", "Documented affiliations"));
+            for (const record of data.affiliations) {
+                const dates = record.start_year + (record.end_year ? "–" + record.end_year : " (end unknown)");
+                history.append(element("p", [dates, record.institution, record.department, record.research_group,
+                    record.evidence].filter(Boolean).join(" · ")));
+            }
+            detail.append(history);
+        }
+        if (data.collaborators.length) {
+            const list = element("details", "");
+            list.append(element("summary", "Collaborators and joint papers"));
+            const titles = new Map(data.papers.map(paper => [paper.id, paper.title]));
+            for (const person of data.collaborators) {
+                const row = element("details", "");
+                row.append(element("summary", person.name + " · " + person.id.slice(0, 8) + " · " + person.count));
+                for (const id of person.paper_ids) row.append(element("p", titles.get(id) || id));
+                list.append(row);
+            }
+            detail.append(list);
+        }
+        const years = new Map(data.years.map(year => [year.year, year]));
+        let currentYear;
+        for (const paper of data.papers) {
+            const section = element("section", "");
+            if (currentYear !== paper.year) {
+                currentYear = paper.year;
+                const topics = years.get(currentYear)?.new_topics || [];
+                const label = element("p", (currentYear || "Undated")
+                    + (topics.length ? " · First seen in this timeline — " + topics.join(", ") : ""));
+                label.className = "year";
+                section.append(label);
+            }
+            section.append(paperHeading(paper), paperMetadata(paper));
+            if (paper.topics.length) section.append(element("p", "Topics — " + paper.topics.join(", ")));
+            if (paper.reported_affiliations.length) {
+                section.append(element("p", "Reported on this paper — " + paper.reported_affiliations.join(", ")));
+            }
+            detail.append(section);
+        }
+    }
+
     async function browse(start) {
         if (field("from").validity.badInput || field("to").validity.badInput) {
             throw new Error("Enter valid years.");
@@ -215,7 +359,8 @@ function openPanel(window) {
                 field("local").append(row);
             }
             else {
-                row.textContent = [labelFor(paper), paper.doi || paper.arxiv_id || paper.bibcode].filter(Boolean).join(" · ");
+                row.textContent = [labelFor(paper), paper.doi || paper.arxiv_id || paper.bibcode
+                    || paper.openalex_id].filter(Boolean).join(" · ");
                 field("external").append(row);
             }
         }
@@ -270,6 +415,7 @@ function openPanel(window) {
         field("profile-heading").textContent = author ? "Edit " + author.name : "Create author";
         field("name").value = author?.name || "";
         field("orcid").value = author?.orcid || "";
+        field("openalex").value = author?.openalex_id || "";
         field("aliases").value = author?.aliases.join("\n") || "";
     }
     button("create", () => editProfile());
@@ -277,7 +423,7 @@ function openPanel(window) {
     button("cancel", () => { field("profile").hidden = true; });
     button("save", async () => {
         const author = await saveAuthor(request, draft, field("name").value,
-            field("orcid").value, field("aliases").value);
+            field("orcid").value, field("aliases").value, field("openalex").value);
         authors = [author, ...authors.filter(a => a.id !== author.id)];
         selected.add(author.id);
         field("profile").hidden = true;
@@ -291,6 +437,11 @@ function openPanel(window) {
     button("sync", sync);
     button("link", () => editLinks("confirmed"));
     button("unlink", () => editLinks("unlinked"));
+    button("review", () => review(checkedAuthor()));
+    button("scan", () => discover("local"));
+    button("discover", () => discover("openalex"));
+    button("timeline", trajectory);
+    button("hide", () => showDetails());
     button("browse", () => browse(0));
     button("select", () => select(localIDs));
     field("close").onclick = () => panel.close();

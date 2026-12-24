@@ -218,6 +218,7 @@ impl Store {
             .bind(Json(&affiliation))
             .execute(&mut *tx)
             .await?;
+            super::discovery::refresh(&mut tx, author, None).await?;
         }
         tx.commit().await?;
         Ok(affiliation)

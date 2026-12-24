@@ -1,8 +1,8 @@
 {
   "manifest_version": 2,
   "name": "Fridica Scholar",
-  "version": "0.4.0",
-  "description": "Link papers to author identities and browse joint publications in Zotero.",
+  "version": "0.6.0",
+  "description": "Link Zotero papers, review suggested authorships and explore publication histories.",
   "homepage_url": "https://github.com/chengcli/fridica-scholar",
   "applications": {
     "zotero": {

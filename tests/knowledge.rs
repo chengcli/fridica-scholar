@@ -15,6 +15,9 @@ fn paper(doi: &str) -> PaperInput {
         journal: None,
         doi: Some(doi.into()),
         arxiv_id: None,
+        openalex_id: None,
+        contributors: None,
+        topics: None,
         bibcode: None,
         external: None,
     }
@@ -38,6 +41,7 @@ fn profile(name: &str) -> AuthorInput {
         id: None,
         name: name.into(),
         orcid: None,
+        openalex_id: None,
         aliases: vec![],
     }
 }

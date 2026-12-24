@@ -1,7 +1,8 @@
 //! All routes, including health and history, require a bearer credential.
 use super::{
     Affiliation, AffiliationInput, Author, AuthorInput, AuthorUpdate, Citation, CitationInput,
-    Decision, Error, Filter, Link, Paper, PaperInput, Result, Status, Store,
+    Decision, Discovery, DiscoveryReport, Error, Filter, Link, Paper, PaperInput, Result, Status,
+    Store,
 };
 use axum::{
     extract::{DefaultBodyLimit, Extension, Path, Request, State},
@@ -19,6 +20,7 @@ use uuid::Uuid;
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let status = match self {
+            Error::Provider(_) => StatusCode::BAD_GATEWAY,
             Error::Invalid(_) => StatusCode::BAD_REQUEST,
             Error::Conflict(_) => StatusCode::CONFLICT,
             Error::MembershipConflict(revision) => {
@@ -172,6 +174,16 @@ async fn add_citation(
     db.add_citation(paper, input, role.actor()).await.map(Json)
 }
 
+async fn discover(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Path(author): Path<Uuid>,
+    Json(request): Json<Discovery>,
+) -> Result<Json<DiscoveryReport>> {
+    role.curator()?;
+    db.discover(author, request).await.map(Json)
+}
+
 async fn decide(
     State(db): State<Store>,
     Extension(role): Extension<Role>,
@@ -198,6 +210,19 @@ pub fn router(db: Store, access: Access) -> Router {
                 .get(|State(db): State<Store>| async move { db.authors().await.map(Json) }),
         )
         .route("/v1/authors/{id}", put(update_author))
+        .route("/v1/authors/{id}/discover", post(discover))
+        .route(
+            "/v1/authors/{id}/suggestions",
+            get(|State(db): State<Store>, Path(id): Path<Uuid>| async move {
+                db.suggestions(id).await.map(Json)
+            }),
+        )
+        .route(
+            "/v1/authors/{id}/trajectory",
+            get(|State(db): State<Store>, Path(id): Path<Uuid>| async move {
+                db.trajectory(id).await.map(Json)
+            }),
+        )
         .route(
             "/v1/authors/{id}/affiliations",
             post(add_affiliation).get(|State(db): State<Store>, Path(id): Path<Uuid>| async move {

@@ -16,6 +16,38 @@ pub(super) fn clean(value: &mut String, limit: usize, field: &str) -> Result<()>
 // participates in matching, including for papers identified by an arXiv DOI.
 fn normalize(input: &mut PaperInput) -> Result<Option<String>> {
     clean(&mut input.title, 32768, "title")?;
+    if let Some(id) = &mut input.openalex_id {
+        *id = super::openalex::id(id, 'W')?;
+    }
+    if input.contributors.as_ref().is_some_and(|v| v.len() > 500)
+        || input.topics.as_ref().is_some_and(|v| v.len() > 100)
+    {
+        return Err(Error::Invalid("too many contributors or topics".into()));
+    }
+    for c in input.contributors.iter_mut().flatten() {
+        clean(&mut c.name, 512, "contributor name")?;
+        if let Some(id) = &mut c.openalex_id {
+            *id = super::openalex::id(id, 'A')?;
+        }
+        if let Some(id) = &mut c.orcid {
+            *id = super::authors::orcid(id)?;
+        }
+        if c.affiliations.len() > 64 {
+            return Err(Error::Invalid("too many institutions".into()));
+        }
+        for org in &mut c.affiliations {
+            clean(org, 512, "institution")?;
+        }
+        c.affiliations.sort_unstable();
+        c.affiliations.dedup();
+    }
+    if let Some(topics) = &mut input.topics {
+        for topic in topics.iter_mut() {
+            clean(topic, 512, "topic")?;
+        }
+        topics.sort_unstable();
+        topics.dedup();
+    }
     if let Some(journal) = &mut input.journal {
         clean(journal, 4096, "journal")?;
     }
@@ -104,7 +136,11 @@ fn normalize(input: &mut PaperInput) -> Result<Option<String>> {
             entries.sort_unstable();
             entries.dedup();
         }
-    } else if input.doi.is_none() && input.bibcode.is_none() && arxiv.is_none() {
+    } else if input.doi.is_none()
+        && input.bibcode.is_none()
+        && arxiv.is_none()
+        && input.openalex_id.is_none()
+    {
         return Err(Error::Invalid(
             "a stable identifier or external item is required".into(),
         ));
@@ -127,16 +163,27 @@ fn require_newer(version: i64, old: &Value, incoming: i64, new: &Value) -> Resul
     Ok(())
 }
 
-pub(super) async fn ingest(store: &Store, mut input: PaperInput, actor: &str) -> Result<Uuid> {
+pub(super) async fn ingest(store: &Store, input: PaperInput, actor: &str) -> Result<Uuid> {
+    let mut tx = store.pool.begin().await?;
+    let id = write(&mut tx, input, actor).await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+pub(super) async fn write(
+    tx: &mut sqlx::PgConnection,
+    mut input: PaperInput,
+    actor: &str,
+) -> Result<Uuid> {
     let arxiv = normalize(&mut input)?;
     let item = input.external.as_ref();
     let ids = [
         ("doi", input.doi.as_deref(), "publication"),
         ("bibcode", input.bibcode.as_deref(), "record"),
         ("arxiv", arxiv.as_deref(), "preprint"),
+        ("openalex", input.openalex_id.as_deref(), "openalex"),
     ];
     let snapshot = json!(input);
-    let mut tx = store.pool.begin().await?;
 
     // Lock absent keys too, so simultaneous first imports cannot create two
     // papers. Sorting the locks allows overlapping imports in either order.
@@ -162,7 +209,7 @@ pub(super) async fn ingest(store: &Store, mut input: PaperInput, actor: &str) ->
     let targets: Vec<Uuid> = sqlx::query_scalar(
         "SELECT paper_id FROM scholar_paper_ids WHERE
            (scheme = 'doi' AND value = $1) OR (scheme = 'bibcode' AND value = $2)
-           OR (scheme = 'arxiv' AND value = $3)
+           OR (scheme = 'arxiv' AND value = $3) OR (scheme = 'openalex' AND value = $7)
          UNION SELECT paper_id FROM scholar_external_items
            WHERE manager = $4 AND library = $5 AND key = $6",
     )
@@ -172,6 +219,7 @@ pub(super) async fn ingest(store: &Store, mut input: PaperInput, actor: &str) ->
     .bind(item.map(|e| &e.manager))
     .bind(item.map(|e| &e.library))
     .bind(item.map(|e| &e.key))
+    .bind(&input.openalex_id)
     .fetch_all(&mut *tx)
     .await?;
     if targets.len() > 1 {
@@ -209,13 +257,19 @@ pub(super) async fn ingest(store: &Store, mut input: PaperInput, actor: &str) ->
         .fetch_optional(&mut *tx)
         .await?;
         if let Some((version, mut previous, owner, revision)) = previous {
-            // Zotero can change collection membership without bumping either
-            // version or dateModified, even for a fully local, offline item.
-            // Allow a confirmed edit of only those fields at this exact revision.
-            if previous == snapshot {
-                tx.commit().await?;
+            // P1 clients omit bylines. Ignore absent fields on replay, and
+            // allow one-time enrichment without changing the native timestamp.
+            let mut added = false;
+            for key in ["contributors", "topics", "openalex_id"] {
+                if previous[key].is_null() || snapshot[key].is_null() {
+                    added |= previous[key].is_null() && !snapshot[key].is_null();
+                    previous[key] = snapshot[key].clone();
+                }
+            }
+            if previous == snapshot && !added {
                 return Ok(id);
             }
+            let upgrade = added && previous == snapshot;
             if e.expected_revision.is_some_and(|r| r != revision) {
                 return Err(Error::Conflict(
                     "item changed again, refresh before retrying".into(),
@@ -225,7 +279,7 @@ pub(super) async fn ingest(store: &Store, mut input: PaperInput, actor: &str) ->
                 previous["external"][field] = snapshot["external"][field].clone();
             }
             if previous == snapshot {
-                if e.expected_revision.is_none() {
+                if !upgrade && e.expected_revision.is_none() {
                     return Err(Error::MembershipConflict(revision));
                 }
             } else {
@@ -340,12 +394,37 @@ pub(super) async fn ingest(store: &Store, mut input: PaperInput, actor: &str) ->
         .execute(&mut *tx)
         .await?;
     }
+    let source = match item {
+        Some(e) => json!([e.manager, e.library, e.key]).to_string(),
+        None if actor == "openalex" => "OpenAlex".into(),
+        None => "Import".into(),
+    };
+    // Preserve metadata an older client cannot send. Explicit [] replaces
+    // just the supplied field, including when clearing a deleted byline.
+    let observed =
+        if input.contributors.is_none() && input.topics.is_none() {
+            false
+        } else {
+            let contributors = input.contributors.as_deref().unwrap_or_default();
+            sqlx::query(
+            "INSERT INTO scholar_observations AS o(paper_id,source,contributors,topics,match_keys)
+             VALUES($1,$2,coalesce($3,'[]'::jsonb),coalesce($4,'{}'::text[]),$5)
+             ON CONFLICT(paper_id,source) DO UPDATE
+             SET contributors=coalesce($3,o.contributors), topics=coalesce($4,o.topics),
+                 match_keys=CASE WHEN $3 IS NULL THEN o.match_keys ELSE excluded.match_keys END,
+                 observed_at=now()
+             WHERE ($3 IS NOT NULL AND o.contributors IS DISTINCT FROM $3)
+                OR ($4 IS NOT NULL AND o.topics IS DISTINCT FROM $4)"
+        ).bind(id).bind(&source).bind(input.contributors.as_ref().map(sqlx::types::Json))
+            .bind(&input.topics).bind(super::discovery::contributor_keys(contributors))
+            .execute(&mut *tx).await?.rows_affected()>0
+        };
     if changed {
         sqlx::query("INSERT INTO scholar_jobs(paper_id,kind) VALUES ($1,'index')
                      ON CONFLICT(paper_id,kind) DO UPDATE SET requested_at=now(), completed_at=NULL")
             .bind(id).execute(&mut *tx).await?;
     }
-    if changed || item.is_some() {
+    if changed || observed || item.is_some() {
         sqlx::query(
             "INSERT INTO scholar_events(actor,action,entity_id,details) VALUES ($1,$2,$3,$4)",
         )
@@ -360,7 +439,9 @@ pub(super) async fn ingest(store: &Store, mut input: PaperInput, actor: &str) ->
         .execute(&mut *tx)
         .await?;
     }
-    tx.commit().await?;
+    if observed && actor != "openalex" {
+        super::discovery::observed(tx, id).await?;
+    }
     Ok(id)
 }
 

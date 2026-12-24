@@ -117,6 +117,19 @@ install the [Zotero plugin](plugins/zotero/README.md) and use **Tools → Schola
 authors…**. The [library guide](docs/library.md) covers the same workflow from
 Python, API permissions, sync conflicts, backups and restoration.
 
+## Discover publications and explore a timeline
+
+After confirming a paper, select one profile in Zotero and choose **Review
+suggestions**. Scholar checks saved bylines, aliases and identifiers and
+explains each match. **Trajectory** groups confirmed papers by year, shows
+newly observed topics and recurring collaborators, and separates documented
+affiliations from institutions on papers.
+
+Local matching runs without an external account. An optional **Search
+OpenAlex…** action retrieves recent works after confirmation. Read the
+[discovery guide](docs/discovery.md) for the Python workflow, ranking rules,
+OpenAlex configuration and upgrade instructions.
+
 ## Rust and Fridica
 
 Use the `sdk` feature with default features disabled for discovery from a Tokio

@@ -46,6 +46,8 @@ class ServiceTests(unittest.TestCase):
             SCHOLAR_TOKEN=self.curator,
             SCHOLAR_AGENT_TOKEN=self.agent,
         )
+        # Never send fixtures to an external service or consume a personal key.
+        env.pop("SCHOLAR_OPENALEX_API_KEY", None)
         with subprocess.Popen(
             [ROOT / "target/debug/fridica-scholar", "serve", "--listen", "127.0.0.1:0"],
             env=env,
@@ -187,6 +189,10 @@ class ServiceTests(unittest.TestCase):
                         dateModified: "2025-01-02 03:04:05",
                         getField: k => ({ title: "Jupiter", DOI: "10.1000/JUPITER" })[k] || "",
                         getTags: () => [{ tag: "review" }], getCollections: () => [1],
+                        getCreatorsJSON: () => [
+                            {creatorType:"author", firstName:"A.", lastName:"Lee"},
+                            {creatorType:"editor", name:"Excluded editor"},
+                        ],
                     };
                     const papers = await plugin.syncSelection(request, [item]);
                     await plugin.changeLinks(request, papers, [AUTHOR], "confirmed");
@@ -198,6 +204,7 @@ class ServiceTests(unittest.TestCase):
             rows = db.papers(author_ids=[author], library="users/42", collection="C1")
             self.assertEqual([p["doi"] for p in rows], ["10.1000/jupiter"])
             self.assertEqual(json.loads(result.stdout), rows)
+            self.assertEqual([c["name"] for c in rows[0]["contributors"]], ["A. Lee"])
 
     def test_curated_relations_and_discovery_first_sync(self):
         with self.server() as url:
@@ -242,3 +249,80 @@ class ServiceTests(unittest.TestCase):
             affiliation = db.add_affiliation(author, "University", **details)
             self.assertEqual(affiliation["department"], "Physics")
             self.assertEqual(agent.affiliations(author), [affiliation])
+
+    def test_discovery_and_review_across_restart(self):
+        with self.server() as url:
+            db = scholar.Library(url, self.curator)
+            agent = scholar.Library(url, self.agent)
+            author = db.create_author("A. Lee", openalex_id="https://openalex.org/A42")
+            self.assertEqual(author["openalex_id"], "A42")
+            author_id = author["id"]
+            author = db.update_author({**author, "aliases": ["An Lee"]})
+            self.assertEqual(author["openalex_id"], "A42")
+            for provider in ("local", "openalex"):
+                with self.rejected(403):
+                    agent.discover(author_id, provider=provider)
+            with self.rejected(400):
+                db.discover(author_id, provider="openalex")
+            with self.rejected(400):
+                db.discover(author_id, limit=101)
+            seed = db.import_paper(
+                {"title": "Seed", "year": 2021, "doi": "10.1000/seed", "authors": ["A. Lee"]}
+            )["id"]
+            db.set_authorship(seed, author_id, "confirmed", expected_revision=0)
+            followup = db.import_paper(
+                {
+                    "title": "Follow-up",
+                    "year": 2025,
+                    "openalex_id": "W39",
+                    "contributors": [{"name": "An Lee", "affiliations": ["Example College"]}],
+                    "topics": ["Clouds"],
+                }
+            )
+            self.assertEqual(followup["external_items"], [])
+            self.assertEqual(db.discover(author_id)["suggested"], 0)
+            pending = agent.suggestions(author_id)
+            self.assertEqual(len(pending), 1)
+            proposal = pending[0]
+            self.assertEqual(proposal["paper"]["id"], followup["id"])
+            self.assertIn("An Lee", proposal["evidence"])
+            self.assertGreater(proposal["score"], 0)
+            self.assertEqual([p["id"] for p in agent.trajectory(author_id)["papers"]], [seed])
+            for status in ("confirmed", "rejected"):
+                with self.rejected(403):
+                    agent.set_authorship(
+                        followup["id"], author_id, status, expected_revision=proposal["revision"]
+                    )
+
+        with self.server() as url:
+            db = scholar.Library(url, self.curator)
+            agent = scholar.Library(url, self.agent)
+            self.assertEqual(agent.suggestions(author_id), pending)
+            db.set_authorship(
+                followup["id"], author_id, "confirmed", expected_revision=proposal["revision"]
+            )
+            self.assertEqual(agent.suggestions(author_id), [])
+            timeline = agent.trajectory(author_id)
+            self.assertEqual([p["id"] for p in timeline["papers"]], [seed, followup["id"]])
+            self.assertEqual(timeline["papers"][1]["reported_affiliations"], ["Example College"])
+            self.assertEqual(timeline["affiliations"], [])
+            self.assertEqual(timeline["years"][1]["new_topics"], ["Clouds"])
+            # An agent's explicit proposal is separate from generated matches.
+            other = db.import_paper({"doi": "10.1000/other", "title": "Outside record"})["id"]
+            agent.set_authorship(
+                other, author_id, "suggested", expected_revision=0, evidence="Byline"
+            )
+            db.discover(author_id)
+            manual = db.suggestions(author_id)[0]
+            self.assertEqual(manual["paper"]["id"], other)
+            self.assertIsNone(manual["score"])
+            self.assertEqual(manual["evidence"], "Byline")
+            db.set_authorship(other, author_id, "rejected", expected_revision=manual["revision"])
+            db.import_paper(
+                {
+                    "doi": "10.1000/other",
+                    "title": "Outside record",
+                    "contributors": [{"name": "An Lee", "openalex_id": "A42"}],
+                }
+            )
+            self.assertEqual(agent.suggestions(author_id), [])

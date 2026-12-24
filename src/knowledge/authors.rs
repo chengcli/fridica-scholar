@@ -11,6 +11,7 @@ pub struct AuthorInput {
     pub id: Option<Uuid>,
     pub name: String,
     pub orcid: Option<String>,
+    pub openalex_id: Option<String>,
     #[serde(default)]
     pub aliases: Vec<String>,
 }
@@ -21,6 +22,7 @@ pub struct Author {
     pub revision: i64,
     pub name: String,
     pub orcid: Option<String>,
+    pub openalex_id: Option<String>,
     pub aliases: Vec<String>,
 }
 
@@ -30,8 +32,17 @@ pub struct AuthorUpdate {
     pub expected_revision: i64,
     pub name: String,
     pub orcid: Option<String>,
+    // A P1 client omits this field. Only an explicit null clears a saved ID.
+    #[serde(default, deserialize_with = "present_id")]
+    pub openalex_id: Option<Option<String>>,
     #[serde(default)]
     pub aliases: Vec<String>,
+}
+
+fn present_id<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(d).map(Some)
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
@@ -42,6 +53,7 @@ pub enum Status {
     Suggested,
     Rejected,
     Unlinked,
+    Withdrawn,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,7 +83,7 @@ fn name(s: &str) -> Result<String> {
 }
 
 // ORCID iDs use an ISO 7064 MOD 11-2 check digit. Do not merge by display name.
-fn orcid(s: &str) -> Result<String> {
+pub(super) fn orcid(s: &str) -> Result<String> {
     let raw = s
         .trim()
         .strip_prefix("https://orcid.org/")
@@ -114,24 +126,34 @@ impl Store {
         let author_name = name(&input.name)?;
         let aliases = aliases(&input.aliases)?;
         let orcid = input.orcid.as_deref().map(orcid).transpose()?;
+        let openalex = input
+            .openalex_id
+            .as_deref()
+            .map(|s| super::openalex::id(s, 'A'))
+            .transpose()?;
         let id = input.id.unwrap_or_else(Uuid::new_v4);
         let mut tx = self.pool.begin().await?;
+        if openalex.is_some() || orcid.is_some() {
+            super::discovery::lock_identities(&mut tx).await?;
+        }
         let inserted = sqlx::query(
-            "INSERT INTO scholar_authors(id,name,orcid,aliases)
-            VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+            "INSERT INTO scholar_authors(id,name,orcid,aliases,openalex_id)
+            VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
         )
         .bind(id)
         .bind(&author_name)
         .bind(&orcid)
         .bind(&aliases)
+        .bind(&openalex)
         .execute(&mut *tx)
         .await?
         .rows_affected();
         let mut rows = sqlx::query_scalar::<_, Json<Author>>(
-            "SELECT to_jsonb(a) FROM scholar_authors a WHERE id=$1 OR orcid=$2",
+            "SELECT to_jsonb(a) FROM scholar_authors a WHERE id=$1 OR orcid=$2 OR openalex_id=$3",
         )
         .bind(id)
         .bind(&orcid)
+        .bind(&openalex)
         .fetch_all(&mut *tx)
         .await?;
         let Some(Json(author)) = rows.pop() else {
@@ -141,10 +163,11 @@ impl Store {
             || input.id.is_some_and(|v| v != author.id)
             || author.name != author_name
             || author.orcid != orcid
+            || author.openalex_id != openalex
             || author.aliases != aliases
         {
             return Err(Error::Conflict(
-                "author ID or ORCID belongs to a different profile".into(),
+                "author identifier belongs to a different profile".into(),
             ));
         }
         if inserted > 0 {
@@ -157,6 +180,10 @@ impl Store {
             .bind(Json(&author))
             .execute(&mut *tx)
             .await?;
+            if author.orcid.is_some() || author.openalex_id.is_some() {
+                super::discovery::claim_identity(&mut tx, &author).await?;
+                super::discovery::refresh(&mut tx, author.id, None).await?;
+            }
         }
         tx.commit().await?;
         Ok(author)
@@ -172,6 +199,7 @@ impl Store {
         let aliases = aliases(&input.aliases)?;
         let orcid = input.orcid.as_deref().map(orcid).transpose()?;
         let mut tx = self.pool.begin().await?;
+        super::discovery::lock_identities(&mut tx).await?;
         let Json(mut author) = sqlx::query_scalar::<_, Json<Author>>(
             "SELECT to_jsonb(a) FROM scholar_authors a WHERE id=$1 FOR UPDATE",
         )
@@ -179,7 +207,18 @@ impl Store {
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(Error::NotFound)?;
-        if author.name == name && author.aliases == aliases && author.orcid == orcid {
+        let openalex = match input.openalex_id {
+            None => author.openalex_id.clone(),
+            Some(value) => value
+                .as_deref()
+                .map(|s| super::openalex::id(s, 'A'))
+                .transpose()?,
+        };
+        if author.name == name
+            && author.aliases == aliases
+            && author.orcid == orcid
+            && author.openalex_id == openalex
+        {
             tx.commit().await?;
             return Ok(author);
         }
@@ -191,15 +230,17 @@ impl Store {
         author.name = name;
         author.aliases = aliases;
         author.orcid = orcid;
+        author.openalex_id = openalex;
         author.revision += 1;
         sqlx::query(
-            "UPDATE scholar_authors SET name=$2,aliases=$3,orcid=$4,revision=$5 WHERE id=$1",
+            "UPDATE scholar_authors SET name=$2,aliases=$3,orcid=$4,revision=$5,openalex_id=$6 WHERE id=$1",
         )
         .bind(id)
         .bind(&author.name)
         .bind(&author.aliases)
         .bind(&author.orcid)
         .bind(author.revision)
+        .bind(&author.openalex_id)
         .execute(&mut *tx)
         .await
         .map_err(|err| {
@@ -207,7 +248,7 @@ impl Store {
                 .as_database_error()
                 .is_some_and(|e| e.is_unique_violation())
             {
-                Error::Conflict("ORCID belongs to another profile".into())
+                Error::Conflict("ORCID or OpenAlex ID belongs to another profile".into())
             } else {
                 err.into()
             }
@@ -221,8 +262,21 @@ impl Store {
         .bind(Json(&author))
         .execute(&mut *tx)
         .await?;
+        super::discovery::claim_identity(&mut tx, &author).await?;
+        super::discovery::profile_changed(&mut tx, author.id).await?;
         tx.commit().await?;
         Ok(author)
+    }
+
+    pub async fn author(&self, id: Uuid) -> Result<Author> {
+        sqlx::query_scalar::<_, Json<Author>>(
+            "SELECT to_jsonb(a) FROM scholar_authors a WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?
+        .map(|v| v.0)
+        .ok_or(Error::NotFound)
     }
 
     pub async fn authors(&self) -> Result<Vec<Author>> {
@@ -243,6 +297,11 @@ impl Store {
         d: Decision,
         actor: &str,
     ) -> Result<Link> {
+        if d.status == Status::Withdrawn {
+            return Err(Error::Invalid(
+                "only discovery can withdraw a stale suggestion".into(),
+            ));
+        }
         if d.expected_revision < 0
             || d.evidence
                 .as_ref()
@@ -256,7 +315,7 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         let name: String = sqlx::query_scalar(
             "SELECT a.name FROM scholar_papers p, scholar_authors a
-                 WHERE p.id=$1 AND a.id=$2 FOR UPDATE OF p",
+                 WHERE p.id=$1 AND a.id=$2 FOR NO KEY UPDATE OF p,a",
         )
         .bind(paper)
         .bind(author)
@@ -302,16 +361,17 @@ impl Store {
             revision: revision + 1,
         };
         sqlx::query(
-            "INSERT INTO scholar_authorships(paper_id,author_id,status,revision,evidence)
-            VALUES ($1,$2,$3,$4,$5) ON CONFLICT(paper_id,author_id)
+            "INSERT INTO scholar_authorships(paper_id,author_id,status,revision,evidence,source)
+            VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(paper_id,author_id)
             DO UPDATE SET status=EXCLUDED.status, revision=EXCLUDED.revision,
-                          evidence=EXCLUDED.evidence",
+                          evidence=EXCLUDED.evidence,score=NULL,source=EXCLUDED.source",
         )
         .bind(paper)
         .bind(author)
         .bind(link.status)
         .bind(link.revision)
         .bind(&d.evidence)
+        .bind(actor)
         .execute(&mut *tx)
         .await?;
         sqlx::query(
@@ -323,6 +383,9 @@ impl Store {
         .bind(json!({"link":link,"evidence":d.evidence}))
         .execute(&mut *tx)
         .await?;
+        if d.status == Status::Confirmed || current.is_some_and(|v| v.0 == Status::Confirmed) {
+            super::discovery::refresh(&mut tx, author, None).await?;
+        }
         tx.commit().await?;
         Ok(link)
     }

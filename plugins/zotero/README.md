@@ -7,7 +7,7 @@ collections, tags, attachments or files.
 
 ## Install and connect
 
-1. Start the [Scholar service](../../README.md) with a curator token.
+1. Start the [Scholar service](../../README.md) version 0.6 with a curator token.
 2. Build the plugin from the repository root with `python3 plugins/zotero/build.py`.
    The build uses only the Python standard library.
 3. In Zotero, open **Tools → Plugins**. In the gear menu, choose **Install Plugin
@@ -34,8 +34,8 @@ for Scholar API calls. Updates can be installed manually from a newer XPI.
 2. Review the titles and choose **Sync selection**. The list now shows each
    Scholar paper once, with its confirmed authors. Sync again after changing
    Zotero metadata or to refresh the current links.
-3. Search by name, alias, ORCID or identity ID. Check one or more people. An
-   ORCID or shortened ID distinguishes people with the same name. Hover to see
+3. Search by name, alias, ORCID, OpenAlex ID or Scholar ID. Check one or more
+   people. The identifiers distinguish people with the same name. Hover to see
    the full ID. Checked authors stay visible when you search for another name.
    **Create author…** adds and checks a new identity. To change a profile,
    check only that person and choose **Edit checked author…**. Enter aliases
@@ -46,6 +46,39 @@ for Scholar API calls. Updates can be installed manually from a newer XPI.
 Links and profiles use revisions to catch conflicting edits. If a batch stops,
 earlier changes can remain saved. Re-sync the selection or refresh authors and
 review the latest state before trying again.
+
+## Discover and review publications
+
+Check exactly one author. The research controls appear below the author list.
+Verify the selected profile's name and identifiers before reviewing matches.
+
+- **Review suggestions** shows pending matches, including local matches from
+  synced bylines and agent suggestions. Each paper shows its source, evidence
+  and score when available. Scores rank suggestions and do not establish
+  authorship. Use **Select in Zotero** to inspect a mapped paper locally.
+- **Scan Scholar** looks for additional matches within the shared service.
+  It does not contact an external provider.
+- **Search OpenAlex…** asks before each lookup. With your confirmation, the
+  server can send an OpenAlex author ID, ORCID or DOIs of confirmed papers
+  to OpenAlex, use API quota and save results in Scholar. The server needs
+  `SCHOLAR_OPENALEX_API_KEY`. The plugin requests up to 50 works. Check the
+  returned ID against the researcher's publications. Use **Edit checked
+  author…** to save a verified ID, such as `A123456789`, on the profile.
+- Choose **Confirm** or **Reject** on a paper and check the confirmation
+  prompt. A decision applies to this author and paper only. If another
+  curator has changed the link, reopen **Review suggestions** before deciding.
+  Matches marked **Outside this library** remain in Scholar. Approving a
+  suggestion never creates or modifies Zotero items.
+
+## Explore a trajectory
+
+**Trajectory** displays the selected person's confirmed publications across
+libraries, including records without a Zotero copy. Dated works appear in
+order, followed by undated works. First appearances of topics refer only to
+the dated papers in this timeline. Expand **Collaborators and joint papers**
+to inspect the confirmed papers behind each count. Documented affiliations
+show their evidence separately from institutions reported on individual
+papers. A reported institution alone does not establish employment or tenure.
 
 ## Browse joint publications
 
@@ -63,9 +96,11 @@ locally appear separately. They are read-only and never imported automatically.
 ## Data sent by Sync selection
 
 Each request includes a title, available year, journal, DOI and explicitly
-labelled arXiv or bibcode values in Extra. It also sends the item's key, version,
-UTC modification timestamp, collection keys and tag names. It omits files,
-abstracts, notes, Zotero creator lists and the rest of Extra.
+labelled arXiv or bibcode values in Extra. It also sends names from creators
+whose role is author, the item's key, version, UTC modification timestamp,
+collection keys and tag names. Scholar uses these names for local suggestions.
+The plugin omits files, abstracts, notes, other creator roles, internal
+creator IDs and the rest of Extra.
 
 Library identifiers are `users/<account ID>` and `groups/<group ID>`. A personal
 library without a Zotero account uses `local/<local user key>`. Linking an account

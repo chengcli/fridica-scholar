@@ -6,6 +6,12 @@ use sqlx::{postgres::PgPoolOptions, types::Json, PgPool};
 use uuid::Uuid;
 
 mod authors;
+mod discovery;
+mod openalex;
+mod trajectory;
+use discovery::matching_contributor;
+pub use discovery::{Discovery, DiscoveryReport, Provider, Suggestion};
+pub use trajectory::Trajectory;
 mod http;
 mod ingest;
 mod relations;
@@ -17,6 +23,8 @@ pub use relations::{Affiliation, AffiliationInput, Citation, CitationInput};
 pub enum Error {
     #[error("{0}")]
     Invalid(String),
+    #[error("{0}")]
+    Provider(&'static str),
     #[error("{0}")]
     Conflict(String),
     #[error("membership changed without a new item version, confirm before replacing collections and tags")]
@@ -57,6 +65,16 @@ pub struct ExternalItem {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Contributor {
+    pub name: String,
+    pub orcid: Option<String>,
+    pub openalex_id: Option<String>,
+    #[serde(default)]
+    pub affiliations: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PaperInput {
     pub title: String,
     pub year: Option<i32>,
@@ -64,6 +82,10 @@ pub struct PaperInput {
     pub doi: Option<String>,
     pub bibcode: Option<String>,
     pub arxiv_id: Option<String>,
+    pub openalex_id: Option<String>,
+    /// Omit to preserve a source's previous byline. An empty array clears it.
+    pub contributors: Option<Vec<Contributor>>,
+    pub topics: Option<Vec<String>>,
     pub external: Option<ExternalItem>,
 }
 
@@ -76,6 +98,11 @@ pub struct Paper {
     pub doi: Option<String>,
     pub bibcode: Option<String>,
     pub arxiv_id: Option<String>,
+    pub openalex_id: Option<String>,
+    #[serde(default)]
+    pub contributors: Vec<Contributor>,
+    #[serde(default)]
+    pub topics: Vec<String>,
     pub authors: Vec<Link>,
     pub external_items: Vec<ExternalItem>,
     pub versions: Vec<Version>,

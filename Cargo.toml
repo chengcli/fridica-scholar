@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "fridica-scholar"
-version = "0.4.0"
+version = "0.6.0"
 edition = "2021"
 rust-version = "1.89"
 description = "Literature discovery and a shared scholarly library for Zotero and research agents"
@@ -14,7 +14,7 @@ include = ["build.rs", "src/**", "migrations/**", "docs/**", "tests/*.rs", "Carg
 
 [features]
 default = ["cli", "server"]
-server = ["dep:sqlx", "dep:axum", "dep:uuid", "dep:subtle", "dep:chrono", "dep:regex", "dep:serde_json", "dep:thiserror", "dep:tokio", "tokio/signal", "tokio/net"]
+server = ["dep:reqwest", "dep:sqlx", "dep:axum", "dep:uuid", "dep:subtle", "dep:chrono", "dep:regex", "dep:serde_json", "dep:thiserror", "dep:tokio", "tokio/signal", "tokio/net"]
 cli = ["sdk", "dep:clap"]
 sdk = ["alphaxiv", "scix", "dep:regex"]
 alphaxiv = ["dep:hosted-mcp-bridge", "dep:rmcp", "dep:anyhow", "dep:serde_json", "dep:tokio"]
