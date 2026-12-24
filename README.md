@@ -2,8 +2,13 @@
 
 Search NASA ADS and alphaXiv from Python, Rust or a terminal. Scholar can resolve
 a paper identifier, follow citations and export a bibliography without Fridica,
-a database or Docker. Version 0.2 covers literature discovery. It stores no
-library, author profiles or search history.
+a database or Docker. For persistent research, the optional PostgreSQL service
+shares papers, author profiles and evidence across machines. The
+[Zotero plugin](plugins/zotero/README.md) can link selected items to researchers
+and find joint publications without changing Zotero collections.
+
+Read the [v0.6.0 release notes](docs/v0.6.0.md) for setup and upgrade
+instructions or see the [project roadmap](docs/roadmap.md) for planned work.
 
 ## Install
 
@@ -87,10 +92,52 @@ adapter allows only the eight research operations listed in
 [src/alphaxiv/mod.rs](src/alphaxiv/mod.rs). The ADS catalog is in
 [src/scix/mod.rs](src/scix/mod.rs).
 
+## Share a library
+
+[Set up PostgreSQL and start Scholar](docs/library.md) on one machine. The
+service runs from the same wheel or native CLI. Agents can read the library
+and suggest authorships with evidence. A curator reviews those suggestions,
+manages profiles and controls what gets saved.
+
+For a running service with `SCHOLAR_URL` and `SCHOLAR_TOKEN` configured, save a
+selected search result explicitly and find papers by confirmed authors.
+
+```python
+import fridica_scholar as scholar
+
+library = scholar.Library()
+hits = scholar.search("Jupiter convection", provider="ads", limit=5)
+paper = library.import_paper(hits["papers"][0])
+print(paper["id"], paper["title"])
+
+authors = library.authors()
+for author in authors:
+    print(author["id"], author["name"], author["orcid"])
+```
+
+An imported name never confirms someone's identity. To link people by hand,
+install the [Zotero plugin](plugins/zotero/README.md) and use **Tools → Scholar
+authors…**. The [library guide](docs/library.md) covers the same workflow from
+Python, API permissions, sync conflicts, backups and restoration.
+
+## Discover publications and explore a timeline
+
+After confirming a paper, select one profile in Zotero and choose **Review
+suggestions**. Scholar checks saved bylines, aliases and identifiers and
+explains each match. **Trajectory** groups confirmed papers by year, shows
+newly observed topics and recurring collaborators, and separates documented
+affiliations from institutions on papers.
+
+Local matching runs without an external account. An optional **Search
+OpenAlex…** action retrieves recent works after confirmation. Read the
+[discovery guide](docs/discovery.md) for the Python workflow, ranking rules,
+OpenAlex configuration and upgrade instructions.
+
 ## Rust and Fridica
 
-Use the `sdk` feature with default features disabled for the complete API
-without the CLI. Call it from a Tokio runtime.
+Use the `sdk` feature with default features disabled for discovery from a Tokio
+runtime. The independent `server` feature exposes `knowledge::Store` and the
+authenticated Axum API. The default build enables both the CLI and server.
 
 ```rust
 use fridica_scholar::{search, SearchResults};
@@ -111,8 +158,13 @@ can pin both crates to the same Git revision until registry releases are availab
 
 ## Development
 
+See [CI and releases](docs/releases.md) for local checks, downloadable
+artifacts, release labels and the manual PyPI workflow.
+
 Rust integration tests use local HTTP servers. The Python tests run against an
 installed wheel and remove provider credentials. No account is needed.
+The [integration checks](docs/library.md#integration-tests) also exercise
+PostgreSQL, backup and restore, the Python client and Zotero.
 
 ```sh
 cargo fmt --all --check

@@ -1,6 +1,7 @@
-"""Search research literature with NASA ADS and alphaXiv.
+"""Discover literature and optionally connect to a shared Scholar library.
 
-Set ADS_TOKEN or ALPHAXIV_TOKEN in the process environment. These synchronous
+Use Library with SCHOLAR_URL and SCHOLAR_TOKEN for saved records.
+Set ADS_TOKEN or ALPHAXIV_TOKEN for discovery. The discovery
 functions release the GIL during requests and raise RuntimeError on failure.
 """
 
@@ -10,8 +11,19 @@ from collections.abc import Sequence
 from typing import Any
 
 from . import _native
+from .library import Library, LibraryError
 
-__all__ = ["search", "resolve", "citations", "references", "export", "call", "main"]
+__all__ = [
+    "Library",
+    "LibraryError",
+    "call",
+    "citations",
+    "export",
+    "main",
+    "references",
+    "resolve",
+    "search",
+]
 
 
 def search(query: str, provider: str = "all", limit: int = 10) -> dict[str, Any]:

@@ -1,0 +1,231 @@
+"""Synchronous client for the optional Scholar library service."""
+
+import json
+import os
+from collections.abc import Iterable, Mapping
+from http.client import HTTPConnection, HTTPSConnection
+from typing import Any
+from urllib.parse import urlsplit
+from uuid import UUID
+
+
+class LibraryError(RuntimeError):
+    """An HTTP error from Scholar. On 409, refresh the record before editing."""
+
+    def __init__(self, status: int, message: str, membership_revision: int | None = None):
+        super().__init__(f"Scholar HTTP {status}: {message}")
+        self.status = status
+        self.membership_revision = membership_revision
+
+
+class Library:
+    """Connect to Scholar using SCHOLAR_URL and SCHOLAR_TOKEN or explicit values.
+
+    For an agent, pass its restricted token explicitly. HTTP is allowed only on
+    loopback. Requests use direct connections and never follow redirects.
+    """
+
+    def __init__(self, url: str | None = None, token: str | None = None, *, timeout: float = 30):
+        addr = urlsplit(url or os.getenv("SCHOLAR_URL", "http://127.0.0.1:8710"))
+        local = addr.hostname in ("localhost", "127.0.0.1", "::1")
+        if (
+            not addr.hostname
+            or addr.username is not None
+            or addr.query
+            or addr.fragment
+            or not (addr.scheme == "https" or (local and addr.scheme == "http"))
+        ):
+            raise ValueError("Use HTTPS or loopback HTTP without credentials, query or fragment")
+        self._token = token if token is not None else os.getenv("SCHOLAR_TOKEN", "")
+        if not self._token or not all("!" <= ch <= "~" for ch in self._token):
+            raise ValueError("Provide a Scholar token or set SCHOLAR_TOKEN")
+        self._connection = HTTPSConnection if addr.scheme == "https" else HTTPConnection
+        self._host, self._port = addr.hostname, addr.port
+        self._prefix = addr.path.rstrip("/") + "/v1/"
+        self._timeout = timeout
+
+    def _request(self, method: str, path: str, data: Any = None) -> Any:
+        conn = self._connection(self._host, self._port, timeout=self._timeout)
+        try:
+            conn.request(
+                method,
+                self._prefix + path,
+                body=None if data is None else json.dumps(data, allow_nan=False),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": "Bearer " + self._token,
+                },
+            )
+            response = conn.getresponse()
+            if response.status != 200:
+                message = response.reason
+                revision = None
+                if response.getheader("Content-Type", "").startswith("application/json"):
+                    try:
+                        payload = json.loads(response.read(16384))
+                        if isinstance(payload, dict):
+                            message = payload.get("error", message)
+                            revision = payload.get("membership_revision")
+                    except ValueError:
+                        pass
+                raise LibraryError(response.status, message, revision)
+            return json.load(response)
+        finally:
+            conn.close()
+
+    def health(self) -> dict:
+        return self._request("GET", "health")
+
+    def authors(self) -> list[dict]:
+        return self._request("GET", "authors")
+
+    def create_author(
+        self,
+        name: str,
+        *,
+        id: str | None = None,
+        orcid: str | None = None,
+        openalex_id: str | None = None,
+        aliases: Iterable[str] = (),
+    ) -> dict:
+        """Supply a stable UUID or ORCID for retryable creation. Names may repeat."""
+        return self._request(
+            "POST",
+            "authors",
+            {
+                "id": id,
+                "name": name,
+                "orcid": orcid,
+                "openalex_id": openalex_id,
+                "aliases": list(aliases),
+            },
+        )
+
+    def update_author(self, author: Mapping[str, Any]) -> dict:
+        """Replace the name, ORCID and aliases of a previously fetched profile."""
+        return self._request(
+            "PUT",
+            f"authors/{UUID(author['id'])}",
+            {
+                "expected_revision": author["revision"],
+                "name": author["name"],
+                "aliases": author["aliases"],
+                "orcid": author["orcid"],
+                **({"openalex_id": author["openalex_id"]} if "openalex_id" in author else {}),
+            },
+        )
+
+    def import_paper(self, paper: Mapping[str, Any]) -> dict:
+        """Save bibliographic fields from a search hit or an external library item.
+
+        Author strings from a search never create or confirm author profiles.
+        """
+        fields = (
+            "title",
+            "year",
+            "doi",
+            "arxiv_id",
+            "bibcode",
+            "journal",
+            "external",
+            "openalex_id",
+            "contributors",
+            "topics",
+        )
+        payload = {k: paper[k] for k in fields if k in paper}
+        # Discovery results carry a list of byline strings. Never treat a
+        # Scholar paper's existing reviewed link objects as a raw byline.
+        if "contributors" not in paper and isinstance(paper.get("authors"), list):
+            payload["contributors"] = [
+                {"name": name}
+                for name in paper["authors"]
+                if isinstance(name, str) and name.strip()
+            ]
+        return self._request("POST", "papers", payload)
+
+    def discover(self, author_id: str, *, provider: str = "local", limit: int = 50) -> dict:
+        """Refresh local proposals or explicitly look up recent OpenAlex works."""
+        return self._request(
+            "POST", f"authors/{UUID(author_id)}/discover", {"provider": provider, "limit": limit}
+        )
+
+    def suggestions(self, author_id: str) -> list[dict]:
+        """Return the pending authorships with evidence and revision numbers."""
+        return self._request("GET", f"authors/{UUID(author_id)}/suggestions")
+
+    def trajectory(self, author_id: str) -> dict:
+        """List confirmed papers, topic history, collaborators and dated affiliations."""
+        return self._request("GET", f"authors/{UUID(author_id)}/trajectory")
+
+    def paper(self, id: str) -> dict:
+        return self._request("GET", f"papers/{UUID(id)}")
+
+    def papers(self, **filters: Any) -> list[dict]:
+        """Query confirmed authorships and metadata. The default page size is 100."""
+        return self._request("POST", "papers/query", filters)
+
+    def set_authorship(
+        self,
+        paper_id: str,
+        author_id: str,
+        status: str,
+        *,
+        expected_revision: int,
+        evidence: str | None = None,
+    ) -> dict:
+        """Use revision zero for a new link. Suggestions require evidence."""
+        return self._request(
+            "PUT",
+            f"papers/{UUID(paper_id)}/authors/{UUID(author_id)}",
+            {
+                "status": status,
+                "expected_revision": expected_revision,
+                "evidence": evidence,
+            },
+        )
+
+    def events(self, id: str) -> list[dict]:
+        return self._request("GET", f"events/{UUID(id)}")
+
+    def citations(self, paper_id: str) -> list[dict]:
+        """Return local outgoing and incoming citation records."""
+        return self._request("GET", f"papers/{UUID(paper_id)}/citations")
+
+    def add_citation(self, citing: str, cited: str, *, evidence: str) -> dict:
+        return self._request(
+            "POST",
+            f"papers/{UUID(citing)}/citations",
+            {
+                "cited": cited,
+                "evidence": evidence,
+            },
+        )
+
+    def affiliations(self, author_id: str) -> list[dict]:
+        return self._request("GET", f"authors/{UUID(author_id)}/affiliations")
+
+    def add_affiliation(
+        self,
+        author_id: str,
+        institution: str,
+        *,
+        start_year: int,
+        evidence: str,
+        end_year: int | None = None,
+        ror: str | None = None,
+        department: str | None = None,
+        research_group: str | None = None,
+    ) -> dict:
+        return self._request(
+            "POST",
+            f"authors/{UUID(author_id)}/affiliations",
+            {
+                "institution": institution,
+                "start_year": start_year,
+                "end_year": end_year,
+                "ror": ror,
+                "department": department,
+                "research_group": research_group,
+                "evidence": evidence,
+            },
+        )

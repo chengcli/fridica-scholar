@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "fridica-scholar"
 dynamic = ["version"]
-description = "Discover and export research literature with NASA ADS and alphaXiv"
+description = "Literature discovery and a shared scholarly library for Zotero and research agents"
 readme = "README.md"
 requires-python = ">=3.10"
 
@@ -20,4 +20,9 @@ manifest-path = "crates/python/Cargo.toml"
 python-source = "python"
 module-name = "fridica_scholar._native"
 bindings = "pyo3"
-include = [{ path = "tests/test_python.py", format = "sdist" }]
+include = [
+    { path = "tests/test_*.py", format = "sdist" },
+    { path = "scripts/*.py", format = "sdist" },
+    { path = "plugins/zotero/**/*", format = "sdist" },
+    { path = "docs/*.md", format = "sdist" },
+]

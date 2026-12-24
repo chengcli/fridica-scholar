@@ -1,0 +1,469 @@
+"use strict";
+
+const menuIDs = [];
+let panelSource;
+let session;
+let activePanel;
+
+function install() {}
+function uninstall() {}
+
+function onMainWindowLoad({ window }) {
+    window.MozXULElement.insertFTLIfNeeded("fridica-scholar.ftl");
+}
+
+function onMainWindowUnload({ window }) {
+    if (activePanel?.ownerGlobal === window) activePanel.close();
+    window.document.querySelector('link[href="fridica-scholar.ftl"]')?.remove();
+}
+
+async function startup({ id, rootURI }) {
+    Services.scriptloader.loadSubScriptWithOptions(rootURI + "scholar.js", {
+        target: this, ignoreCache: true,
+    });
+    panelSource = await Zotero.File.getResourceAsync(rootURI + "panel.xhtml");
+    for (const window of Zotero.getMainWindows()) onMainWindowLoad({ window });
+    for (const [target, l10nID] of [
+        ["main/menubar/tools", "fridica-scholar-browse"],
+        ["main/library/item", "fridica-scholar-link"],
+    ]) {
+        const menuID = Zotero.MenuManager.registerMenu({
+            menuID: l10nID, pluginID: id, target,
+            menus: [{
+                menuType: "menuitem", l10nID,
+                onShowing(event, context) {
+                    if (context.items) context.setVisible(context.items.some(isPaper));
+                },
+                onCommand(event) {
+                    const window = event.target.ownerGlobal;
+                    try {
+                        openPanel(window);
+                    }
+                    catch (error) {
+                        window.alert(error.message);
+                    }
+                },
+            }],
+        });
+        if (menuID) menuIDs.push(menuID);
+    }
+}
+
+function shutdown() {
+    for (const id of menuIDs) Zotero.MenuManager.unregisterMenu(id);
+    for (const window of Zotero.getMainWindows()) onMainWindowUnload({ window });
+    session = null;
+}
+
+function openPanel(window) {
+    if (activePanel?.open) return activePanel.ownerGlobal.focus();
+    const pane = window.ZoteroPane;
+    const libraries = pane.getSelectedLibraryIDs?.() ?? [pane.getSelectedLibraryID()];
+    if (libraries.length !== 1) throw new Error("Choose a single library in Zotero.");
+    const [libraryID] = libraries;
+    const library = libraryName(libraryID);
+    const items = pane.getSelectedItems().filter(item => item.libraryID === libraryID && isPaper(item));
+    const doc = window.document;
+    const template = new DOMParser().parseFromString(panelSource, "application/xhtml+xml");
+    const panel = doc.importNode(template.documentElement, true);
+    const field = name => panel.querySelector("#fs-" + name);
+    const element = (tag, text) => {
+        const node = doc.createElementNS("http://www.w3.org/1999/xhtml", tag);
+        node.textContent = text;
+        return node;
+    };
+    const controller = new window.AbortController();
+    const signal = () => window.AbortSignal.any([controller.signal, window.AbortSignal.timeout(30000)]);
+    const request = (method, path, body) => session.request(method, path, body, signal());
+    let papers = [];
+    let authors = [];
+    let draft;
+    let offset = 0;
+    let localIDs = [];
+    const selected = new Set();
+
+    async function run(action) {
+        field("controls").disabled = true;
+        field("status").className = "";
+        field("status").textContent = "Working…";
+        try {
+            field("status").textContent = await action() || "";
+        }
+        catch (error) {
+            field("status").className = "error";
+            field("status").textContent = error.message;
+        }
+        finally {
+            field("controls").disabled = false;
+        }
+    }
+
+    function button(name, action) {
+        field(name).onclick = () => run(action);
+    }
+
+    function checkedAuthor() {
+        return selected.size === 1 ? authors.find(author => selected.has(author.id)) : null;
+    }
+
+    function showDetails(view = null) {
+        field("detail").replaceChildren();
+        field("detail").hidden = field("hide").hidden = !view;
+        for (const id of ["review", "timeline"]) {
+            field(id).setAttribute("aria-pressed", String(id === view));
+        }
+    }
+
+    function updateActions() {
+        field("link").disabled = field("unlink").disabled = !(papers.length && selected.size);
+        field("edit").disabled = selected.size !== 1;
+        field("results").hidden = true;
+        field("other").disabled = !!(field("collection").value || field("tag").value.trim());
+        if (field("other").disabled) field("other").checked = false;
+        const author = checkedAuthor();
+        field("research-actions").hidden = !author;
+        field("person").textContent = author
+            ? [author.name, author.orcid, author.openalex_id, author.id.slice(0, 8)].filter(Boolean).join(" · ")
+            : "Check one author for suggestions and a timeline";
+        showDetails();
+    }
+
+    function renderAuthors() {
+        const list = field("authors");
+        const search = field("search").value.trim().toLowerCase();
+        list.replaceChildren();
+        for (const author of authors) {
+            const checked = selected.has(author.id);
+            const terms = [author.name, author.orcid, author.openalex_id, author.id, ...author.aliases];
+            if (!checked && !terms.join(" ").toLowerCase().includes(search)) continue;
+            const label = element("label", "");
+            const checkbox = element("input", "");
+            checkbox.type = "checkbox";
+            checkbox.checked = checked;
+            checkbox.onchange = () => {
+                if (checkbox.checked) selected.add(author.id);
+                else selected.delete(author.id);
+                updateActions();
+            };
+            label.title = author.id;
+            label.append(checkbox, author.name + " · " + (author.orcid || author.openalex_id || author.id.slice(0, 8)));
+            list.append(label);
+        }
+        if (!list.childElementCount) list.textContent = "No matching authors";
+        updateActions();
+    }
+
+    function labelFor(paper) {
+        const names = paper.authors.filter(a => a.status === "confirmed").map(a => a.name);
+        return [paper.title, paper.year, ...names].filter(Boolean).join(" · ");
+    }
+
+    function renderSelection() {
+        const labels = papers.length ? papers.map(labelFor) : items.map(i => i.getField("title", false, true));
+        field("papers").replaceChildren(...labels.map(title => element("li", title)));
+        field("papers").hidden = !items.length;
+        field("count").textContent = papers.length ? papers.length + " synced papers and their authors"
+            : items.length ? items.length + " selected items" : "Select regular items in Zotero to link authors.";
+        field("sync").disabled = !items.length;
+        updateActions();
+    }
+
+    async function sync() {
+        papers = [];
+        try {
+            if (libraryName(libraryID) !== library) throw new Error("Library changed. Reopen Scholar.");
+            papers = await syncSelection(request, items, payload => window.confirm(
+                payload.title + " (" + payload.external.key + ")\n\n"
+                + "Scholar has different collections or tags at the same Zotero version and time. "
+                + "Replace Scholar's saved collections and tags with this Zotero copy?"
+            ));
+        }
+        finally {
+            renderSelection();
+        }
+    }
+
+    async function editLinks(status) {
+        const verb = status === "confirmed" ? "Link" : "Unlink";
+        if (!window.confirm(verb + " " + selected.size + " author(s) on " + papers.length + " paper(s)?")) return;
+        try {
+            await changeLinks(request, papers, selected, status);
+        }
+        catch (error) {
+            papers = [];
+            throw new Error(error.message + " Earlier changes may have applied. Sync before continuing.");
+        }
+        finally {
+            renderSelection();
+        }
+    }
+
+    async function select(ids) {
+        if (!await pane.selectItems(ids, { inLibraryRoot: true })) {
+            throw new Error("Zotero could not select these items. Refresh the results.");
+        }
+        panel.close();
+    }
+
+    function actionButton(label, action) {
+        const node = element("button", label);
+        node.onclick = () => run(action);
+        return node;
+    }
+
+    function paperHeading(paper) {
+        const row = element("div", "");
+        row.className = "row";
+        const title = element("strong", paper.title);
+        title.className = "grow";
+        row.append(title);
+        if (paper.external_items.some(copy => copy.manager === "zotero" && copy.library === library)) {
+            row.append(actionButton("Select in Zotero", async () => {
+                const ids = await localItemIDs(libraryID, paper);
+                if (!ids.length) throw new Error("This item is unavailable locally.");
+                await select(ids);
+            }));
+        }
+        else {
+            const external = element("span", "Outside this library");
+            external.className = "muted";
+            row.append(external);
+        }
+        return row;
+    }
+
+    function paperMetadata(paper) {
+        return element("p", [paper.year, paper.journal, paper.doi || paper.arxiv_id
+            || paper.bibcode || paper.openalex_id || paper.id].filter(Boolean).join(" · "));
+    }
+
+    async function review(author, openalexID) {
+        showDetails();
+        const suggestions = await request("GET", "authors/" + encodeURIComponent(author.id) + "/suggestions");
+        showDetails("review");
+        const detail = field("detail");
+        if (openalexID) {
+            detail.append(element("p", "OpenAlex returned " + openalexID + ". "
+                + (author.openalex_id === openalexID ? "This matches the saved ID."
+                    : "Verify this identity before saving it with Edit checked author.")));
+        }
+        detail.append(element("h3", suggestions.length
+            ? "Suggested papers (" + suggestions.length + ")" : "No pending suggestions"));
+        for (const suggestion of suggestions) {
+            const { paper, score, source, evidence } = suggestion;
+            const card = element("section", "");
+            const decide = async status => {
+                const link = await reviewSuggestion(request, author, suggestion, status, text => window.confirm(text));
+                if (!link) return;
+                const synced = papers.find(item => item.id === paper.id);
+                if (synced) updateLink(synced, link);
+                renderSelection();
+                await review(author, openalexID);
+                return (status === "confirmed" ? "Confirmed " : "Rejected ") + paper.title;
+            };
+            const actions = element("div", "");
+            actions.className = "row";
+            const origin = element("span", sourceLabel(source) + (score == null ? "" : " · Score " + score));
+            origin.className = "grow";
+            actions.append(origin, actionButton("Confirm", () => decide("confirmed")),
+                actionButton("Reject", () => decide("rejected")));
+            card.append(paperHeading(paper), paperMetadata(paper), element("p", evidence), actions);
+            detail.append(card);
+        }
+    }
+
+    async function discover(provider) {
+        const author = checkedAuthor();
+        const result = await discoverPapers(request, author, provider, text => window.confirm(text));
+        if (!result) return;
+        await review(author, result.openalex_id);
+        return "Scanned " + result.scanned + " · Suggested " + result.suggested + " · Skipped " + result.skipped;
+    }
+
+    async function trajectory() {
+        const author = checkedAuthor();
+        showDetails();
+        const data = await request("GET", "authors/" + encodeURIComponent(author.id) + "/trajectory");
+        showDetails("timeline");
+        const detail = field("detail");
+        detail.append(element("h3", data.papers.length + " confirmed papers · "
+            + data.collaborators.length + " confirmed collaborators"));
+        if (data.affiliations.length) {
+            const history = element("section", "");
+            history.append(element("h3", "Documented affiliations"));
+            for (const record of data.affiliations) {
+                const dates = record.start_year + (record.end_year ? "–" + record.end_year : " (end unknown)");
+                history.append(element("p", [dates, record.institution, record.department, record.research_group,
+                    record.evidence].filter(Boolean).join(" · ")));
+            }
+            detail.append(history);
+        }
+        if (data.collaborators.length) {
+            const list = element("details", "");
+            list.append(element("summary", "Collaborators and joint papers"));
+            const titles = new Map(data.papers.map(paper => [paper.id, paper.title]));
+            for (const person of data.collaborators) {
+                const row = element("details", "");
+                row.append(element("summary", person.name + " · " + person.id.slice(0, 8) + " · " + person.count));
+                for (const id of person.paper_ids) row.append(element("p", titles.get(id) || id));
+                list.append(row);
+            }
+            detail.append(list);
+        }
+        const years = new Map(data.years.map(year => [year.year, year]));
+        let currentYear;
+        for (const paper of data.papers) {
+            const section = element("section", "");
+            if (currentYear !== paper.year) {
+                currentYear = paper.year;
+                const topics = years.get(currentYear)?.new_topics || [];
+                const label = element("p", (currentYear || "Undated")
+                    + (topics.length ? " · First seen in this timeline — " + topics.join(", ") : ""));
+                label.className = "year";
+                section.append(label);
+            }
+            section.append(paperHeading(paper), paperMetadata(paper));
+            if (paper.topics.length) section.append(element("p", "Topics — " + paper.topics.join(", ")));
+            if (paper.reported_affiliations.length) {
+                section.append(element("p", "Reported on this paper — " + paper.reported_affiliations.join(", ")));
+            }
+            detail.append(section);
+        }
+    }
+
+    async function browse(start) {
+        if (field("from").validity.badInput || field("to").validity.badInput) {
+            throw new Error("Enter valid years.");
+        }
+        const filter = paperFilter(libraryID, [...selected], {
+            match: field("match").value, collection: field("collection").value,
+            tag: field("tag").value.trim(), from: field("from").value, to: field("to").value,
+            includeOther: field("other").checked,
+        });
+        const pageSize = 50;
+        const results = await request("POST", "papers/query", {
+            ...filter, limit: pageSize + 1, offset: start,
+        });
+        field("results").hidden = true;
+        field("local").replaceChildren();
+        field("external").replaceChildren();
+        localIDs = [];
+        for (const paper of results.slice(0, pageSize)) {
+            const ids = await localItemIDs(libraryID, paper, filter);
+            const row = element("li", "");
+            if (ids.length) {
+                const link = element("button", labelFor(paper));
+                link.onclick = () => run(() => select(ids));
+                localIDs.push(...ids);
+                row.append(link);
+                field("local").append(row);
+            }
+            else {
+                row.textContent = [labelFor(paper), paper.doi || paper.arxiv_id || paper.bibcode
+                    || paper.openalex_id].filter(Boolean).join(" · ");
+                field("external").append(row);
+            }
+        }
+        for (const list of [field("local"), field("external")]) {
+            if (!list.childElementCount) list.textContent = "No matches on this page";
+        }
+        offset = start;
+        field("previous").disabled = !offset;
+        field("next").disabled = results.length <= pageSize;
+        field("page").textContent = "Page " + (1 + offset / pageSize);
+        field("select").disabled = !localIDs.length;
+        field("results").hidden = false;
+        field("previous").onclick = () => run(() => browse(offset - pageSize));
+        field("next").onclick = () => run(() => browse(offset + pageSize));
+    }
+
+    function showSession() {
+        field("login").hidden = !!session;
+        field("session").hidden = !session;
+        field("endpoint").textContent = session?.server || "";
+        field("workspace").hidden = !session;
+        renderAuthors();
+    }
+
+    async function refresh() {
+        authors = await request("GET", "authors");
+        field("profile").hidden = true;
+        for (const id of selected) {
+            if (!authors.some(a => a.id === id)) selected.delete(id);
+        }
+        renderAuthors();
+    }
+
+    button("connect", async () => {
+        const client = connectScholar(field("server").value, field("token").value);
+        field("token").value = "";
+        authors = await client.request("GET", "authors", undefined, signal());
+        if (controller.signal.aborted) return;
+        session = client;
+        showSession();
+    });
+    button("disconnect", () => { session = null; panel.close(); });
+    button("refresh", refresh);
+    button("clear", () => {
+        selected.clear();
+        field("search").value = "";
+        renderAuthors();
+    });
+    function editProfile(author) {
+        draft = author || { id: crypto.randomUUID() };
+        field("profile").hidden = false;
+        field("profile-heading").textContent = author ? "Edit " + author.name : "Create author";
+        field("name").value = author?.name || "";
+        field("orcid").value = author?.orcid || "";
+        field("openalex").value = author?.openalex_id || "";
+        field("aliases").value = author?.aliases.join("\n") || "";
+    }
+    button("create", () => editProfile());
+    button("edit", () => editProfile(authors.find(author => selected.has(author.id))));
+    button("cancel", () => { field("profile").hidden = true; });
+    button("save", async () => {
+        const author = await saveAuthor(request, draft, field("name").value,
+            field("orcid").value, field("aliases").value, field("openalex").value);
+        authors = [author, ...authors.filter(a => a.id !== author.id)];
+        selected.add(author.id);
+        field("profile").hidden = true;
+        for (const paper of papers) {
+            const link = paper.authors.find(a => a.id === author.id);
+            if (link) link.name = author.name;
+        }
+        renderSelection();
+        renderAuthors();
+    });
+    button("sync", sync);
+    button("link", () => editLinks("confirmed"));
+    button("unlink", () => editLinks("unlinked"));
+    button("review", () => review(checkedAuthor()));
+    button("scan", () => discover("local"));
+    button("discover", () => discover("openalex"));
+    button("timeline", trajectory);
+    button("hide", () => showDetails());
+    button("browse", () => browse(0));
+    button("select", () => select(localIDs));
+    field("close").onclick = () => panel.close();
+    field("search").oninput = renderAuthors;
+    for (const name of ["match", "collection", "tag", "from", "to", "other"]) {
+        field(name).oninput = updateActions;
+    }
+    field("library").textContent = Zotero.Libraries.get(libraryID).name + " · " + library;
+    for (const collection of Zotero.Collections.getByLibrary(libraryID, true)) {
+        const option = element("option", "› ".repeat(collection.level) + collection.name);
+        option.value = collection.key;
+        field("collection").append(option);
+    }
+    renderSelection();
+    showSession();
+    panel.addEventListener("close", () => {
+        controller.abort();
+        panel.remove();
+        if (activePanel === panel) activePanel = null;
+    }, { once: true });
+    doc.documentElement.append(panel);
+    panel.showModal();
+    activePanel = panel;
+    if (session) run(refresh);
+}

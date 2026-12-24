@@ -1,3 +1,4 @@
+use crate::arxiv_id;
 use anyhow::{ensure, Context, Result};
 use regex::Regex;
 use serde::Serialize;
@@ -70,15 +71,6 @@ impl Paper {
         self.abstract_text = self.abstract_text.take().or(other.abstract_text);
         self.alphaxiv_text = self.alphaxiv_text.take().or(other.alphaxiv_text);
     }
-}
-
-fn arxiv_id(id: &str) -> Option<String> {
-    static ID: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-        r"(?i)^(?:arxiv:|10\.48550/arxiv\.)?([0-9]{4}\.[0-9]{4,5}|[a-z.-]+/[0-9]{7})(?:v[0-9]+)?$"
-    ).unwrap()
-    });
-    ID.captures(id.trim()).map(|c| c[1].to_ascii_lowercase())
 }
 
 fn string(value: &Value) -> Option<&str> {

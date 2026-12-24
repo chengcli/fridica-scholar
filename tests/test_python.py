@@ -35,9 +35,11 @@ class ScholarTests(unittest.TestCase):
             (scholar.export, ([paper],)),
             (scholar.call, ("ads", "search", {"query": "Jupiter"})),
         ]:
-            with self.subTest(operation=operation.__name__):
-                with self.assertRaisesRegex(RuntimeError, "ADS_TOKEN"):
-                    operation(*args)
+            with (
+                self.subTest(operation=operation.__name__),
+                self.assertRaisesRegex(RuntimeError, "ADS_TOKEN"),
+            ):
+                operation(*args)
         with self.assertRaisesRegex(RuntimeError, "ALPHAXIV_TOKEN"):
             scholar.call("alphaxiv", "discover_papers", {"question": "Jupiter"})
 
@@ -56,12 +58,26 @@ class ScholarTests(unittest.TestCase):
         with patch.object(scholar._native, "export", return_value='"@article{Io}"'):
             self.assertEqual(scholar.export(["Io"]), "@article{Io}")
 
+    def test_library_rejects_unsafe_connections(self):
+        for url in [
+            "http://library.invalid",
+            "https://user@example.org",
+            "https://example.org?token=bad",
+            "file:///etc",
+        ]:
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                scholar.Library(url, "secret")
+        for token in ["", "two words", "first\nsecond", "a\x00b"]:
+            with self.subTest(token=token), self.assertRaises(ValueError):
+                scholar.Library("http://127.0.0.1", token)
+
     def test_cli(self):
         scripts = distribution("fridica-scholar").entry_points
         entry = next(e for e in scripts if e.name == "fridica-scholar")
         self.assertIs(entry.load(), scholar.main)
         result = subprocess.run(
             [sys.executable, "-m", "fridica_scholar", "--help"],
+            check=False,
             capture_output=True,
             text=True,
             timeout=15,

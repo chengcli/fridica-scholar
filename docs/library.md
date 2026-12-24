@@ -1,0 +1,203 @@
+# Shared library
+
+Run one Scholar service for a trusted research team or a personal library.
+A paper has one Scholar UUID even when several reference managers or Zotero
+libraries contain copies. Author profiles and review history live in PostgreSQL.
+Searching ADS or alphaXiv by itself never saves a result. For publication
+matching, researcher timelines and upgrades, see [author discovery](discovery.md).
+
+## Start the service
+
+Install [Scholar](../README.md#install) and PostgreSQL with its client tools.
+Use a dedicated database owned by a non-superuser role. The service applies its
+embedded migrations on startup and needs permission to create schema objects.
+The following example assumes a local server, a current role with permission to
+create a database, and PostgreSQL authentication configured for that role.
+
+```sh
+createdb scholar
+export SCHOLAR_DATABASE_URL="postgresql://127.0.0.1:5432/scholar"
+export SCHOLAR_TOKEN="$(openssl rand -hex 32)"
+export SCHOLAR_AGENT_TOKEN="$(openssl rand -hex 32)"
+fridica-scholar db migrate
+fridica-scholar serve
+```
+
+Set the username and URL-encoded password in the connection URL through a
+secret manager if required by your server. Save the generated tokens securely
+and reuse them for future starts. Generating new tokens invalidates old clients.
+Omit `SCHOLAR_AGENT_TOKEN` to disable agent access. Tokens must be distinct
+and contain 24–512 printable ASCII characters without spaces.
+
+The default address is `http://127.0.0.1:8710`. The service only binds loopback.
+For a second computer, open an SSH tunnel in a separate terminal and keep it
+running. Replace the destination with your server's SSH address.
+
+```sh
+ssh -N -L 127.0.0.1:8710:127.0.0.1:8710 user@scholar-host
+```
+
+On each client, supply its token through a secret manager. The Python client
+defaults to the same loopback address. For an HTTPS reverse proxy, set
+`SCHOLAR_URL` to its base URL and forward the Authorization header. Keep bearer
+tokens, request bodies and the database URL out of logs. Clients never need
+PostgreSQL credentials. [Zotero setup](../plugins/zotero/README.md) uses the
+curator token and keeps it in memory.
+
+Both roles can read **every record, library mapping, tag and event** on this
+service. They share role identities in the audit log. Use separate databases
+and services for separate trust boundaries. The curator can write all records.
+An agent can only suggest a new authorship with evidence. Give agents only the
+agent token, for example via `Library(token=os.environ["SCHOLAR_AGENT_TOKEN"])`.
+
+## Link and find authors
+
+Use this example on a fresh test library. The example UUIDs make retries safe.
+For real profiles, use a stable UUID of your own or a verified ORCID. A new
+author without either gets a fresh identity on every creation.
+
+```python
+from fridica_scholar import Library
+
+db = Library()
+a = db.create_author("A. Lee", id="547e0289-a2f3-480c-9f4d-20e8a159d225")
+b = db.create_author("B. Wang", id="3e22c43d-16a4-44c9-a785-718c765575e9")
+paper = db.import_paper({
+    "title": "Example study of winds",
+    "year": 2025,
+    "doi": "10.1234/example-winds",
+    "external": {
+        "manager": "zotero", "library": "local/example", "key": "XYZ12345",
+        "version": 1, "collections": ["C1"], "tags": ["review"],
+    },
+})
+
+for author in (a, b):
+    db.set_authorship(paper["id"], author["id"], "confirmed",
+                      expected_revision=0, evidence="Checked the byline")
+
+joint = db.papers(author_ids=[a["id"], b["id"]], match="all",
+                  manager="zotero", library="local/example",
+                  collection="C1", tag="review", year_from=2024)
+assert [p["id"] for p in joint] == [paper["id"]]
+```
+
+With one ID, the query lists that author's publications. With several IDs,
+`match="all"` finds joint publications and `match="any"` finds their union.
+Only confirmed links count. Omit the library filters to include discoveries
+without local copies. A collection key and an exact tag must occur on the same
+copy. Year bounds are inclusive. Results sort by descending year, title and ID.
+Use `limit` (default 100, maximum 500) and `offset` to page through results.
+
+For edits, start from a fresh profile or paper. Display names can be shared.
+Use `db.update_author({**a, "aliases": ["Lee, A."]})` to replace a profile.
+To unlink without deleting either record, use the current revision of the link.
+
+```python
+record = db.paper(paper["id"])
+link = next(link for link in record["authors"] if link["id"] == a["id"])
+db.set_authorship(record["id"], a["id"], "unlinked", expected_revision=link["revision"])
+print(db.events(record["id"]))
+```
+
+Revision zero means a link has never existed. A suggestion requires evidence.
+To accept or decline, use the suggestion's revision and `confirmed` or
+`rejected`. Unlinked and rejected links keep their revisions. This prevents a
+delayed write from restoring a removed link. Repeating an identical decision
+is safe. A conflicting edit returns HTTP 409. Refresh and review the record
+before retrying. Author decisions are independent of mutable Zotero creator
+strings. No automatic author assignment or background library upload runs.
+
+## Metadata and sync
+
+- Import a title plus a DOI, arXiv ID, ADS bibcode, OpenAlex work ID or external mapping. Scholar
+  normalizes identifiers and retains preprint revisions. A matching identifier
+  or exact manager, library and item key reuses the UUID. Conflicting known
+  identifiers fail atomically. Similar titles or author names never cause a merge.
+- The first matching library copy supplies corrections, including for a record
+  first saved from discovery. A new publication DOI supersedes preprint
+  metadata. Later secondary copies can fill missing fields. A preprint alone
+  cannot take ownership of a published paper.
+- Re-sync selected Zotero items to refresh metadata and membership. A lower
+  version is rejected. At equal version a changed item needs a later UTC
+  `modified_at` in `YYYY-MM-DD HH:MM:SS` format. If only collections or tags
+  changed with the same timestamp, a 409 carries `membership_revision`.
+  After confirmation, send that value as `external.expected_revision`.
+  A further concurrent edit invalidates the confirmation. Deleting a Zotero
+  item does not remove the Scholar record or its last synced mapping.
+- The built-in worker indexes title, journal and identifiers in PostgreSQL.
+  A `text` query can lag an import. Check `db.health()["pending_jobs"]` or run
+  `fridica-scholar db index` to process pending work with the server stopped.
+  Other filters are available immediately after commit.
+
+## API reference
+
+Send JSON under `/v1` with `Authorization: Bearer <token>`. Successful calls
+return JSON and HTTP 200. Request bodies are limited to 1 MiB. The Python
+client raises `LibraryError` with `status` and optional `membership_revision`.
+Expect 401 for authentication, 403 for role restrictions, 404 for missing
+records, 409 for conflicts and 400 or 422 for invalid inputs.
+
+| Endpoint | Python method | Purpose |
+| --- | --- | --- |
+| GET /health | health() | Database readiness and index backlog |
+| GET /authors | authors() | List profiles with aliases, ORCID and revision |
+| POST /authors | create_author(name, id=…, orcid=…, openalex_id=…, aliases=…) | Create or retry a profile |
+| PUT /authors/{id} | update_author(profile) | Replace profile fields with expected_revision |
+| POST /papers | import_paper(record) | Save selected metadata or sync a copy |
+| GET /papers/{id} | paper(id) | Load all link states, copies and versions |
+| POST /papers/query | papers(**filters) | Query confirmed authors and metadata |
+| PUT /papers/{paper}/authors/{author} | set_authorship(paper, author, status, expected_revision=…, evidence=…) | Review or suggest a link |
+| GET /events/{id} | events(id) | Read paper or profile history |
+| GET /papers/{id}/citations | citations(id) | Read incoming and outgoing citations |
+| POST /papers/{id}/citations | add_citation(citing, cited, evidence=…) | Store a directed citation |
+| GET /authors/{id}/affiliations | affiliations(id) | Read a researcher's affiliations |
+| POST /authors/{id}/affiliations | add_affiliation(id, institution, start_year=…, evidence=…) | Record an institution and optional ROR, department, research_group and end_year |
+
+Citations and affiliations require evidence. Repeating identical facts is
+safe. A different fact for the same citation pair or author, institution and
+start year is a conflict. Institutions without a ROR ID match by exact name.
+The library's citation methods read saved relationships. The top-level
+`fridica_scholar.citations` function still queries ADS.
+
+## Backup and restore
+
+Run the repository's helper with compatible PostgreSQL client tools. It uses
+libpq environment variables such as `PGHOST`, `PGPORT`, `PGUSER` and a password
+file. Check that these settings point to the intended PostgreSQL host. It
+does not read `SCHOLAR_DATABASE_URL`.
+
+```sh
+PGDATABASE=scholar python3 scripts/backup.py backup scholar.dump
+PGDATABASE=scholar_restore python3 scripts/backup.py restore scholar.dump
+```
+
+Keep the archive private. It contains the entire dedicated database. Backup
+refuses to replace existing files. Restore only trusted archives. Restore needs
+`CREATEDB` and creates a fresh database. It refuses existing database names.
+The restoring role owns the restored objects. Reapply any grants separately.
+A failed restore leaves its new database for inspection. Point a separate
+Scholar process at the restored database, run `db migrate`, then check a known
+paper UUID, authorship history and joint search before switching clients.
+
+## Integration tests
+
+Use a disposable PostgreSQL server and an owned test database. Its role needs
+`CREATEDB`. Set `PGHOST` (IPv4), `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`
+and the matching `DATABASE_URL`. Install the freshly built wheel and Node 22+
+before running the Python and plugin checks.
+
+```sh
+export SCHOLAR_TEST_DATABASE_URL="$DATABASE_URL"
+cargo build --locked --bin fridica-scholar
+cargo test --locked --lib --test knowledge --test relations --test discovery --test trajectory -- --ignored
+python3 scripts/test_backup.py
+python -m unittest discover -s tests -p test_service.py -v
+node --test plugins/zotero/tests/*.test.js
+python3 plugins/zotero/build.py
+```
+
+SQLx creates separate databases for the Rust tests. The Python service and
+backup tests create and remove temporary databases through the PostgreSQL
+client tools. The service tests exercise the real HTTP server and plugin
+helpers with simulated Zotero items.

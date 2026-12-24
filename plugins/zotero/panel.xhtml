@@ -1,0 +1,173 @@
+<dialog xmlns="http://www.w3.org/1999/xhtml" id="fridica-scholar" aria-labelledby="fs-heading">
+  <style>
+    #fridica-scholar {
+      color-scheme: light dark;
+      width: min(880px, 90vw);
+      max-height: 88vh;
+      padding: 20px;
+      border: 1px solid color-mix(in srgb, CanvasText 25%, transparent);
+      border-radius: 10px;
+      background: Canvas;
+      color: CanvasText;
+      font: menu;
+      line-height: 1.5;
+      overflow: auto;
+    }
+    #fridica-scholar::backdrop { background: rgb(0 0 0 / 30%); }
+    #fridica-scholar [hidden] { display: none !important; }
+    #fridica-scholar :is(h1,h2,h3,p,fieldset,ul) { padding: 0; margin: 0; border: 0; }
+    #fridica-scholar h1 { font-size: 1.3em; }
+    #fridica-scholar h2 { font-size: 1.1em; margin-top: 14px; }
+    #fridica-scholar h3 { font-size: 1em; margin-top: 10px; }
+    #fridica-scholar :is(input,button,select,textarea) { font: inherit; min-width: 0; padding: 4px; }
+    #fridica-scholar button { padding-inline: 9px; }
+    #fridica-scholar :is(button,label:has(input[type="checkbox"])) { cursor: pointer; }
+    #fridica-scholar .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-block: 6px; }
+    #fridica-scholar .grow { flex: 1; min-width: 12em; }
+    #fridica-scholar .columns { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+    #fridica-scholar .columns section { min-width: 0; }
+    #fridica-scholar .list {
+      max-height: 135px;
+      overflow: auto;
+      background: color-mix(in srgb, CanvasText 6%, Canvas);
+      padding: 7px;
+      border-radius: 6px;
+      overflow-wrap: anywhere;
+    }
+    #fridica-scholar .list label { display: block; }
+    #fridica-scholar .list label:has(:checked) { color: LinkText; }
+    #fridica-scholar li { list-style: none; padding-block: 3px; }
+    #fridica-scholar #fs-local li button { width: 100%; text-align: left; }
+    #fridica-scholar #fs-status {
+      position: sticky;
+      top: -20px;
+      background: Canvas;
+      min-height: 1.5em;
+      color: LinkText;
+      z-index: 1;
+    }
+    #fridica-scholar #fs-status.error { color: light-dark(#a41c13, #ffad9e); }
+    #fridica-scholar #fs-collection { max-width: 16em; }
+    #fridica-scholar #fs-research {
+      border-block: 1px solid color-mix(in srgb, CanvasText 22%, transparent);
+      margin-top: 16px;
+      padding-block: 6px;
+      overflow-wrap: anywhere;
+    }
+    #fridica-scholar #fs-research :is(h2,h3) { margin-top: 0; }
+    #fridica-scholar #fs-research button[aria-pressed="true"] { color: LinkText; font-weight: bold; }
+    #fridica-scholar #fs-detail { max-height: min(34vh, 340px); padding: 0 12px; }
+    #fridica-scholar #fs-detail > * { padding-block: 10px; }
+    #fridica-scholar #fs-detail > * + * { border-top: 1px solid color-mix(in srgb, CanvasText 18%, transparent); }
+    #fridica-scholar #fs-detail .year { font-weight: bold; color: LinkText; }
+    #fridica-scholar #fs-detail .muted { font-size: .95em; color: color-mix(in srgb, CanvasText 75%, Canvas); }
+    #fridica-scholar #fs-detail summary { cursor: pointer; }
+    @media (max-width: 670px) {
+      #fridica-scholar .columns { grid-template-columns: 1fr; gap: 0; }
+    }
+  </style>
+  <div class="row">
+    <h1 id="fs-heading">Fridica Scholar</h1>
+    <span id="fs-library" class="grow"></span>
+    <button id="fs-close">Close</button>
+  </div>
+  <fieldset id="fs-controls">
+    <div id="fs-login">
+      <p>Use your Scholar service token. It stays in memory until you disconnect or quit.</p>
+      <div class="row">
+        <input id="fs-server" class="grow" type="url" aria-label="Server" value="http://127.0.0.1:8710" />
+        <input id="fs-token" class="grow" type="password" autocomplete="off" aria-label="Token" placeholder="Access token" />
+        <button id="fs-connect">Connect</button>
+      </div>
+    </div>
+    <div class="row" id="fs-session" hidden="hidden">
+      <span class="grow" id="fs-endpoint"></span>
+      <button id="fs-refresh">Refresh authors</button>
+      <button id="fs-disconnect">Disconnect</button>
+    </div>
+    <p role="status" aria-live="polite" id="fs-status"></p>
+    <div id="fs-workspace" hidden="hidden">
+      <div class="columns">
+        <section>
+          <h2>Authors</h2>
+          <div class="row">
+            <input id="fs-search" class="grow" type="search" aria-label="Find authors" placeholder="Name, alias, ORCID or OpenAlex ID" />
+            <button id="fs-clear">Clear</button>
+          </div>
+          <div class="list" id="fs-authors"></div>
+          <div class="row">
+            <button id="fs-create">Create author…</button>
+            <button id="fs-edit">Edit checked author…</button>
+          </div>
+          <div id="fs-profile" hidden="hidden">
+            <h3 id="fs-profile-heading"></h3>
+            <div class="row">
+              <input class="grow" aria-label="Author name" id="fs-name" placeholder="Full name" />
+              <input class="grow" aria-label="ORCID" id="fs-orcid" placeholder="ORCID (optional)" />
+              <input class="grow" aria-label="OpenAlex author ID" id="fs-openalex" placeholder="OpenAlex ID (optional)" />
+            </div>
+            <div class="row">
+              <textarea class="grow" aria-label="Aliases" id="fs-aliases" rows="2" placeholder="Aliases, one per line"></textarea>
+              <button id="fs-save">Save</button>
+              <button id="fs-cancel">Cancel</button>
+            </div>
+          </div>
+        </section>
+        <section>
+          <h2>Zotero selection</h2>
+          <p id="fs-count"></p>
+          <div class="row">
+            <button id="fs-sync">Sync selection</button>
+            <button id="fs-link">Link</button>
+            <button id="fs-unlink">Unlink</button>
+          </div>
+          <ul id="fs-papers" class="list"></ul>
+          <p>Sync sends metadata, author names, collection keys and tags to Scholar. Author links apply to every synced paper here.</p>
+        </section>
+      </div>
+      <section id="fs-research" aria-labelledby="fs-person">
+        <div class="row">
+          <h2 class="grow" id="fs-person">Check one author for suggestions and a timeline</h2>
+          <button id="fs-hide" hidden="hidden">Hide details</button>
+        </div>
+        <div id="fs-research-actions" class="row" hidden="hidden">
+          <button id="fs-review">Review suggestions</button>
+          <button id="fs-timeline">Trajectory</button>
+          <span class="grow"></span>
+          <button id="fs-scan">Scan Scholar</button>
+          <button id="fs-discover">Search OpenAlex…</button>
+        </div>
+        <div id="fs-detail" class="list" hidden="hidden"></div>
+      </section>
+      <h2>Browse papers by confirmed authors</h2>
+      <div class="row">
+        <select id="fs-match" aria-label="Match authors">
+          <option value="all">All checked (AND)</option>
+          <option value="any">Any checked (OR)</option>
+        </select>
+        <select id="fs-collection" aria-label="Collection">
+          <option value="">All collections</option>
+        </select>
+        <input id="fs-tag" aria-label="Tag" placeholder="Exact tag" size="12" />
+        <input type="number" min="1" max="9999" id="fs-from" aria-label="From year" placeholder="From" />
+        <input type="number" min="1" max="9999" id="fs-to" aria-label="Through year" placeholder="To" />
+        <button id="fs-browse">Browse</button>
+      </div>
+      <label><input type="checkbox" id="fs-other" /> Include papers outside this library (clear collection and tag first)</label>
+      <section id="fs-results" hidden="hidden">
+        <div class="row">
+          <h3 class="grow">In this Zotero library</h3>
+          <button id="fs-select">Select all on this page</button>
+        </div>
+        <ul class="list" id="fs-local"></ul>
+        <h3>Outside this library or unavailable locally</h3>
+        <ul class="list" id="fs-external"></ul>
+        <div class="row">
+          <span class="grow" id="fs-page"></span>
+          <button id="fs-previous">Previous</button>
+          <button id="fs-next">Next</button>
+        </div>
+      </section>
+    </div>
+  </fieldset>
+</dialog>

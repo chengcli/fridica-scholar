@@ -6,6 +6,9 @@ fn cli(args: &[&str]) -> Output {
         .args(args)
         .env_remove("ALPHAXIV_TOKEN")
         .env_remove("ADS_TOKEN")
+        .env_remove("SCHOLAR_TOKEN")
+        .env_remove("SCHOLAR_AGENT_TOKEN")
+        .env_remove("SCHOLAR_DATABASE_URL")
         .output()
         .unwrap()
 }
@@ -44,5 +47,22 @@ fn commands_dispatch_without_credentials() {
         assert!(result.stdout.is_empty());
         let message = String::from_utf8(result.stderr).unwrap();
         assert!(message.contains(diagnostic), "{args:?}: {message}");
+    }
+}
+
+#[cfg(feature = "server")]
+#[test]
+fn service_validates_access_before_opening_a_database() {
+    for (args, diagnostic) in [
+        (&["serve", "--listen", "0.0.0.0:8710"][..], "loopback"),
+        (&["serve"], "SCHOLAR_TOKEN"),
+        (&["db", "migrate"], "SCHOLAR_DATABASE_URL"),
+        (&["db", "index"], "SCHOLAR_DATABASE_URL"),
+    ] {
+        let result = cli(args);
+        assert_eq!(result.status.code(), Some(1));
+        assert!(String::from_utf8(result.stderr)
+            .unwrap()
+            .contains(diagnostic));
     }
 }
