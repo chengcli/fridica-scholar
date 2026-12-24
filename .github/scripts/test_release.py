@@ -53,6 +53,7 @@ class CheckoutTests(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, release.__file__, *args],
             cwd=self.root,
+            check=False,
             capture_output=True,
             text=True,
         )

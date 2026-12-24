@@ -16,13 +16,13 @@ from .library import Library, LibraryError
 __all__ = [
     "Library",
     "LibraryError",
-    "search",
-    "resolve",
-    "citations",
-    "references",
-    "export",
     "call",
+    "citations",
+    "export",
     "main",
+    "references",
+    "resolve",
+    "search",
 ]
 
 

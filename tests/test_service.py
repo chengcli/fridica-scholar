@@ -136,7 +136,7 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(set(authors), {first, second})
             self.assertEqual(authors[first], updated)
             self.assertEqual(authors[first]["name"], "Changed")
-            joint = dict(author_ids=[first, second], match="all")
+            joint = {"author_ids": [first, second], "match": "all"}
             rows = agent.papers(
                 **joint,
                 library="groups/42",
@@ -168,7 +168,13 @@ class ServiceTests(unittest.TestCase):
             result = subprocess.run(
                 ["node", "--input-type=module"],
                 cwd=ROOT / "plugins/zotero",
-                env=dict(PATH=os.environ["PATH"], SERVER=url, TOKEN=self.curator, AUTHOR=author),
+                check=False,
+                env={
+                    "PATH": os.environ["PATH"],
+                    "SERVER": url,
+                    "TOKEN": self.curator,
+                    "AUTHOR": author,
+                },
                 capture_output=True,
                 text=True,
                 timeout=15,
@@ -243,7 +249,7 @@ class ServiceTests(unittest.TestCase):
                 agent.add_citation(citing, cited, evidence="Reference 1")
             citation = db.add_citation(citing, cited, evidence="Reference 1")
             self.assertEqual(agent.citations(cited), [citation])
-            details = dict(start_year=2024, department="Physics", evidence="Byline")
+            details = {"start_year": 2024, "department": "Physics", "evidence": "Byline"}
             with self.rejected(403):
                 agent.add_affiliation(author, "University", **details)
             affiliation = db.add_affiliation(author, "University", **details)

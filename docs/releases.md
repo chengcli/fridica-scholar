@@ -9,9 +9,10 @@ active PR checks. A tag push does not start another build.
 
 The first job runs the local pre-commit hooks, tests the release helper and
 checks the workflow definitions with actionlint. Run the local checks with
-Python 3.11 or newer, Rust with rustfmt, and pre-commit and Ruff on your PATH.
+Python 3.11 or newer, Rust with rustfmt, and the same pre-commit and Ruff versions as CI.
 
 ```sh
+python -m pip install pre-commit==4.7.0 ruff==0.17.8
 pre-commit run --all-files --show-diff-on-failure
 python -m unittest discover -s .github/scripts -p 'test_*.py' -v
 actionlint

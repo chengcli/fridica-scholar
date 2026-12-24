@@ -35,9 +35,11 @@ class ScholarTests(unittest.TestCase):
             (scholar.export, ([paper],)),
             (scholar.call, ("ads", "search", {"query": "Jupiter"})),
         ]:
-            with self.subTest(operation=operation.__name__):
-                with self.assertRaisesRegex(RuntimeError, "ADS_TOKEN"):
-                    operation(*args)
+            with (
+                self.subTest(operation=operation.__name__),
+                self.assertRaisesRegex(RuntimeError, "ADS_TOKEN"),
+            ):
+                operation(*args)
         with self.assertRaisesRegex(RuntimeError, "ALPHAXIV_TOKEN"):
             scholar.call("alphaxiv", "discover_papers", {"question": "Jupiter"})
 
@@ -75,6 +77,7 @@ class ScholarTests(unittest.TestCase):
         self.assertIs(entry.load(), scholar.main)
         result = subprocess.run(
             [sys.executable, "-m", "fridica_scholar", "--help"],
+            check=False,
             capture_output=True,
             text=True,
             timeout=15,

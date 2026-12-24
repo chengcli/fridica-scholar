@@ -62,7 +62,9 @@ def roundtrip(archive: Path) -> None:
         assert archive.stat().st_mode & 0o077 == 0
         for action in ("backup", "restore"):
             # Neither the archive nor the original database may be replaced.
-            attempt = subprocess.run([*BACKUP, action, archive], env=source, stderr=subprocess.PIPE)
+            attempt = subprocess.run(
+                [*BACKUP, action, archive], env=source, stderr=subprocess.PIPE, check=False
+            )
             assert attempt.returncode != 0 and b"already exists" in attempt.stderr
         subprocess.run([*BACKUP, "restore", archive], env=target, check=True)
         created.append(restored)
