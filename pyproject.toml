@@ -1,0 +1,23 @@
+[build-system]
+requires = ["maturin>=1.9.4,<2"]
+build-backend = "maturin"
+
+[project]
+name = "fridica-scholar"
+dynamic = ["version"]
+description = "Discover and export research literature with NASA ADS and alphaXiv"
+readme = "README.md"
+requires-python = ">=3.10"
+
+[project.urls]
+Repository = "https://github.com/chengcli/fridica-scholar"
+
+[project.scripts]
+fridica-scholar = "fridica_scholar:main"
+
+[tool.maturin]
+manifest-path = "crates/python/Cargo.toml"
+python-source = "python"
+module-name = "fridica_scholar._native"
+bindings = "pyo3"
+include = [{ path = "tests/test_python.py", format = "sdist" }]

@@ -1,0 +1,58 @@
+"""Search research literature with NASA ADS and alphaXiv.
+
+Set ADS_TOKEN or ALPHAXIV_TOKEN in the process environment. These synchronous
+functions release the GIL during requests and raise RuntimeError on failure.
+"""
+
+import json
+import sys
+from collections.abc import Sequence
+from typing import Any
+
+from . import _native
+
+__all__ = ["search", "resolve", "citations", "references", "export", "call", "main"]
+
+
+def search(query: str, provider: str = "all", limit: int = 10) -> dict[str, Any]:
+    """Return deduplicated papers and provider warnings in a dictionary.
+
+    Choose "ads", "alphaxiv", or "all" for the configured providers.
+    Set limit between 1 and 100.
+    """
+    return json.loads(_native.search(query, provider, limit))
+
+
+def resolve(identifier: str) -> dict[str, Any]:
+    """Look up a paper in ADS by bibcode, DOI, or arXiv ID."""
+    return json.loads(_native.resolve(identifier))
+
+
+def citations(identifier: str, limit: int = 20) -> dict[str, Any]:
+    """Return ADS records for papers that cite the identified work."""
+    return json.loads(_native.citations(identifier, limit))
+
+
+def references(identifier: str, limit: int = 20) -> dict[str, Any]:
+    """Return ADS records cited by the identified work."""
+    return json.loads(_native.references(identifier, limit))
+
+
+def export(bibcodes: Sequence[str], format: str = "bibtex") -> str:
+    """Export a sequence of ADS bibcodes as a formatted bibliography."""
+    return json.loads(_native.export(bibcodes, format))
+
+
+def call(provider: str, name: str, arguments: dict[str, Any]) -> Any:
+    """Invoke a provider tool with JSON arguments and return its native result.
+
+    ADS library management tools can modify your online library.
+    """
+    if not isinstance(arguments, dict):
+        raise TypeError("arguments must be a dictionary")
+    return json.loads(_native.call(provider, name, json.dumps(arguments, allow_nan=False)))
+
+
+def main() -> int:
+    """Run the Scholar CLI with the current process arguments."""
+    return _native.main(sys.argv)

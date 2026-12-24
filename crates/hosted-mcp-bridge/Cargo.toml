@@ -1,0 +1,17 @@
+[package]
+name = "hosted-mcp-bridge"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+description = "Allowlisted stdio bridge for hosted Streamable HTTP MCP tools"
+repository = "https://github.com/chengcli/fridica-scholar"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls"] }
+rmcp = { version = "3.10", default-features = false, features = ["client", "server", "transport-io", "transport-streamable-http-client-reqwest"] }
+tokio = { version = "1", features = ["io-std", "macros", "rt", "time"] }
+
+[lints.rust]
+unsafe_code = "forbid"

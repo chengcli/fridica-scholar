@@ -1,0 +1,43 @@
+[workspace]
+members = ["crates/hosted-mcp-bridge", "crates/python"]
+resolver = "2"
+
+[package]
+name = "fridica-scholar"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.89"
+description = "Standalone literature discovery with NASA ADS and alphaXiv"
+repository = "https://github.com/chengcli/fridica-scholar"
+license = "MIT"
+include = ["src/**", "tests/*.rs", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE"]
+
+[features]
+default = ["cli"]
+cli = ["sdk", "dep:clap"]
+sdk = ["alphaxiv", "scix", "dep:regex"]
+alphaxiv = ["dep:hosted-mcp-bridge", "dep:rmcp", "dep:anyhow", "dep:serde_json", "dep:tokio"]
+scix = ["dep:anyhow", "dep:reqwest", "dep:rmcp", "dep:serde_json", "dep:tokio"]
+
+[dependencies]
+anyhow = { version = "1", optional = true }
+clap = { version = "4.6", features = ["derive"], optional = true }
+hosted-mcp-bridge = { version = "0.1.0", path = "crates/hosted-mcp-bridge", optional = true }
+regex = { version = "1", optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"], optional = true }
+rmcp = { version = "3.10", default-features = false, features = ["server", "transport-io"], optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", optional = true }
+tokio = { version = "1", features = ["macros", "rt", "time", "io-std"], optional = true }
+
+[[bin]]
+name = "fridica-scholar"
+path = "src/main.rs"
+required-features = ["cli"]
+
+[dev-dependencies]
+wiremock = "0.6"
+rmcp = { version = "3.10", default-features = false, features = ["client"] }
+
+[lints.rust]
+unsafe_code = "forbid"
