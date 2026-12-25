@@ -21,7 +21,7 @@ class ArticleTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.job = Path(tmp.name) / "job"
-        shutil.copytree(EXAMPLE, self.job)
+        shutil.copytree(EXAMPLE, self.job, ignore=shutil.ignore_patterns(".DS_Store"))
         self.source = self.job / "input.pdf"
         self.output = self.job.parent / "result"
         self.manifest = self.job / "out/document.json"
@@ -47,6 +47,37 @@ class ArticleTests(unittest.TestCase):
         self.assertEqual(validate_bundle(self.output), doc)
         self.assertFalse((self.output / "input.pdf").exists())
         self.assertEqual(self.blocks[5]["content"]["cells"][8]["text"], "0.65")
+
+    def test_finder_metadata_is_ignored_and_never_copied(self):
+        for directory in (self.job, self.manifest.parent, self.png.parent):
+            (directory / ".DS_Store").write_bytes(b"private Finder metadata")
+        doc = validate_bundle(self.job, source=self.source, destination=self.output)
+        self.assertEqual(doc, self.doc)
+        self.assertEqual(validate_bundle(self.output), doc)
+        self.assertEqual(list(self.output.rglob(".DS_Store")), [])
+        self.assertEqual(len(list(self.job.rglob(".DS_Store"))), 3)
+
+    def test_finder_lookalikes_links_and_special_files_rejected(self):
+        external = self.job.parent / "external"
+        external.write_bytes(b"private")
+        metadata = self.png.with_name(".DS_Store")
+        for kind, create in (
+            ("symlink", lambda: metadata.symlink_to(external)),
+            ("hard link", lambda: metadata.hardlink_to(external)),
+            ("directory", metadata.mkdir),
+            ("FIFO", lambda: os.mkfifo(metadata)),
+        ):
+            with self.subTest(kind=kind):
+                create()
+                with self.assertRaisesRegex(ArticleError, "Unexpected"):
+                    validate_bundle(self.job)
+                if kind == "directory":
+                    metadata.rmdir()
+                else:
+                    metadata.unlink()
+        metadata.with_name(".DS_Store.bak").touch()
+        with self.assertRaisesRegex(ArticleError, "Unexpected"):
+            validate_bundle(self.job)
 
     def test_integrity(self):
         self.source.write_bytes(b"not the selected PDF")

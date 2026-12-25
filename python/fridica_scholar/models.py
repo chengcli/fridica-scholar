@@ -8,7 +8,7 @@ from pathlib import Path
 
 _TASK = "Given a search query, retrieve relevant scholarly passages or images."
 _PROFILE = {
-    "construction": "scholar.article/1-blocks-v1",
+    "construction": "scholar.article/1-blocks-v2",
     "aggregation": "unit-mean-per-window-kind-page-v1",
     "normalization": "l2",
     "metric": "cosine",

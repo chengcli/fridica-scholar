@@ -2,10 +2,12 @@
 
 import hashlib
 import io
+import json
 import math
 from collections import defaultdict
 from collections.abc import Callable, Iterator
 
+from . import _native
 from .models import load_encoder, load_reranker, normalized_mean
 
 __all__ = [
@@ -42,6 +44,15 @@ def block_text(block: dict) -> str:
     else:
         raise ValueError(f"Unknown block kind: {kind}")
     return "\n".join(line for line in lines if line)
+
+
+def _with_context(text: str, context: dict | None) -> str:
+    """Use the same neighboring excerpts for the worker and the reranker."""
+    if not context:
+        return text
+    before = context.get("before", {}).get("excerpt")
+    after = context.get("after", {}).get("excerpt")
+    return " ".join(part for part in (before, text, after) if part)
 
 
 def style_text(page: dict) -> str:
@@ -85,6 +96,7 @@ def embed_article(
     manifest: dict, pages: Callable[[int], bytes], encoder
 ) -> Iterator[tuple[str, list[float]]]:
     """Yield block, style, page, and article vectors, holding one raster at a time."""
+    context = json.loads(_native.paragraph_context(json.dumps(manifest, ensure_ascii=False)))
     article = []
     for page in manifest["pages"]:
         if page["state"] == "blank":
@@ -97,7 +109,8 @@ def embed_article(
         for block in page["blocks"]:
             kind = block["content"]["kind"]
             crop = _crop(image, page, block) if image is not None and kind != "text" else None
-            vector = encoder.document(block_text(block), crop)
+            text = _with_context(block_text(block), context.get(block["id"]))
+            vector = encoder.document(text, crop)
             modalities[kind].append(vector)
             yield block["id"], vector
 

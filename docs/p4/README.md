@@ -100,6 +100,24 @@ figures with labels and captions, and tables with cells, spans and coordinates.
 A visual model additionally sees their crops and the full page. Style includes
 fonts, positions, alignment and text roles. Blank pages remain in the manifest.
 
+For a split paragraph or abstract, search and embedding use up to 512
+characters from each adjacent fragment. Explicit `continues` links take
+priority. For older parses, Scholar can infer a link on the same page when
+an unfinished sentence resumes in the next column or below a figure or
+table. Captions and table notes stay separate. Each result keeps the
+original excerpt and box. Optional `context.before` and `context.after`
+give the neighboring excerpt, block ID, page, box and an `inferred` flag.
+For a block longer than 2,048 characters with a following fragment,
+`excerpt` and `excerpt_tail` hold the opening and closing portions.
+The reranker marks the omission between them and includes the adjacent
+excerpts when present.
+
+The updated worker and query client use the `scholar.article/1-blocks-v2`
+profile. Run the updated worker again to index existing articles with
+this profile. You can reuse their stored parses. The server adds context
+to lexical search and returned evidence when indexing a new parse.
+Upgrading leaves existing lexical records unchanged.
+
 Long blocks use overlapping text windows, up to 512 tokens per window.
 Large images use a scaled full view. For cosine search the worker normalizes
 windows, averages within each block, then within each modality, across

@@ -14,6 +14,7 @@ from uuid import UUID
 
 from .article import _read, parse_pdf, validate_bundle
 from .embedding import (
+    _with_context,
     crop_block,
     embed_article,
     load_encoder,
@@ -164,7 +165,11 @@ class SemanticLibrary(Library):
                     if region.get("bbox_pt")
                     else page_image(png, region)
                 )
-                score = model.score(query, region["excerpt"], image)
+                text = region["excerpt"]
+                if tail := region.get("excerpt_tail"):
+                    text += f" […] {tail}"
+                text = _with_context(text, region.get("context"))
+                score = model.score(query, text, image)
                 if not math.isfinite(score):
                     raise ValueError("Invalid reranker score")
                 pairs.append((score, region))

@@ -51,6 +51,11 @@ def _read(path, limit):
 def _directory(path, allowed):
     _require(stat.S_ISDIR(path.lstat().st_mode), "Expected a directory without links")
     for entry in path.iterdir():
+        # Finder can add metadata while browsing a bundle. Never open or copy it.
+        if entry.name == ".DS_Store":
+            info = entry.lstat()
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                continue
         _require(
             entry.name in allowed and not entry.is_symlink(), "Unexpected file or link in bundle"
         )

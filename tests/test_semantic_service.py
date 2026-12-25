@@ -70,6 +70,13 @@ class SemanticServiceTests(ServiceFixture):
             ["psql", "-Xwq", "-v", "ON_ERROR_STOP=1", "-d", name, "-c", statement], check=True
         )
 
+    def write_manifest(self, bundle, doc):
+        raw = json.dumps(doc).encode()
+        (bundle / "out/document.json").write_bytes(raw)
+        receipt = json.loads((bundle / "receipt.json").read_bytes())
+        receipt["manifest_sha256"] = hashlib.sha256(raw).hexdigest()
+        (bundle / "receipt.json").write_text(json.dumps(receipt))
+
     def replace(self):
         with tempfile.TemporaryDirectory() as temp:
             bundle = shutil.copytree(EXAMPLE, Path(temp) / "revised")
@@ -77,12 +84,45 @@ class SemanticServiceTests(ServiceFixture):
             pdf.write_bytes(pdf.read_bytes() + b"\n")
             doc = json.loads(MANIFEST)
             doc["source_sha256"] = hashlib.sha256(pdf.read_bytes()).hexdigest()
-            raw = json.dumps(doc).encode()
-            (bundle / "out/document.json").write_bytes(raw)
-            receipt = json.loads((bundle / "receipt.json").read_bytes())
-            receipt["manifest_sha256"] = hashlib.sha256(raw).hexdigest()
-            (bundle / "receipt.json").write_text(json.dumps(receipt))
+            self.write_manifest(bundle, doc)
             return self.writer.upload(bundle, {**SOURCE, "version": 3}, pdf=pdf)["id"]
+
+    def test_lexical_search_across_columns_preserves_separate_citations(self):
+        with self.server(self.grants) as url, tempfile.TemporaryDirectory() as temp:
+            self.clients(url)
+            self.seed()
+            bundle = shutil.copytree(EXAMPLE, Path(temp) / "columns")
+            doc = json.loads(MANIFEST)
+            page = doc["pages"][0]
+            left, figure, right = (page["blocks"][i] for i in (2, 4, 6))
+            page["blocks"] = [left, figure, right]
+            left.update(id="p1b1", bbox_pt=[36, 458, 230, 485])
+            figure.update(id="p1b2", bbox_pt=[260, 52, 468, 205])
+            right.update(id="p1b3", bbox_pt=[260, 215, 468, 245])
+            left["content"]["text"] = "Internal waves"
+            right["content"]["text"] = "depend on buoyancy."
+            self.write_manifest(bundle, doc)
+            self.writer.upload(bundle, SOURCE)
+
+            (hit,) = self.reader.search("waves buoyancy")["results"]
+            regions = {r["unit_id"]: r for r in hit["evidence"]}
+            self.assertEqual(set(regions), {"p1b1", "p1b3"})
+            for block, side, neighbor in [(left, "after", right), (right, "before", left)]:
+                region = regions[block["id"]]
+                self.assertEqual(region["excerpt"], block["content"]["text"])
+                self.assertEqual(region["bbox_pt"], block["bbox_pt"])
+                self.assertEqual(
+                    region["context"][side],
+                    {
+                        "unit_id": neighbor["id"],
+                        "page": 1,
+                        "bbox_pt": neighbor["bbox_pt"],
+                        "excerpt": neighbor["content"]["text"],
+                        "inferred": True,
+                    },
+                )
+            # The figure caption is searchable separately, never as part of the sentence.
+            self.assertEqual(self.reader.search("waves cloud")["results"], [])
 
     def test_scope_filters_lexical_and_restart_without_pgvector(self):
         with self.server(self.grants) as url:

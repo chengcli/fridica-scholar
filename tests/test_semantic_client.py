@@ -130,6 +130,35 @@ class SemanticClientTests(unittest.TestCase):
             self.client.search("query", encoder="baseline")
         self.assertEqual(self.request.call_count, 2)
 
+    def test_rerank_includes_context_without_rewriting_the_cited_region(self):
+        region = {k: PAGE[k] for k in ("raster", "width_pt", "height_pt")}
+        region.update(
+            page=1,
+            parse_id=self.id,
+            excerpt="depend on",
+            bbox_pt=[10, 20, 40, 60],
+            context={"before": {"excerpt": "Internal waves"}, "after": {"excerpt": "buoyancy."}},
+        )
+        hit = {"pinned": False, "evidence": [region]}
+        self.request.side_effect = [{"results": [hit]}, data(PNG)]
+        reranker = Mock()
+        reranker.score.return_value = 0.9
+        response = self.client.search("waves buoyancy", reranker=reranker)
+        self.assertTrue(response["reranked"])
+        query, text, image = reranker.score.call_args.args
+        self.assertEqual(query, "waves buoyancy")
+        self.assertEqual(text, "Internal waves depend on buoyancy.")
+        self.assertEqual(image.size, (60, 80))
+        self.assertEqual(response["results"][0]["evidence"][0]["excerpt"], "depend on")
+
+        region.update(excerpt="travel through the fluid.", excerpt_tail="Their speeds depend on")
+        self.request.side_effect = [{"results": [hit]}, data(PNG)]
+        self.client.search("waves buoyancy", reranker=reranker)
+        self.assertEqual(
+            reranker.score.call_args.args[1],
+            "Internal waves travel through the fluid. […] Their speeds depend on buoyancy.",
+        )
+
     def test_rerank_preserves_pinned_and_metadata_slots_and_fails_atomically(self):
         region = {k: PAGE[k] for k in ("raster", "width_pt", "height_pt")}
         region.update(page=1, parse_id=self.id, excerpt="caption", bbox_pt=[10, 20, 40, 60])
@@ -158,6 +187,7 @@ class SemanticClientTests(unittest.TestCase):
             if reordered:
                 self.assertEqual(response["results"][1]["evidence"][0]["excerpt"], "equation")
             self.assertTrue(all(len(hit["evidence"]) <= 2 for hit in response["results"]))
+            self.assertEqual(reranker.score.call_args.args[1], "equation")
             self.assertEqual(reranker.score.call_args.args[2].size, (60, 80))
             reranker.close.assert_not_called()
             titles = [paper["title"] for paper in response["results"]]

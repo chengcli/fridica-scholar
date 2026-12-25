@@ -85,7 +85,10 @@ following checks to complete and partial bundles.
 1. **Admission.** Require a successful producer exit and validate the receipt
    and manifest independently. Reject malformed UTF-8, duplicate keys,
    unknown format versions, missing or unexpected files, links, unsafe
-   paths and missing hashes. Never resolve remote references. Compute
+   paths and missing hashes. The local validator ignores Finder's
+   `.DS_Store` only as a regular file with one hard link in the bundle
+   root, `out/` or `out/pages/`. It never opens, copies or uploads that
+   file. Never resolve remote references. Compute
    SHA-256 on the input before staging and again after parsing, and on
    exact manifest and PNG bytes. Compare to the expected job and receipt.
    Record the operator-approved provider and toolchain separately. Producer-supplied provenance is advisory.
@@ -93,7 +96,9 @@ following checks to complete and partial bundles.
    array must agree and page numbers must run from 1 through that count.
    Require at least one nonblank block. Check unique ordinal block IDs
    against array order. A continuation points backward to one preceding
-   block of the same kind and cannot fork. Enforce the state and issue
+   block of the same kind and cannot fork. This includes splits between
+   columns or around figures and tables on the same page. Each fragment
+   keeps its own text and box. Enforce the state and issue
    rules in [the instructions](../../python/fridica_scholar/p4/parse-pdf.md). Reject an all-blank document.
    A missing render, unparsed region, unknown grid or unreadable cell
    requires review. A complete receipt cannot mask those conditions.

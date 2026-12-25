@@ -58,6 +58,27 @@ class EmbeddingTests(unittest.TestCase):
         )
         reranker.close()
 
+    def test_split_paragraph_uses_context_but_keeps_each_block(self):
+        left, figure, right = (self.blocks[i] for i in (2, 4, 6))
+        left.update(id="p1b1", bbox_pt=[36, 458, 230, 485])
+        figure.update(id="p1b2")
+        right.update(id="p1b3", bbox_pt=[260, 330, 468, 365])
+        left["content"]["text"] = "Internal waves"
+        right["content"]["text"] = "depend on buoyancy."
+        self.page["blocks"] = [left, figure, right]
+        original = json.dumps(self.manifest)
+        encoder = load_encoder("baseline", dimensions=128)
+        self.addCleanup(encoder.close)
+        self.assertEqual(encoder.profile["construction"], "scholar.article/1-blocks-v2")
+        vectors = dict(embed_article(self.manifest, {1: self.png}.__getitem__, encoder))
+        self.assertEqual(set(vectors), {"p1b1", "p1b2", "p1b3", "page:1", "style:1", "article"})
+        claim = encoder.document("Internal waves depend on buoyancy.")
+        self.assertEqual(vectors["p1b1"], claim)
+        self.assertEqual(vectors["p1b3"], claim)
+        crop = crop_block(self.png, self.page, figure)
+        self.assertEqual(vectors["p1b2"], encoder.document(block_text(figure), crop))
+        self.assertEqual(json.dumps(self.manifest), original)
+
     def test_equal_weight_per_modality_then_per_page(self):
         class TextEncoder:
             def __init__(self):
