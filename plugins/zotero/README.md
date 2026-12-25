@@ -50,6 +50,38 @@ Links and profiles use revisions to catch conflicting edits. If a batch stops,
 earlier changes can remain saved. Re-sync the selection or refresh authors and
 review the latest state before trying again.
 
+## Export selected PDFs
+
+1. Select regular parent items in one library and open **Tools → Scholar
+   authors…**. Use **Sync selection** to register the parent papers with
+   Scholar before uploading parsed content. Local PDF export also works
+   while disconnected.
+2. Choose **Export selected PDFs…** and check individual attachments. Review
+   the parent title, attachment title, filename and key to distinguish the
+   article from preprints and supplements. Only stored PDFs already available
+   locally appear. The plugin skips linked files and never requests a download.
+3. Click **Choose destination…**, pick a private local folder outside cloud
+   sync and confirm. Each checked attachment gets a new `scholar-<uuid>`
+   folder with the original bytes in `input.pdf` and the Zotero library,
+   parent key, attachment key and attachment version in `source.json`.
+   If the item or file changes during the copy, review the selection again.
+
+The plugin runs no commands and uploads no files. Treat the copies as
+private, including any annotations embedded in the PDF. To continue with
+[semantic indexing](../../docs/p4/README.md), set `SCHOLAR_URL` and
+`SCHOLAR_CONTENT_TOKEN` in the companion's environment. Run the following
+for each exported folder only if the Codex provider may receive paper
+content and the shared service may retain the parsed article and page images.
+
+```sh
+JOB="/path/to/scholar-<uuid>"
+fridica-scholar-p4 parse "$JOB/input.pdf" "$JOB/bundle" --allow-provider
+fridica-scholar-p4 upload "$JOB/bundle" --source "$JOB/source.json" --pdf "$JOB/input.pdf"
+```
+
+An export is a snapshot. If the original changes later, export it again.
+Delete the local job folders when you no longer need them.
+
 ## Discover and review publications
 
 Check exactly one author. The research controls appear below the author list.
@@ -129,6 +161,11 @@ one author to the second. AND should find one paper and OR should find two.
 Check that the tag and year filters narrow the result, the selection opens in
 Zotero, unlinking updates the next search and native collection membership
 stays unchanged. Disable the plugin and verify that both menu commands disappear.
+
+For a local export check, attach two stored test PDFs and a linked PDF to
+one paper. Disconnect, reopen the panel and verify that only the two stored
+PDFs appear, both unchecked. Cancel once, then export one PDF and verify that
+its bytes match the chosen file and the binding contains no path or token.
 
 The plugin uses Zotero's [bootstrap and localization
 APIs](https://www.zotero.org/support/dev/zotero_7_for_developers) and

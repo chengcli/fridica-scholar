@@ -1,0 +1,346 @@
+"""Produce and validate local Scholar article bundles. No database access."""
+
+import hashlib
+import io
+import json
+import math
+import os
+import stat
+import subprocess
+import tempfile
+from importlib.resources import files
+from pathlib import Path
+
+_MAX_FILE = 16 * 1024 * 1024
+_MAX_BYTES = 512 * 1024 * 1024
+_MAX_PAGES = 1000
+_MAX_BLOCKS = 50_000
+_INPUTS = ("document.schema.json", "receipt.schema.json", "parse-pdf.md")
+
+
+class ArticleError(ValueError):
+    """The producer or bundle failed admission."""
+
+
+def _require(test, message):
+    if not test:
+        raise ArticleError(message)
+
+
+def _resource(name):
+    return files("fridica_scholar").joinpath("p4").joinpath(name).read_bytes()
+
+
+def _read(path, limit):
+    # Open only regular, unaliased files. Never block on a producer-created FIFO.
+    info = path.lstat()
+    _require(
+        stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "Expected a regular file without links"
+    )
+    _require(0 < info.st_size <= limit, "Empty file or article byte limit exceeded")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        _require(
+            os.path.samestat(info, os.fstat(stream.fileno())), "File changed during validation"
+        )
+        data = stream.read(info.st_size + 1)
+    _require(len(data) == info.st_size, "File changed during validation")
+    return data
+
+
+def _directory(path, allowed):
+    _require(stat.S_ISDIR(path.lstat().st_mode), "Expected a directory without links")
+    for entry in path.iterdir():
+        _require(
+            entry.name in allowed and not entry.is_symlink(), "Unexpected file or link in bundle"
+        )
+
+
+def _object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate key")
+    return obj
+
+
+def _number(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("non-finite number")
+    return number
+
+
+def _document(data, name):
+    from jsonschema import Draft202012Validator
+
+    try:
+        obj = json.loads(
+            data.decode("utf-8"),
+            object_pairs_hook=_object,
+            parse_constant=_number,
+            parse_float=_number,
+        )
+        # Reject escaped lone surrogates and NUL before persistence in PostgreSQL.
+        _require(
+            b"\\u0000" not in json.dumps(obj, ensure_ascii=False).encode(), "Invalid JSON text"
+        )
+        validator = Draft202012Validator(json.loads(_resource(name + ".schema.json")))
+        error = next(validator.iter_errors(obj), None)
+    except (ValueError, RecursionError, OverflowError):
+        raise ArticleError(f"Invalid {name} JSON") from None
+    if error:
+        raise ArticleError(f"Invalid {name} schema at {error.json_path}")
+    return obj
+
+
+def _pdf(data):
+    import pymupdf
+
+    try:
+        with pymupdf.open(stream=data, filetype="pdf") as pdf:
+            _require(pdf.is_pdf and not pdf.needs_pass, "Invalid or encrypted source PDF")
+            _require(0 < pdf.page_count <= _MAX_PAGES, "Source PDF page count outside limits")
+            return [(page.rect.width, page.rect.height) for page in pdf]
+    except ArticleError:
+        raise
+    except (RuntimeError, ValueError, OSError, OverflowError):
+        raise ArticleError("Could not inspect source PDF") from None
+
+
+def _image(data, page):
+    from PIL import Image
+
+    raster = page["raster"]
+    w, h = raster["width_px"], raster["height_px"]
+    _require(w * h <= 32_000_000, "Page exceeds pixel limit")
+    width, height = page["width_pt"], page["height_pt"]
+    _require(abs(w * height - h * width) <= max(width, height), "Wrong page aspect ratio")
+    _require(hashlib.sha256(data).hexdigest() == raster["sha256"], "Page PNG digest mismatch")
+    try:
+        with Image.open(io.BytesIO(data), formats=["PNG"]) as image:
+            _require(image.size == (w, h), "Page PNG size mismatch")
+            _require(
+                image.mode == "RGB" and "transparency" not in image.info and not image.is_animated,
+                "Expected an opaque RGB page PNG",
+            )
+            image.verify()
+        with Image.open(io.BytesIO(data), formats=["PNG"]) as image:
+            image.load()
+    except ArticleError:
+        raise
+    except (Image.DecompressionBombError, OSError, ValueError, SyntaxError, EOFError):
+        raise ArticleError("Invalid page PNG") from None
+
+
+def _table(content, issues):
+    rows, columns = content["rows"], content["columns"]
+    _require(rows * columns <= 1_000_000, "Table exceeds grid limit")
+    occupied = bytearray(int(rows * columns))
+    for cell in content["cells"]:
+        r, c = int(cell["row"]) - 1, int(cell["column"]) - 1
+        end = r + int(cell.get("row_span", 1))
+        span = int(cell.get("column_span", 1))
+        _require(end <= rows and c + span <= columns, "Cell outside table grid")
+        _require(
+            cell["text"] is not None or {"unreadable", "table"}.intersection(issues),
+            "Unreadable table cell without issue",
+        )
+        for row in range(r, end):
+            start = row * int(columns) + c
+            _require(1 not in occupied[start : start + span], "Overlapping table cells")
+            occupied[start : start + span] = b"\x01" * span
+    _require(0 not in occupied, "Incomplete table grid")
+
+
+def _blocks(page, previous):
+    for ordinal, block in enumerate(page["blocks"], 1):
+        ident = block["id"]
+        _require(ident == f"p{page['number']}b{ordinal}", "Invalid block order")
+        left, top, right, bottom = block["bbox_pt"]
+        _require(
+            left < right <= page["width_pt"] and top < bottom <= page["height_pt"],
+            f"Invalid bounding box for {ident}",
+        )
+        issues = block["issues"]
+        _require(set(issues).issubset(page["issues"]), "Missing page issue")
+        content = block["content"]
+        kind = content["kind"]
+        if "continues" in block:
+            _require(previous.pop(block["continues"], None) == kind, "Invalid block continuation")
+        previous[ident] = kind
+        if kind == "table":
+            _table(content, issues)
+        elif kind == "equation":
+            _require(
+                "math" in issues or all((content[k] or "").strip() for k in ("text", "latex")),
+                "Missing equation transcription without math issue",
+            )
+        elif kind == "text" and "[unreadable]" in content["text"]:
+            _require("unreadable" in issues, "Unreadable text without issue")
+
+
+def _validate(root, source, destination=None):
+    _directory(root, {"out", "receipt.json", "input.pdf", "scratch", *_INPUTS})
+    receipt_data = _read(root / "receipt.json", 64 * 1024)
+    receipt = _document(receipt_data, "receipt")
+    _require(receipt["status"] != "failed", "PDF producer reported failure")
+    out = root / "out"
+    _directory(out, {"document.json", "pages"})
+    data = _read(out / "document.json", _MAX_FILE)
+    _require(
+        hashlib.sha256(data).hexdigest() == receipt["manifest_sha256"], "Manifest digest mismatch"
+    )
+    doc = _document(data, "document")
+    pages = doc["pages"]
+    _require(
+        len(pages) == receipt["page_count"] == doc["page_count"] <= _MAX_PAGES,
+        "Invalid article page count",
+    )
+    _require(0 < sum(len(p["blocks"]) for p in pages) <= _MAX_BLOCKS, "Invalid article block count")
+    partial = any(p["state"] in ("partial", "failed") for p in pages)
+    _require(
+        receipt["status"] == ("partial" if partial else "complete")
+        and ("page" in receipt["errors"] if partial else not receipt["errors"]),
+        "Receipt disagrees with page states",
+    )
+    if source is not None:
+        pdf = _read(source, _MAX_BYTES)
+        _require(
+            hashlib.sha256(pdf).hexdigest() == doc["source_sha256"], "Source PDF digest mismatch"
+        )
+        sizes = _pdf(pdf)
+        _require(len(sizes) == len(pages), "Source PDF page count mismatch")
+    names = {f"{i:04d}.png" for i, p in enumerate(pages, 1) if p["raster"]}
+    _directory(out / "pages", names)
+    if destination:
+        (destination / "out/pages").mkdir(parents=True)
+        (destination / "receipt.json").write_bytes(receipt_data)
+        (destination / "out/document.json").write_bytes(data)
+    remaining = _MAX_BYTES - len(data) - len(receipt_data)
+    previous = {}
+    for i, page in enumerate(pages, 1):
+        _require(page["number"] == i, "Invalid page order")
+        if source is not None:
+            for key, expected in zip(("width_pt", "height_pt"), sizes[i - 1]):
+                _require(
+                    page[key] is None or math.isclose(page[key], expected, abs_tol=0.01),
+                    "Source PDF page dimensions mismatch",
+                )
+        if page["state"] == "failed":
+            continue
+        _blocks(page, previous)
+        path = f"pages/{i:04d}.png"
+        _require(page["raster"]["path"] == path, "Unexpected page PNG path")
+        image = _read(out / path, min(_MAX_FILE, remaining))
+        _image(image, page)
+        remaining -= len(image)
+        if destination:
+            (destination / "out" / path).write_bytes(image)
+    return doc, partial
+
+
+def validate_bundle(root, *, source=None, allow_partial=False, destination=None) -> dict:
+    """Check a local bundle and optionally its original PDF. Return the manifest.
+
+    Use a fresh private temporary directory for destination to retain the verified
+    bytes for upload. Discard that directory on any error.
+    """
+    try:
+        doc, partial = _validate(
+            Path(root),
+            Path(source) if source is not None else None,
+            Path(destination) if destination is not None else None,
+        )
+    except ImportError:
+        raise ArticleError("Install fridica-scholar[pdf] to validate articles") from None
+    except OSError:
+        raise ArticleError("Missing or unreadable bundle file or source PDF") from None
+    _require(allow_partial or not partial, "Partial article requires review")
+    return doc
+
+
+def _run_codex(job, timeout):
+    try:
+        subprocess.run(
+            [
+                "codex",
+                "exec",
+                "--ephemeral",
+                "--skip-git-repo-check",
+                "--sandbox",
+                "workspace-write",
+                "--web-search",
+                "disabled",
+                "--no-read-memories",
+                "--no-subagents",
+                "--ignore-user-config",
+                "--output-schema",
+                "receipt.schema.json",
+                "--output-last-message",
+                "receipt.json",
+                "-",
+            ],
+            cwd=job,
+            input=_resource("parse-pdf.md"),
+            env={k: os.environ[k] for k in ("HOME", "PATH", "CODEX_HOME") if k in os.environ},
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            check=True,
+        )
+    except subprocess.TimeoutExpired:
+        raise ArticleError("Codex PDF extraction timed out") from None
+    except subprocess.CalledProcessError:
+        raise ArticleError("Codex PDF extraction failed") from None
+    except OSError:
+        raise ArticleError("Could not start the Codex CLI") from None
+
+
+def parse_pdf(source, output, *, allow_provider=False, timeout=1800) -> dict:
+    """Run Codex in a fresh job on an isolated runner. Preserve partial results for review."""
+    _require(allow_provider is True, "Explicit permission is required to send PDF content to Codex")
+    source, output = Path(source), Path(output)
+    _require(output.parent.is_dir(), "Bundle parent directory does not exist")
+    _require(not os.path.lexists(output), "Choose a new bundle directory")
+    try:
+        import jsonschema  # noqa: F401  # Check before invoking the provider.
+        from PIL import Image  # noqa: F401
+
+        with tempfile.TemporaryDirectory(prefix="scholar-pdf-") as tmp:
+            job = Path(tmp)
+            (job / "out").mkdir()
+            (job / "scratch").mkdir()
+            revision = source.lstat()
+            data = _read(source, _MAX_BYTES)
+            _pdf(data)
+            digest = hashlib.sha256(data).digest()
+            staged = job / "input.pdf"
+            staged.write_bytes(data)
+            del data
+            staged.chmod(0o400)
+            for name in _INPUTS:
+                (job / name).write_bytes(_resource(name))
+                (job / name).chmod(0o400)
+            _run_codex(job, timeout)
+            _require(
+                hashlib.sha256(_read(staged, _MAX_BYTES)).digest() == digest,
+                "Staged PDF changed during extraction",
+            )
+            with tempfile.TemporaryDirectory(dir=output.parent) as clean:
+                # Publish only the bytes that passed validation, never the producer tree.
+                doc, partial = _validate(job, source, Path(clean))
+                current = source.lstat()
+                _require(
+                    os.path.samestat(revision, current)
+                    and current.st_mtime_ns == revision.st_mtime_ns
+                    and doc["source_sha256"] == digest.hex(),
+                    "Source PDF changed during extraction",
+                )
+                _require(not os.path.lexists(output), "Choose a new bundle directory")
+                Path(clean).rename(output)
+    except ImportError:
+        raise ArticleError("Install fridica-scholar[pdf] to parse PDFs") from None
+    except OSError:
+        raise ArticleError("Could not read the PDF or prepare the bundle directory") from None
+    _require(not partial, "Partial article saved for review")
+    return doc

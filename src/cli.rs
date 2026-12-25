@@ -29,6 +29,9 @@ enum Command {
         /// Loopback only. Use an HTTPS reverse proxy or SSH tunnel for remote access.
         #[arg(long, default_value = "127.0.0.1:8710")]
         listen: std::net::SocketAddr,
+        /// Verify migrations without DDL when using a restricted runtime role.
+        #[arg(long)]
+        skip_migrations: bool,
     },
     /// Search configured providers and merge duplicate results.
     Search {
@@ -79,13 +82,17 @@ enum DbAction {
 }
 
 #[cfg(feature = "server")]
-async fn database() -> Result<crate::knowledge::Store> {
+async fn database(skip_migrations: bool) -> Result<crate::knowledge::Store> {
     let url = std::env::var("SCHOLAR_DATABASE_URL").context(
         "set SCHOLAR_DATABASE_URL on the server. For an existing library use SCHOLAR_URL and the health command",
     )?;
     let db = crate::knowledge::Store::connect(&url)
         .await
         .map_err(|_| anyhow::anyhow!("cannot connect to Scholar PostgreSQL database"))?;
+    if skip_migrations {
+        db.check_schema().await?;
+        return Ok(db);
+    }
     db.migrate()
         .await
         .map_err(|_| anyhow::anyhow!("cannot apply Scholar migrations"))?;
@@ -97,7 +104,7 @@ async fn execute(command: Command) -> Result<String> {
         Command::Health => health::check().await?,
         #[cfg(feature = "server")]
         Command::Db { action } => {
-            let db = database().await?;
+            let db = database(false).await?;
             match action {
                 DbAction::Migrate => "Database migrated".to_owned(),
                 DbAction::Index => {
@@ -114,7 +121,10 @@ async fn execute(command: Command) -> Result<String> {
             }
         }
         #[cfg(feature = "server")]
-        Command::Serve { listen } => {
+        Command::Serve {
+            listen,
+            skip_migrations,
+        } => {
             anyhow::ensure!(
                 listen.ip().is_loopback(),
                 "use a loopback address behind HTTPS or an SSH tunnel"
@@ -123,7 +133,13 @@ async fn execute(command: Command) -> Result<String> {
                 std::env::var("SCHOLAR_TOKEN").context("set SCHOLAR_TOKEN")?,
                 std::env::var("SCHOLAR_AGENT_TOKEN").ok(),
             )?;
-            let db = database().await?;
+            let access = match std::env::var_os("SCHOLAR_CONTENT_GRANTS") {
+                Some(value) => {
+                    access.with_content_grants(value.to_str().context("invalid content grants")?)?
+                }
+                None => access,
+            };
+            let db = database(skip_migrations).await?;
             let listener = tokio::net::TcpListener::bind(listen).await?;
             eprintln!("Scholar listening on http://{}", listener.local_addr()?);
             crate::knowledge::serve(listener, db, access).await?;

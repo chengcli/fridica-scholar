@@ -1,0 +1,215 @@
+# P4 · Search whole articles by meaning
+
+This opt-in pilot is available from this checkout. A reference manager
+supplies a PDF, a parser produces a versioned article, and a separate
+local worker builds the index. You can replace the encoder without parsing
+again or retrieving the original PDF. Existing metadata clients keep working.
+
+```mermaid
+flowchart LR
+    Z["Zotero export or another manager"] --> P["Codex CLI with local tools"]
+    P --> B["Validated article and page PNGs"]
+    B --> A["Private Scholar API"]
+    A <--> D[("PostgreSQL with pgvector")]
+    W["Local indexing worker"] <-->|"Leases, articles, vectors"| A
+    Q["Local query encoder and optional reranker"] <-->|"Query, candidates, evidence"| A
+```
+
+## Parse and upload
+
+Use a virtual environment. From this checkout install the PDF tools and
+check the hand-authored [reference bundle](example/out/document.json)
+without invoking a model or server.
+
+```sh
+python -m pip install '.[pdf]'
+fridica-scholar-p4 validate docs/p4/example --pdf docs/p4/example/input.pdf
+```
+
+1. Follow [server setup](storage.md) once. In the [Zotero plugin](../../plugins/zotero/README.md),
+   sync the parent metadata, then use **Export selected PDFs…** for a local
+   attachment. Ordinary sync excludes PDFs. Set `JOB` to the new directory
+   containing `input.pdf` and `source.json`. Re-export if the attachment changes.
+2. Review the [extraction boundary](contract.md#try-the-extraction-instructions).
+   Codex CLI chooses available tools, including OCR when installed, following
+   [these instructions](../../python/fridica_scholar/p4/parse-pdf.md).
+   **Codex's configured provider may receive article content.** Use an isolated
+   runner without library credentials. The flag below authorizes that processing.
+   For local-only material supply another producer's compatible bundle instead.
+3. Review transcription and visual quality before upload. The server stores page
+   images that can reproduce the paper. Only upload material authorized for the
+   entire destination scope and its backups.
+
+```sh
+fridica-scholar-p4 parse "$JOB/input.pdf" "$JOB/bundle" --allow-provider
+fridica-scholar-p4 validate "$JOB/bundle" --pdf "$JOB/input.pdf"
+```
+
+For the upload, set `SCHOLAR_URL` to the private HTTPS endpoint and
+`SCHOLAR_CONTENT_TOKEN` to a **content curator** token for that library.
+
+```sh
+fridica-scholar-p4 upload "$JOB/bundle" --source "$JOB/source.json" --pdf "$JOB/input.pdf"
+```
+
+Keep the returned parse `id` for deletion. The client sends the manifest,
+receipt, verified page PNGs and source binding. The original PDF stays local.
+An optional `paper_id` in the binding checks the parent mapping. Another
+manager can provide the same fields after importing the parent external item.
+
+```json
+{"manager":"zotero","library":"groups/42","key":"ABC12345","attachment_key":"ATTACH01","version":2}
+```
+
+The version belongs to the attachment. When an offline edit changes bytes at
+the same version, sync the manager and export again. A partial parse is saved
+for local review and rejected by the uploader. Fix or rerun in a new directory.
+
+## Embed every page locally
+
+On the GPU host install the worker extra with a PyTorch build compatible
+with the device. Provide reviewed local Transformers checkpoint directories
+containing safetensors, tokenizer, model configuration and, for visual
+models, the image processor and chat template. The adapter loads offline
+with remote code disabled. Model names in job data never select weights.
+For example, set `ENCODER` to a local snapshot of
+[Qwen3-VL-Embedding-8B](https://huggingface.co/Qwen/Qwen3-VL-Embedding-8B).
+
+```sh
+python -m pip install '.[worker]'
+fridica-scholar-p4 worker --model "$ENCODER" --device cuda --dimensions 1024 --once
+```
+
+Set `SCHOLAR_URL` and a separate `SCHOLAR_WORKER_TOKEN` first. The command
+indexes one article or prints `null` when idle. Omit `--once` to keep polling.
+A supervised worker can restart after failures. A 15-minute inactivity lease
+prevents abandoned jobs from blocking future claims. No database or AWS
+credentials are needed. On a single GPU, stop the polling process before
+loading another large model.
+
+| Encoder | Coverage |
+| --- | --- |
+| Qwen3-VL embedding | Page pixels, visual crops and textual projections in one space |
+| [Qwen3-Embedding-8B](https://huggingface.co/Qwen/Qwen3-Embedding-8B) | Prose, math, table cells, captions, labels, descriptions and textual layout attributes |
+| Compatible Transformers text backbone | Mean-pool token states at native width. Verify the model's expected pooling and prompts before use. |
+| `baseline` | Deterministic term and color features for a smoke test with Pillow. Use `--model baseline` on both commands. |
+
+Each nonblank page has a vector for every block, one style vector and one
+page vector. The worker encodes equations with transcriptions and LaTeX,
+figures with labels and captions, and tables with cells, spans and coordinates.
+A visual model additionally sees their crops and the full page. Style includes
+fonts, positions, alignment and text roles. Blank pages remain in the manifest.
+
+Long blocks use overlapping text windows, up to 512 tokens per window.
+Large images use a scaled full view. For cosine search the worker normalizes
+windows, averages within each block, then within each modality, across
+modalities per page and across nonblank pages for the article. It normalizes
+each mean. Style is a separate retrieval channel. Changing models, precision,
+dimensions, preprocessing or the optional revision label selects another
+profile. Only complete generations are searchable.
+
+## Query and rerank
+
+Run search where the model is available, for example on `snowy`. Use
+`SCHOLAR_URL` and a **reader** or **content curator** token in
+`SCHOLAR_CONTENT_TOKEN`. Use the same weights, Transformers version,
+precision, dimensions and `--revision` as the indexing worker. Set
+`RERANKER` to a local [Qwen3-VL-Reranker-8B](https://huggingface.co/Qwen/Qwen3-VL-Reranker-8B)
+snapshot or omit the reranker option.
+
+```sh
+fridica-scholar-p4 search 'Which band has the longest green bar?' \
+  --model "$ENCODER" --device cuda --dimensions 1024 --reranker "$RERANKER"
+fridica-scholar-p4 search 'two-column layout' --style --model "$ENCODER" --device cuda
+fridica-scholar-p4 search 'Ntotal' --filters '{"year_from":2020,"tag":"review"}'
+```
+
+The final example uses lexical search alone. The Python API accepts local
+model paths or already-loaded adapters.
+
+```python
+from fridica_scholar.semantic import SemanticLibrary
+
+library = SemanticLibrary()
+result = library.search("cloud fraction", encoder="baseline", limit=5)
+for hit in result["results"]:
+    print(hit["paper_id"], hit["title"], hit["evidence"])
+```
+
+- The server applies the grant and paper filters before ranking. Confirmed
+  authorship, year, collection and tag rules follow the metadata API. An exact
+  DOI, bibcode or arXiv match stays first.
+- Each paper gets one vote per list from full-text, article, evidence and
+  optionally style retrieval. Reciprocal rank fusion uses the first 50 papers
+  per list and sums `1 / (60 + rank)` with UUID tie breaks. Missing encoders,
+  indexes or pgvector yield a lexical response with a `fallback` reason.
+- The CLI unloads its encoder before loading the reranker. It scores up to
+  20 eligible papers. Each contributes its best two regions plus the highest
+  ranked region of each other kind, at most seven. A chart can therefore
+  compete with top-ranked paragraphs. The best pair score sets paper order.
+  Exact hits and metadata-only slots stay fixed. On scoring failure, the
+  fused order is preserved. Permission failures stop the request.
+- Results show at most two regions, with a parse ID, source hash, attachment,
+  page, unit ID, bounding box where applicable and a bounded excerpt. A
+  table result points to its block. Read the grid in the stored manifest
+  for exact cell coordinates. Generated descriptions are excluded from
+  quotations. Scores are query-specific and do not establish factual accuracy.
+
+## Evaluation
+
+A smoke test on the RTX 5090 in `snowy` used a synthetic one-page paper.
+The hand-authored fixture has eight blocks and eleven vectors. A separate
+Codex CLI run produced ten blocks including an equation, a plot and a
+12-cell table, giving thirteen vectors. Both went through the same format.
+The 2B visual encoder and reranker, run sequentially, used about 4.2 GiB
+peak allocated CUDA memory each. On the Codex parse, reranking put the
+figure first for the green-bar query and the equation first for the
+denominator query. The equatorial-fraction query returned the full page
+first.
+
+The same end-to-end check used PyTorch 2.8.0 with CUDA 12.8 and Transformers
+4.57.6, one model at a time, with 1,024-dimensional embedding profiles.
+
+| Model | Peak allocated GPU memory |
+| --- | ---: |
+| Qwen3-Embedding-8B | 14.2 GiB |
+| Qwen3-VL-Embedding-8B | 15.5 GiB |
+| Qwen3-VL-Reranker-8B | 15.5 GiB |
+
+The 8B reranker favored the full page for all three questions. The figure
+and table appeared second for their respective questions. Backup and restore
+preserved the index. A new profile could re-embed the restored article from
+stored assets. This single-paper check cannot establish ranking quality
+across papers.
+
+Before choosing defaults, evaluate openly licensed or approved scans, long
+appendices, merged cells, near duplicates and multiple layouts. Compare
+lexical, text and visual retrieval with reranking on and off on held-out
+paper families. Track Recall@10, nDCG@10, correct page and region, load
+time, p50/p95 latency, peak VRAM, pages per minute and bytes per paper.
+
+## Reproduce the checks
+
+Build the debug server and install the matching wheel with PDF and worker
+extras in a test environment. For live cases set the disposable database
+variables described in [the service fixture](../../tests/test_service.py).
+Set `SCHOLAR_TEST_PGVECTOR=1` only on a dedicated test cluster with pgvector
+installed and a role allowed to create extensions and temporary roles.
+Each service case uses its own fresh database. The normal CI job uses
+the CPU baseline and skips optional local Transformers checkpoints.
+
+```sh
+cargo build --locked --bin fridica-scholar
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --locked --all-features
+cargo test --locked --lib --test knowledge --test relations --test discovery --test trajectory -- --ignored
+python -m unittest discover -s tests -p 'test_*.py' -v
+python scripts/test_backup.py
+node --test plugins/zotero/tests/*.test.js
+python plugins/zotero/build.py
+```
+
+To check a real model, run the parse command on `docs/p4/example/input.pdf`
+or use the included bundle. Register a matching test parent item first,
+then use the upload, worker and search commands above. The provider call
+and GPU downloads are outside CI.

@@ -49,6 +49,114 @@ function plugin(fetch) {
     return context;
 }
 
+function pdfFixture() {
+    const context = plugin();
+    const parent = item({ getAttachments: () => [30, 31] });
+    const attachment = id => item({
+        id, key: "PDFKEY" + id, version: 7, parentItemID: parent.id,
+        isRegularItem: () => false, isStoredFileAttachment: () => true, isPDFAttachment: () => true,
+        attachmentFilename: "private-" + id + ".pdf", getFilePathAsync: async () => "/local/" + id,
+    });
+    const first = attachment(30);
+    const second = attachment(31);
+    context.Zotero.Items = { getAsync: async id => [parent, first, second].find(item => item.id === id) };
+    context.Zotero.File = { pathToFile: () => ({ isSymlink: () => false, parent: { isSymlink: () => false } }) };
+    context.PathUtils = path.posix;
+    const calls = [];
+    context.IOUtils = { stat: async () => ({ type: "regular", size: 500, lastModified: 120 }) };
+    for (const name of ["makeDirectory", "copy", "setPermissions", "writeUTF8", "remove"]) {
+        context.IOUtils[name] = async (...args) => calls.push(wire([name, ...args]));
+    }
+    return { context, parent, first, second, calls };
+}
+
+test("PDF export omits linked, unavailable, trashed, moved and non-PDF attachments", async () => {
+    for (const change of [
+        { getFilePathAsync: async () => false }, { deleted: true }, { libraryID: 2 },
+        { parentItemID: 100 }, { isPDFAttachment: () => false }, {},
+    ]) {
+        const { context, parent, first, second, calls } = pdfFixture();
+        let linkedReads = 0;
+        first.isStoredFileAttachment = () => false;
+        first.getFilePathAsync = async () => { linkedReads++; };
+        if (!Object.keys(change).length) context.Zotero.File.pathToFile = () => ({ isSymlink: () => true });
+        Object.assign(second, change);
+        assert.equal((await context.pdfChoices([parent, second], "users/25")).length, 0);
+        assert.equal(linkedReads, 0);
+        assert.deepEqual(calls, []);
+    }
+});
+
+test("only explicitly checked PDFs export after local confirmation, with a minimal binding", async () => {
+    const { context, parent, calls } = pdfFixture();
+    const makeNode = () => ({
+        value: "", children: [], setAttribute() {},
+        append(...nodes) { this.children.push(...nodes); },
+        replaceChildren(...nodes) { this.children = nodes; },
+    });
+    const fields = Object.fromEntries([...source("panel.xhtml").matchAll(/id="(fs-[^"]+)"/g)]
+        .map(([, id]) => ["#" + id, makeNode()]));
+    const panel = { querySelector: id => fields[id], addEventListener() {}, showModal() {} };
+    context.DOMParser = class { parseFromString() { return {}; } };
+    context.Zotero.Collections.getByLibrary = () => [];
+    context.ChromeUtils = { importESModule: () => ({ FilePicker: class {
+        file = "/destination"; returnOK = 0;
+        init() {}
+        async show() { return 0; }
+    } }) };
+    let consent = false;
+    vm.runInContext(source("bootstrap.js"), context);
+    context.openPanel({
+        AbortController, confirm: () => consent,
+        ZoteroPane: { getSelectedLibraryID: () => 1, getSelectedItems: () => [parent] },
+        document: { importNode: () => panel, createElementNS: makeNode, documentElement: makeNode() },
+    });
+    await fields["#fs-choose-pdfs"].onclick();
+    assert.equal(fields["#fs-export"].disabled, true);
+    const [box, description] = fields["#fs-pdfs"].children[1].children;
+    assert.match(description, /Paper.*private-31.pdf.*application\/pdf.*PDFKEY31/);
+    box.checked = true;
+    box.onchange();
+    await fields["#fs-export"].onclick();
+    assert.deepEqual(calls, []);
+    consent = true;
+    await fields["#fs-export"].onclick();
+    const job = calls[0][1];
+    assert.match(job, /^\/destination\/scholar-[0-9a-f-]+$/);
+    assert.deepEqual(calls, [
+        ["makeDirectory", job, { createAncestors: false, ignoreExisting: false, permissions: 0o700 }],
+        ["copy", "/local/31", job + "/input.pdf", { noOverwrite: true }],
+        ["setPermissions", job + "/input.pdf", 0o600],
+        ["writeUTF8", job + "/source.json", JSON.stringify({
+            manager: "zotero", library: "users/25", key: parent.key, attachment_key: "PDFKEY31", version: 7,
+        }), { mode: "create" }],
+        ["setPermissions", job + "/source.json", 0o600],
+    ]);
+});
+
+test("stale parent or attachment revisions stop export and incomplete jobs are removed", async () => {
+    const { context, parent, second, calls } = pdfFixture();
+    const choices = await context.pdfChoices([parent], "users/25");
+    const run = () => context.exportPDFs(choices, "/private/path", new AbortController().signal);
+    parent.version++;
+    await assert.rejects(run, /export stopped/);
+    assert.deepEqual(calls, []);
+    parent.version--;
+    context.IOUtils.copy = async source => {
+        if (source === "/local/31") second.dateModified = "2026-12-24 12:45:40";
+    };
+    await assert.rejects(run, /export stopped/);
+    const folders = calls.filter(call => call[0] === "makeDirectory").map(call => call[1]);
+    assert.equal(new Set(folders).size, 2);
+    assert.deepEqual(calls.filter(call => call[0] === "remove"),
+        folders.map(folder => ["remove", folder, { recursive: true }]));
+    assert.equal(calls.filter(call => call[0] === "writeUTF8").length, 1);
+    calls.length = 0;
+    context.IOUtils.makeDirectory = async job => { throw new Error(job + " exists"); };
+    await assert.rejects(run, error => !error.message.includes("/private/path"));
+    assert.deepEqual(calls, []);
+});
+
 test("credentials go only to the configured origin without redirects, cookies or caching", async () => {
     const calls = [];
     const { connectScholar } = plugin(async (url, options) => {

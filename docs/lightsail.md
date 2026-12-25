@@ -43,7 +43,7 @@ over the Unix socket. The OS and PostgreSQL accounts both use the name
 `scholar`. No database password goes to a client. The current text index
 works without pgvector. On Ubuntu's PostgreSQL 16, the optional
 [pgvector package](https://packages.ubuntu.com/noble/postgresql-16-pgvector)
-can be installed later when adding vector search.
+is needed for [P4 indexing and vector search](p4/storage.md). Configure the separate runtime account and content grants before enabling private PDF ingestion.
 
 Create the server credentials once. The following command refuses to overwrite
 an existing file. Keep a protected copy in a secret manager. To disable agent

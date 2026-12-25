@@ -1,0 +1,132 @@
+{
+  "format": "scholar.article/1",
+  "source_sha256": "444b87b0a5ac335233774fdde42d45051cfb9ed7761b17020703d008381469ca",
+  "page_count": 1,
+  "producer": {
+    "name": "hand-authored reference example",
+    "version": "1",
+    "tools": ["PyMuPDF 1.28.2"]
+  },
+  "pages": [
+    {
+      "number": 1,
+      "state": "ok",
+      "width_pt": 504,
+      "height_pt": 576,
+      "raster": {
+        "path": "pages/0001.png",
+        "sha256": "8cdf90dfa8c9ce50f05e3bd52cfe1e6aa2c498d54b099491a389e2c6cbb468a4",
+        "width_px": 1008,
+        "height_px": 1152
+      },
+      "issues": [],
+      "blocks": [
+        {
+          "id": "p1b1",
+          "bbox_pt": [36, 23, 468, 38],
+          "method": "native",
+          "style": { "font": "Helvetica-Bold", "size_pt": 9, "bold": true, "alignment": "mixed" },
+          "content": { "kind": "text", "role": "header", "text": "SYNTHETIC RESEARCH NOTE\n01 / 01" },
+          "issues": []
+        },
+        {
+          "id": "p1b2",
+          "bbox_pt": [36, 52, 332, 95],
+          "method": "native",
+          "style": { "font": "Times-Bold", "size_pt": 29, "bold": true, "alignment": "left" },
+          "content": { "kind": "text", "role": "title", "text": "Cloud cover by latitude" },
+          "issues": []
+        },
+        {
+          "id": "p1b3",
+          "bbox_pt": [36, 98, 383, 132],
+          "method": "native",
+          "style": { "font": "Helvetica", "size_pt": 11, "alignment": "left" },
+          "content": {
+            "kind": "text",
+            "role": "paragraph",
+            "text": "We compare three synthetic latitude bands. Each has 100 valid pixels. The equatorial band has the highest cloud fraction in this example."
+          },
+          "issues": []
+        },
+        {
+          "id": "p1b4",
+          "bbox_pt": [38, 145, 466, 190],
+          "method": "mixed",
+          "style": { "alignment": "mixed" },
+          "content": {
+            "kind": "equation",
+            "label": "(1)",
+            "text": "Cloud fraction   f = Ncloud / Ntotal",
+            "latex": "f = N_{\\mathrm{cloud}} / N_{\\mathrm{total}}"
+          },
+          "issues": []
+        },
+        {
+          "id": "p1b5",
+          "bbox_pt": [36, 208, 468, 318],
+          "method": "mixed",
+          "style": { "alignment": "mixed" },
+          "content": {
+            "kind": "figure",
+            "caption": "Figure 1. Cloud fraction in each band.",
+            "labels": ["North", "35%", "Equator", "65%", "South", "45%"],
+            "description": "Three horizontal bars. The middle bar is green and longest. The outer bars are blue."
+          },
+          "issues": []
+        },
+        {
+          "id": "p1b6",
+          "bbox_pt": [36, 342, 468, 474],
+          "method": "mixed",
+          "style": { "alignment": "mixed" },
+          "content": {
+            "kind": "table",
+            "caption": "Table 1. Counts and fractions for the three bands.",
+            "rows": 4,
+            "columns": 3,
+            "cells": [
+              { "row": 1, "column": 1, "role": "header", "text": "Band" },
+              { "row": 1, "column": 2, "role": "header", "text": "Cloudy pixels" },
+              { "row": 1, "column": 3, "role": "header", "text": "Fraction" },
+              { "row": 2, "column": 1, "role": "header", "text": "North" },
+              { "row": 2, "column": 2, "role": "data", "text": "35" },
+              { "row": 2, "column": 3, "role": "data", "text": "0.35" },
+              { "row": 3, "column": 1, "role": "header", "text": "Equator" },
+              { "row": 3, "column": 2, "role": "data", "text": "65" },
+              { "row": 3, "column": 3, "role": "data", "text": "0.65" },
+              { "row": 4, "column": 1, "role": "header", "text": "South" },
+              { "row": 4, "column": 2, "role": "data", "text": "45" },
+              { "row": 4, "column": 3, "role": "data", "text": "0.45" }
+            ]
+          },
+          "issues": []
+        },
+        {
+          "id": "p1b7",
+          "bbox_pt": [36, 488, 396, 507],
+          "method": "native",
+          "style": { "font": "Helvetica", "size_pt": 11, "alignment": "left" },
+          "content": {
+            "kind": "text",
+            "role": "paragraph",
+            "text": "The equatorial band exceeds the northern band by 30 percentage points."
+          },
+          "issues": []
+        },
+        {
+          "id": "p1b8",
+          "bbox_pt": [36, 538, 237, 555],
+          "method": "native",
+          "style": { "font": "Helvetica-Oblique", "size_pt": 9, "italic": true, "alignment": "left" },
+          "content": {
+            "kind": "text",
+            "role": "footer",
+            "text": "Illustrative data only. No observations were used."
+          },
+          "issues": []
+        }
+      ]
+    }
+  ]
+}

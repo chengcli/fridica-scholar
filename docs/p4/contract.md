@@ -1,0 +1,126 @@
+# Article format and Codex handoff
+
+This is the data contract for [P4](README.md). A producer can be
+Codex CLI, another parser or a human-assisted workflow. An embedding worker
+consumes only a validated article bundle and a model profile. It has no
+dependency on the producer, original file location or reference manager.
+
+## Try the extraction instructions
+
+The [packaged CLI](README.md#parse-and-upload) stages the resources and
+checks the result. This section shows its lower-level handoff for other
+producers. Use the synthetic [one-page paper](example/input.pdf) first. Each job gets
+a fresh, isolated directory. The operator supplies a trusted copy of the two
+schemas and [the instruction file](../../python/fridica_scholar/p4/parse-pdf.md). Stage one PDF as
+`input.pdf`. Do not work in the Zotero data directory or a checkout holding
+credentials. Keep the input and contracts read-only to the extraction tools.
+
+The following manual example starts in `docs/p4/` on a prepared, authorized
+runner. It **invokes a model** and can incur usage. Install local rendering,
+text extraction and JSON Schema tools ahead of time. For instance, PyMuPDF
+and Python's `jsonschema` suffice for the synthetic paper. Scans may also
+need local OCR. A production runner must apply the isolation policy below.
+
+```sh
+(
+  set -eu
+  umask 077
+  job=$(mktemp -d)
+  printf 'Job directory %s\n' "$job"
+  cp example/input.pdf ../../python/fridica_scholar/p4/* "$job/"
+  cd "$job"
+  mkdir out scratch
+  chmod 400 input.pdf document.schema.json receipt.schema.json parse-pdf.md
+  codex exec --ephemeral --skip-git-repo-check --sandbox workspace-write \
+    --web-search disabled --no-read-memories --no-subagents --ignore-user-config \
+    --output-schema receipt.schema.json --output-last-message receipt.json \
+    - < parse-pdf.md
+)
+```
+
+The flags are based on local Codex CLI 0.180.0. Check `codex exec --help`
+on the runner. [Codex non-interactive mode](https://developers.openai.com/codex/noninteractive/)
+accepts instructions on stdin. Its output schema governs the final message.
+The agent writes the much larger article separately with local tools.
+An independent validator must check those files. The receipt alone cannot
+certify them.
+
+**Privacy boundary.** A local CLI can send PDF-derived text, images and tool
+output to its configured model provider. Obtain permission for that processing
+and separately for storing full content in Scholar. If remote processing is
+disallowed, use an approved local provider or another local producer of this
+format. A local embedding model does not make the extraction step private.
+
+Use an isolated account or container with pinned, patched tools, a clean
+Codex configuration, no unrelated hooks, MCP connections or secrets and
+no outbound network for child tools. Allow only the approved model transport
+for Codex itself. Keep prompts, tool traces and working files private. Enforce
+read-only inputs and time, memory, page, pixel and byte budgets externally.
+Workspace-write, file modes and `--ephemeral` alone do not impose these
+boundaries. Treat all producer output as untrusted. Remove scratch space
+after acceptance or a bounded review period.
+
+## What crosses the boundary
+
+| File | Purpose | Persist in Scholar |
+| --- | --- | --- |
+| `input.pdf` | Local snapshot of the selected attachment | Only its SHA-256 and restricted source binding |
+| [`receipt.json`](example/receipt.json) | Small run outcome matching [the receipt schema](../../python/fridica_scholar/p4/receipt.schema.json) | Restricted parse attempt record |
+| [`out/document.json`](example/out/document.json) | Ordered pages, geometry, styles, text, equations, figures and tables matching [the document schema](../../python/fridica_scholar/p4/document.schema.json) | Original manifest bytes and typed searchable projections |
+| [`out/pages/0001.png`](example/out/pages/0001.png) and subsequent pages | Visual evidence required to embed layout and reproduce figure, equation and table crops | Verified image bytes in PostgreSQL |
+
+The example is hand-authored ground truth, independent of a model run.
+Consumers never need the scratch directory, receipt, Codex conversation or a
+Zotero installation to interpret an accepted `out/` bundle. For another
+producer, a trusted adapter can build the same receipt. The server assigns
+paper identity, access scope, parse ID and trusted job provenance separately.
+Document text cannot direct a write to a different paper.
+
+## Checks beyond JSON Schema
+
+On a nonzero producer exit, invalid receipt or `failed` status, do not
+ingest any files. A failed receipt can be the only output. Apply the
+following checks to complete and partial bundles.
+
+1. **Admission.** Require a successful producer exit and validate the receipt
+   and manifest independently. Reject malformed UTF-8, duplicate keys,
+   unknown format versions, missing or unexpected files, links, unsafe
+   paths and missing hashes. Never resolve remote references. Compute
+   SHA-256 on the input before staging and again after parsing, and on
+   exact manifest and PNG bytes. Compare to the expected job and receipt.
+   Record the operator-approved provider and toolchain separately. Producer-supplied provenance is advisory.
+2. **Coverage.** Independently count the PDF pages. Both counts and the page
+   array must agree and page numbers must run from 1 through that count.
+   Require at least one nonblank block. Check unique ordinal block IDs
+   against array order. A continuation points backward to one preceding
+   block of the same kind and cannot fork. Enforce the state and issue
+   rules in [the instructions](../../python/fridica_scholar/p4/parse-pdf.md). Reject an all-blank document.
+   A missing render, unparsed region, unknown grid or unreadable cell
+   requires review. A complete receipt cannot mask those conditions.
+3. **Images and boxes.** Verify each non-failed page has one unique PNG
+   at the expected ordinal path. Inspect dimensions and enforce limits
+   before decoding. Verify RGB, actual dimensions and the rotated page
+   aspect ratio allowing one pixel of rounding. Require finite coordinates
+   with `0 ≤ left < right ≤ width_pt` and the analogous vertical rule.
+   Multiply x by `width_px / width_pt` and y by `height_px / height_pt`.
+   Round the start down and the end up. Use the half-open pixel rectangle
+   on the stored raster. A crop is a deterministic view of those bytes.
+4. **Fidelity.** Validate table spans as a complete, non-overlapping grid
+   with missing spans taken as 1. An equation with missing math transcription
+   requires a math issue. Preserve absent labels and captions as null. A
+   figure description is generated interpretation and is never a quotation.
+   Sample the rendered pages for reading order and transcription errors,
+   especially small signs, legends and merged headers. A digest checks
+   byte identity. Scientific accuracy needs independent review.
+5. **Disposition.** Only complete validated parses may activate automatically.
+   Quarantine partial results for targeted re-extraction or human correction
+   into a new revision. Failed jobs record compact error codes. A corrected
+   parse goes through the same checks. Keep the previous usable revision
+   live during a retry of the same PDF.
+
+The [example manifest](example/out/document.json) has eight blocks. Page 1
+is 504 × 576 points and 1008 × 1152 pixels. `p1b4` is equation (1).
+`p1b5` maps to pixels `[72, 416, 936, 636)`. In `p1b6`, row 3, column 3
+is the string `0.65`. A search for the green bar should return the figure.
+A search for the exact equatorial fraction should cite the cell. These
+are targets for future evaluation.

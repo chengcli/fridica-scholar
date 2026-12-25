@@ -9,6 +9,11 @@ and find joint publications without changing Zotero collections.
 
 Read the [v0.6.0 release notes](docs/v0.6.0.md) for setup and upgrade
 instructions or see the [project roadmap](docs/roadmap.md) for planned work.
+This checkout also includes an opt-in [whole-article search pilot](docs/p4/README.md).
+Export selected PDFs from Zotero, parse them with Codex CLI or another
+producer, and index text, equations, figures, tables and layout with a
+local model. The private server stores accepted articles and vectors in
+PostgreSQL. Ordinary metadata sync continues to exclude PDFs.
 
 ## Install
 

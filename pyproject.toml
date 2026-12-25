@@ -9,10 +9,15 @@ description = "Literature discovery and a shared scholarly library for Zotero an
 readme = "README.md"
 requires-python = ">=3.10"
 
+[project.optional-dependencies]
+pdf = ["jsonschema>=4.18", "Pillow>=10", "PyMuPDF>=1.24"]
+worker = ["torch>=2.6", "torchvision>=0.21", "transformers>=4.57.3,<5", "Pillow>=10", "safetensors>=0.4"]
+
 [project.urls]
 Repository = "https://github.com/chengcli/fridica-scholar"
 
 [project.scripts]
+fridica-scholar-p4 = "fridica_scholar.semantic:main"
 fridica-scholar = "fridica_scholar:main"
 
 [tool.maturin]
@@ -25,5 +30,6 @@ include = [
     { path = "scripts/*.py", format = "sdist" },
     { path = "deploy/lightsail/*", format = "sdist" },
     { path = "plugins/zotero/**/*", format = "sdist" },
+    { path = "docs/p4/**/*", format = "sdist" },
     { path = "docs/*.md", format = "sdist" },
 ]

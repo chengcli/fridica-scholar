@@ -10,17 +10,21 @@ rust-version = "1.89"
 description = "Literature discovery and a shared scholarly library for Zotero and research agents"
 repository = "https://github.com/chengcli/fridica-scholar"
 license = "MIT"
-include = ["build.rs", "src/**", "migrations/**", "docs/**", "tests/*.rs", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE"]
+include = ["build.rs", "src/**", "python/fridica_scholar/p4/**", "migrations/**", "docs/**", "tests/*.rs", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE"]
 
 [features]
 default = ["cli", "server"]
-server = ["dep:reqwest", "dep:sqlx", "dep:axum", "dep:uuid", "dep:subtle", "dep:chrono", "dep:regex", "dep:serde_json", "dep:thiserror", "dep:tokio", "tokio/signal", "tokio/net"]
+server = ["dep:base64", "dep:sha2", "dep:png", "dep:jsonschema", "dep:reqwest", "dep:sqlx", "dep:axum", "dep:uuid", "dep:subtle", "dep:chrono", "dep:regex", "dep:serde_json", "dep:thiserror", "dep:tokio", "tokio/signal", "tokio/net"]
 cli = ["sdk", "dep:clap"]
 sdk = ["alphaxiv", "scix", "dep:regex"]
 alphaxiv = ["dep:hosted-mcp-bridge", "dep:rmcp", "dep:anyhow", "dep:serde_json", "dep:tokio"]
 scix = ["dep:anyhow", "dep:reqwest", "dep:rmcp", "dep:serde_json", "dep:tokio"]
 
 [dependencies]
+base64 = { version = "0.22", optional = true }
+sha2 = { version = "0.10", optional = true }
+png = { version = "0.18", optional = true }
+jsonschema = { version = "0.33", default-features = false, optional = true }
 axum = { version = "0.8", optional = true }
 chrono = { version = "0.4", default-features = false, features = ["std"], optional = true }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "uuid", "json", "migrate", "macros"], optional = true }
