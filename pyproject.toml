@@ -30,6 +30,7 @@ include = [
     { path = "tests/test_*.py", format = "sdist" },
     { path = "scripts/*.py", format = "sdist" },
     { path = "deploy/lightsail/*", format = "sdist" },
+    { path = "deploy/worker/*.service", format = "sdist" },
     { path = "plugins/zotero/**/*", format = "sdist" },
     { path = "docs/p4/**/*", format = "sdist" },
     { path = "docs/*.md", format = "sdist" },

@@ -338,7 +338,7 @@ class SemanticServiceTests(ServiceFixture):
             self.writer.delete(upload["id"])
 
     @PGVECTOR
-    def test_zotero_import_keeps_bundle_until_worker_commits(self):
+    def test_zotero_import_keeps_pdf_and_bundle_until_worker_commits(self):
         self.sql("CREATE EXTENSION vector")
         with self.server(self.grants) as url, tempfile.TemporaryDirectory() as temp:
             self.clients(url)
@@ -359,6 +359,7 @@ class SemanticServiceTests(ServiceFixture):
             env = dict(os.environ, SCHOLAR_URL=url, SCHOLAR_CONTENT_TOKEN=self.grants[0]["token"])
             pending = json.loads(subprocess.check_output(command, env=env))
             self.assertFalse(pending["local_parse_removed"])
+            self.assertEqual(pdf.read_bytes(), (EXAMPLE / "input.pdf").read_bytes())
             self.assertEqual((bundle / "out/document.json").read_bytes(), MANIFEST)
             self.assertEqual((bundle / "out/pages/0001.png").read_bytes(), PNG)
             self.assertFalse(parsed.exists())
@@ -371,10 +372,10 @@ class SemanticServiceTests(ServiceFixture):
             self.assertEqual(done["id"], pending["id"])
             self.assertTrue(done["local_parse_removed"])
             self.assertFalse(bundle.exists())
+            self.assertFalse(pdf.exists())
             self.assertFalse(parsed.exists())
             self.assertEqual(json.loads(indexed.read_bytes()), notice)
             self.assertEqual(json.loads(receipt.read_bytes())["parse_id"], pending["id"])
-            self.assertEqual(pdf.read_bytes(), (EXAMPLE / "input.pdf").read_bytes())
             self.assertEqual(json.loads((job / "source.json").read_bytes()), SOURCE)
 
     @PGVECTOR

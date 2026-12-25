@@ -87,9 +87,10 @@ in Scholar. If the attachment changes, export a fresh copy.
 
 The companion waits up to 15 minutes after upload. If the worker is still
 busy, run `fridica-scholar import` again to reuse the validated parse.
-After indexing, the companion removes only the verified parse and page images.
-Keep the job until Zotero applies the tags. The exported PDF copy, binding
-and indexing receipt remain private in your profile until you delete the job.
+After indexing, the companion removes the verified parse, page images and
+exported `input.pdf` copy. Your original Zotero attachment is unchanged.
+The binding and indexing receipt stay in the private job folder. Keep that
+folder until Zotero adds **Indexed**.
 
 ## Discover and review publications
 
@@ -177,7 +178,8 @@ PDFs appear, both unchecked. Cancel once, then export one PDF and verify that
 its bytes match the chosen file and the binding contains no path or token.
 Check that export requires no folder selection. Import a test bundle and
 verify the tags remain unchanged before the worker starts. After it finishes,
-verify **Indexed** is the only new tag and the original PDF is intact.
+verify **Indexed** is the only new tag, the original PDF is intact and the
+exported copy and bundle have been removed.
 
 The plugin uses Zotero's [bootstrap and localization
 APIs](https://www.zotero.org/support/dev/zotero_7_for_developers) and

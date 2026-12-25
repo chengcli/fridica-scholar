@@ -1,0 +1,20 @@
+[Unit]
+Description=Fridica Scholar GPU embedding worker
+After=fridica-scholar-p4.service
+
+[Service]
+Type=exec
+WorkingDirectory=%h/.local/share/fridica-scholar/p4
+Environment=HF_HUB_OFFLINE=1
+Environment=SCHOLAR_MODEL=models/Qwen3-VL-Embedding-8B
+Environment=SCHOLAR_DEVICE=cuda:0
+Environment=SCHOLAR_DIMENSIONS=1024
+EnvironmentFile=%h/.local/share/fridica-scholar/p4/config/worker.env
+ExecStart=%h/.local/share/fridica-scholar/p4/venv/bin/fridica-scholar worker --model ${SCHOLAR_MODEL} --device ${SCHOLAR_DEVICE} --dimensions ${SCHOLAR_DIMENSIONS}
+Restart=always
+RestartSec=30s
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

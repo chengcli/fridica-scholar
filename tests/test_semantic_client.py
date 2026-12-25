@@ -52,6 +52,28 @@ class SemanticClientTests(unittest.TestCase):
             self.assertEqual(call.call_args.args[0]._token, "worker")
             self.assertIsNone(json.loads(result.getvalue()))
 
+    @patch.dict(os.environ, {"SCHOLAR_WORKER_TOKEN": "worker"}, clear=True)
+    def test_persistent_worker_reuses_encoder_across_idle_polls(self):
+        first, second = {"parse_id": self.id}, {"parse_id": str(uuid4())}
+        with (
+            patch.object(semantic, "load_encoder") as load,
+            patch.object(semantic.time, "sleep") as sleep,
+            patch.object(
+                semantic.SemanticLibrary,
+                "work_once",
+                side_effect=[None, first, None, second, KeyboardInterrupt()],
+            ) as work,
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(semantic.main(["worker", "--model", "baseline"]), 130)
+        load.assert_called_once()
+        self.assertEqual([poll.args[0] for poll in work.call_args_list], [load.return_value] * 5)
+        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(
+            [json.loads(line) for line in output.getvalue().splitlines()], [first, second]
+        )
+        load.return_value.close.assert_called_once()
+
     def test_upload_preserves_manifest_and_png_bytes_only(self):
         with self.assertRaises(ValueError):
             self.client.upload(EXAMPLE, {**SOURCE, "path": "private"})

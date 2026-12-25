@@ -14,7 +14,14 @@ from pathlib import Path
 from uuid import UUID
 
 from . import zotero
-from .article import _read, _verified_parse_files, parse_pdf, validate_bundle
+from .article import (
+    _MAX_BYTES,
+    _read,
+    _remaining_parse_files,
+    _verified_parse_files,
+    parse_pdf,
+    validate_bundle,
+)
 from .embedding import (
     _with_context,
     crop_block,
@@ -31,7 +38,7 @@ COMMANDS = {
     "parse": "Use Codex CLI on a local PDF",
     "validate": "Check a local article bundle",
     "upload": "Send a validated article to Scholar",
-    "cleanup": "Remove an indexed Zotero job's local parse only",
+    "cleanup": "Remove an indexed Zotero job's local parse and exported PDF copy",
     "delete": "Delete an article by parse UUID",
     "worker": "Poll for embedding work with SCHOLAR_WORKER_TOKEN",
     "semantic-search": "Search indexed articles with SCHOLAR_CONTENT_TOKEN",
@@ -113,6 +120,47 @@ def _managed_job(job):
     return job
 
 
+def _cleanup_indexed(job, source, status):
+    """Remove only the verified job outputs and the private PDF copy."""
+    _managed_job(job)
+    if source != _source(job / "source.json"):
+        raise ValueError("Zotero job changed during indexing")
+    bundle, pdf, receipt = job / "bundle", job / "input.pdf", job / "indexed.json"
+    parse_id, digest = status["parse_id"], status.get("source_sha256")
+    revision = pdf.lstat() if os.path.lexists(pdf) else None
+    if os.path.lexists(receipt):
+        expected = {"parse_id": parse_id, "source_sha256": digest}
+        if json.loads(_read(receipt, 16 * 1024)) != expected:
+            raise ValueError("Zotero indexing receipt does not match the stored parse")
+        files = _remaining_parse_files(bundle, status)
+    else:
+        if not os.path.lexists(bundle / "receipt.json"):
+            raise ValueError("Expected a validated bundle or matching Zotero indexing receipt")
+        files = _verified_parse_files(bundle, pdf, status)
+        # Persist completion before unlinking anything. An interruption must
+        # never cause discovery to send the same PDF to Codex again.
+        zotero.notify_indexed(job, source, digest, parse_id=parse_id)
+        _managed_job(job)
+
+    if revision is not None and hashlib.sha256(_read(pdf, _MAX_BYTES)).hexdigest() != digest:
+        raise ValueError("Exported PDF does not match the indexed article")
+    for path in files:
+        path.unlink()
+    # Leave Finder metadata and any unexpected additions untouched.
+    for directory in (bundle / "out/pages", bundle / "out", bundle):
+        if directory.is_dir() and not any(directory.iterdir()):
+            directory.rmdir()
+    if revision is not None:
+        current = pdf.lstat()
+        if (
+            not os.path.samestat(revision, current)
+            or current.st_nlink != 1
+            or current.st_mtime_ns != revision.st_mtime_ns
+        ):
+            raise ValueError("Exported PDF changed during cleanup")
+        pdf.unlink()
+
+
 def _model(value, loader, **options):
     # Callers retain ownership of injected models. Close CLI models before loading the next.
     if isinstance(value, (str, Path)):
@@ -171,7 +219,7 @@ class SemanticLibrary(Library):
             return self._request("POST", prefix + "/finish", {})
 
     def cleanup(self, job, parse_id: str, *, wait=0) -> dict:
-        """Delete local parse output only after the current article has a ready generation."""
+        """Delete the local parse and exported copy only after confirmed indexing."""
         job = _managed_job(job)
         source = _source(job / "source.json")
         if source["manager"] != "zotero":
@@ -191,19 +239,7 @@ class SemanticLibrary(Library):
             ):
                 raise ValueError("Unexpected Scholar embedding status. Local bundle retained.")
             if status["embedding_ready"]:
-                if source != _source(job / "source.json"):
-                    raise ValueError("Job changed. Local bundle retained.")
-                bundle = job / "bundle"
-                files = _verified_parse_files(bundle, job / "input.pdf", status)
-                # Persist the completion receipt before unlinking anything. If
-                # interrupted, discovery must never send this PDF to Codex again.
-                zotero.notify_indexed(job, source, status["source_sha256"], parse_id=parse_id)
-                for path in files:
-                    path.unlink()
-                # Leave Finder metadata and any unexpected additions untouched.
-                for directory in (bundle / "out/pages", bundle / "out", bundle):
-                    if not any(directory.iterdir()):
-                        directory.rmdir()
+                _cleanup_indexed(job, source, status)
                 return {"parse_id": parse_id, "local_parse_removed": True}
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -463,7 +499,7 @@ def main(argv=None) -> int:
     upload.add_argument(
         "--cleanup-after-embedding",
         action="store_true",
-        help="Wait up to 15 minutes and remove only the verified local parse from a Zotero job",
+        help="Wait up to 15 minutes and remove the verified parse and exported Zotero PDF copy",
     )
     checks = upload.add_mutually_exclusive_group()
     checks.add_argument(

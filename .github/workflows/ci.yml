@@ -110,12 +110,13 @@ jobs:
           python -m unittest discover -s tests -p test_embedding.py -v
           python -m unittest discover -s tests -p test_semantic_client.py -v
           python -m unittest discover -s tests -p test_zotero.py -v
-      - name: Validate Lightsail systemd units against the installed CLI
+      - name: Validate Lightsail and worker systemd units against the installed CLI
         if: runner.os == 'Linux'
         run: |
           units=$(mktemp -d)
-          for unit in deploy/lightsail/*.service deploy/lightsail/*.timer; do
+          for unit in deploy/lightsail/*.service deploy/lightsail/*.timer deploy/worker/*.service; do
             sed -e "s|/opt/fridica-scholar/venv/bin/fridica-scholar|$(command -v fridica-scholar)|" \
+                -e "s|%h/.local/share/fridica-scholar/p4/venv/bin/fridica-scholar|$(command -v fridica-scholar)|" \
                 -e "s|/opt/fridica-scholar/deploy/|$PWD/deploy/|" \
                 "$unit" > "$units/${unit##*/}"
           done

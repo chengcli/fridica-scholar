@@ -50,8 +50,10 @@ For multiple pending jobs or a custom profile, pass one quoted job path
 after `import`. The companion validates the parse, uploads it
 and waits up to 900 seconds for a committed embedding. Use `--wait 0` to
 return immediately. If still pending, run `fridica-scholar import` again to
-reuse the bundle. A matching completion triggers the Indexed tag and removes
-the verified local parse. The source PDF, binding and index receipt stay local.
+reuse the bundle. Once indexing is confirmed, the companion signals Zotero
+to add **Indexed**, removes the verified parse and deletes the job's exported
+`input.pdf` copy. The original Zotero attachment, binding and indexing receipt
+remain intact. Pending or failed imports keep the local files for retry.
 
 ### Check and review each step
 
@@ -67,8 +69,11 @@ fridica-scholar validate "$JOB/bundle" --pdf "$JOB/input.pdf"
 ```
 
 For a plugin job, append `--cleanup-after-embedding` to wait for indexing,
-notify Zotero and clean up. To finish a pending job separately, run
-`fridica-scholar cleanup "$JOB" --parse-id PARSE_UUID`.
+notify Zotero and clean up. To finish a pending job separately or remove a
+copy retained by an earlier version, run
+`fridica-scholar cleanup "$JOB" --parse-id PARSE_UUID`. Without a bundle,
+cleanup requires the matching local `indexed.json` receipt, a current
+indexed parse on the server and a matching PDF hash before deletion.
 
 ```sh
 fridica-scholar upload "$JOB/bundle" --source "$JOB/source.json" --pdf "$JOB/input.pdf"
@@ -153,6 +158,38 @@ modalities per page and across nonblank pages for the article. It normalizes
 each mean. Style is a separate retrieval channel. Changing models, precision,
 dimensions, preprocessing or the optional revision label selects another
 profile. Only complete generations are searchable.
+
+### Keep one GPU worker running
+
+The [systemd user service](../../deploy/worker/fridica-scholar-worker.service)
+keeps the model loaded and polls every ten seconds while idle. It processes
+one uploaded article at a time. It uses GPU 0 and 1,024 dimensions by default.
+
+On the Linux GPU host, use `~/.local/share/fridica-scholar/p4` as the working
+directory. Put the worker environment in `venv/` and the reviewed local
+checkpoint in `models/Qwen3-VL-Embedding-8B/` under that directory. Create
+`config/worker.env` with mode `0600` and set `SCHOLAR_URL` and the scoped
+`SCHOLAR_WORKER_TOKEN` there. Optional `SCHOLAR_DEVICE`, `SCHOLAR_MODEL`
+and `SCHOLAR_DIMENSIONS` values override the defaults. Use the same embedding
+profile for queries. A new profile can trigger reindexing of existing articles.
+
+From the checkout on that host, run
+
+```sh
+install -Dm600 deploy/worker/fridica-scholar-worker.service \
+  ~/.config/systemd/user/fridica-scholar-worker.service
+systemctl --user daemon-reload
+systemctl --user enable --now fridica-scholar-worker.service
+systemctl --user status fridica-scholar-worker.service
+loginctl show-user "$USER" -p Linger
+```
+
+For unattended operation across logout and reboot, enable lingering for
+the service account with `loginctl enable-linger "$USER"` if permitted.
+The service restarts after 30 seconds on failure. Use
+`systemctl --user stop fridica-scholar-worker` to release the GPU and
+`systemctl --user start fridica-scholar-worker` to resume. Once the worker
+is active, imports need no manual worker command.
 
 ## Query and rerank
 

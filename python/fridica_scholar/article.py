@@ -280,6 +280,57 @@ def _verified_parse_files(bundle, pdf, status):
     return [*pages, manifest, bundle / "receipt.json"]
 
 
+def _remaining_parse_files(bundle, status):
+    """Resume a recorded cleanup. Pages are removed before the manifest, then the receipt."""
+    _require(status.get("embedding_ready") is True, "Embedding is not ready")
+    if not os.path.lexists(bundle):
+        return []
+    _directory(bundle, {"out", "receipt.json"})
+    out, receipt = bundle / "out", bundle / "receipt.json"
+    manifest, pages = out / "document.json", out / "pages"
+    files = []
+    if os.path.lexists(receipt):
+        info = _document(_read(receipt, 64 * 1024), "receipt")
+        _require(
+            info["status"] == "complete"
+            and not info["errors"]
+            and info["manifest_sha256"] == status.get("manifest_sha256"),
+            "Stored parse does not match the local receipt",
+        )
+        files.append(receipt)
+    if not os.path.lexists(out):
+        return files
+    _directory(out, {"pages", "document.json"} if files else {"pages"})
+    expected = {}
+    if os.path.lexists(manifest):
+        raw = _read(manifest, _MAX_FILE)
+        _require(
+            hashlib.sha256(raw).hexdigest() == status.get("manifest_sha256"),
+            "Manifest digest mismatch",
+        )
+        doc = _document(raw, "document")
+        _require(doc["source_sha256"] == status.get("source_sha256"), "Source PDF digest mismatch")
+        for i, page in enumerate(doc["pages"], 1):
+            name = f"{i:04d}.png"
+            raster = page["raster"]
+            _require(raster and raster["path"] == f"pages/{name}", "Unexpected page PNG path")
+            expected[name] = raster["sha256"]
+        files.insert(0, manifest)
+    if not os.path.lexists(pages):
+        return files
+    _directory(pages, expected)
+    remaining = []
+    for name, digest in expected.items():
+        path = pages / name
+        if os.path.lexists(path):
+            _require(
+                hashlib.sha256(_read(path, _MAX_FILE)).hexdigest() == digest,
+                "Page PNG digest mismatch",
+            )
+            remaining.append(path)
+    return remaining + files
+
+
 def _run_codex(job, timeout):
     try:
         subprocess.run(

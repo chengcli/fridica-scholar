@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 from uuid import uuid4
@@ -236,12 +237,178 @@ class ZoteroCleanupTests(unittest.TestCase):
         self.assertTrue(page.is_symlink())
         self.assert_retained()
 
-    def test_ready_removes_only_the_verified_bundle(self):
+    def test_exported_pdf_must_be_an_independent_copy(self):
+        attachment = self.pdf.rename(self.job.parent.parent / "attachment.pdf")
+        for link in (self.pdf.symlink_to, self.pdf.hardlink_to):
+            with self.subTest(link=link.__name__):
+                link(attachment)
+                with self.assertRaises(ValueError):
+                    self.client.cleanup(self.job, self.parse_id)
+                self.assert_retained()
+                self.assertFalse((self.job / "indexed.json").exists())
+                self.pdf.unlink()
+                self.assertEqual(attachment.read_bytes(), PDF.read_bytes())
+
+    def test_ready_removes_only_the_verified_bundle_and_exported_pdf(self):
+        other = self.job / "other.pdf"
+        shutil.copyfile(PDF, other)
         result = self.client.cleanup(self.job, self.parse_id)
         self.assertTrue(result["local_parse_removed"])
         self.assertFalse(self.bundle.exists())
-        for path in (self.pdf, self.job / "source.json"):
+        self.assertFalse(self.pdf.exists())
+        self.assertEqual(other.read_bytes(), self.original[self.pdf])
+        self.assertEqual(PDF.read_bytes(), self.original[self.pdf])
+        source = self.job / "source.json"
+        self.assertEqual(source.read_bytes(), self.original[source])
+
+    def test_pdf_replaced_during_notification_is_retained(self):
+        notify = zotero.notify_indexed
+
+        def replace_pdf(*args, **kwargs):
+            notify(*args, **kwargs)
+            # Even a byte-identical replacement is not the verified file.
+            other = self.job / "other.pdf"
+            shutil.copyfile(PDF, other)
+            other.replace(self.pdf)
+
+        with patch.object(zotero, "notify_indexed", replace_pdf), self.assertRaises(ValueError):
+            self.client.cleanup(self.job, self.parse_id)
+        self.assertEqual(self.pdf.read_bytes(), self.original[self.pdf])
+
+    def test_job_replaced_by_symlink_during_notification_is_retained(self):
+        notify = zotero.notify_indexed
+
+        def replace_job(*args, **kwargs):
+            notify(*args, **kwargs)
+            original = self.job.rename(self.job.parent.parent / "moved")
+            self.job.symlink_to(original, target_is_directory=True)
+
+        with patch.object(zotero, "notify_indexed", replace_job), self.assertRaises(ValueError):
+            self.client.cleanup(self.job, self.parse_id)
+        self.assert_retained()
+
+    def test_previous_indexed_job_requires_matching_receipt_and_export(self):
+        self.bundle.rename(self.job.parent.parent / "old-bundle")
+        path = self.job / "indexed.json"
+        receipt = {"parse_id": self.parse_id, "source_sha256": self.status["source_sha256"]}
+        for invalid in (
+            None,
+            dict(receipt, parse_id=str(uuid4())),
+            dict(receipt, source_sha256="0" * 64),
+        ):
+            with self.subTest(receipt=invalid):
+                if invalid:
+                    path.write_text(json.dumps(invalid))
+                with self.assertRaises((ValueError, FileNotFoundError)):
+                    self.client.cleanup(self.job, self.parse_id)
+                self.assertEqual(self.pdf.read_bytes(), self.original[self.pdf])
+        path.write_text(json.dumps(receipt))
+        self.pdf.write_bytes(b"modified copy")
+        with self.assertRaises(ValueError):
+            self.client.cleanup(self.job, self.parse_id)
+        self.assertEqual(self.pdf.read_bytes(), b"modified copy")
+        self.assertFalse(self.job.with_suffix(".indexed.json").exists())
+
+    def interrupt_before_unlink(self, target):
+        original = Path.unlink
+
+        def interrupt(path, **kwargs):
+            if path == target:
+                raise PermissionError("locked")
+            return original(path, **kwargs)
+
+        with patch.object(Path, "unlink", interrupt), self.assertRaises(PermissionError):
+            self.client.cleanup(self.job, self.parse_id)
+        self.assertTrue(target.exists())
+        self.assertTrue(self.pdf.exists())
+        self.job.with_suffix(".indexed.json").unlink()  # Consumed by the plugin.
+
+    def assert_cleanup_resumes(self):
+        self.assertTrue(self.client.cleanup(self.job, self.parse_id)["local_parse_removed"])
+        self.assertFalse(self.bundle.exists())
+        self.assertFalse(self.pdf.exists())
+        self.assertTrue((self.job / "indexed.json").is_file())
+        self.assertFalse(self.job.with_suffix(".indexed.json").exists())
+
+    def test_retry_after_pdf_unlink_failure_does_not_reissue_tag(self):
+        self.interrupt_before_unlink(self.pdf)
+        self.assertFalse(self.bundle.exists())
+        self.assertEqual(self.pdf.read_bytes(), self.original[self.pdf])
+        self.assert_cleanup_resumes()
+        self.assert_cleanup_resumes()
+
+    def test_retry_after_first_page_rechecks_remaining_png(self):
+        import pymupdf
+
+        # Duplicate the synthetic page to exercise partial removal within a bundle.
+        with pymupdf.open(PDF) as pdf:
+            pdf.fullcopy_page(0)
+            pdf.save(self.pdf)
+        first = self.bundle / "out/pages/0001.png"
+        second = first.with_name("0002.png")
+        shutil.copyfile(first, second)
+        manifest = self.bundle / "out/document.json"
+        doc = json.loads(manifest.read_bytes())
+        page = deepcopy(doc["pages"][0])
+        page["number"] = 2
+        page["raster"]["path"] = "pages/0002.png"
+        for index, block in enumerate(page["blocks"], 1):
+            block["id"] = f"p2b{index}"
+        doc["pages"].append(page)
+        doc["page_count"] = 2
+        doc["source_sha256"] = self.status["source_sha256"] = hashlib.sha256(
+            self.pdf.read_bytes()
+        ).hexdigest()
+        manifest.write_text(json.dumps(doc))
+        receipt = self.bundle / "receipt.json"
+        digest = self.status["manifest_sha256"] = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        info = dict(json.loads(receipt.read_bytes()), page_count=2, manifest_sha256=digest)
+        receipt.write_text(json.dumps(info))
+
+        self.interrupt_before_unlink(second)
+        self.assertFalse(first.exists())
+        second.write_bytes(b"replacement")
+        with self.assertRaises(ValueError):
+            self.client.cleanup(self.job, self.parse_id)
+        self.assertEqual(second.read_bytes(), b"replacement")
+        self.assertTrue(manifest.exists())
+        self.assertTrue(receipt.exists())
+        self.assertTrue(self.pdf.exists())
+        second.write_bytes(self.original[first])
+        self.assert_cleanup_resumes()
+
+    def test_retry_after_last_page_removed(self):
+        manifest = self.bundle / "out/document.json"
+        self.interrupt_before_unlink(manifest)
+        self.assertFalse((self.bundle / "out/pages/0001.png").exists())
+        manifest.write_bytes(self.original[manifest] + b"\n")
+        with self.assertRaises(ValueError):
+            self.client.cleanup(self.job, self.parse_id)
+        self.assertTrue(self.pdf.exists())
+        manifest.write_bytes(self.original[manifest])
+        self.assert_cleanup_resumes()
+
+    def test_retry_after_manifest_removed_rejects_unexpected_png(self):
+        receipt = self.bundle / "receipt.json"
+        self.interrupt_before_unlink(receipt)
+        self.assertFalse((self.bundle / "out/document.json").exists())
+        extra = self.bundle / "out/pages/0001.png"
+        extra.write_bytes(self.original[extra])
+        with self.assertRaises(ValueError):
+            self.client.cleanup(self.job, self.parse_id)
+        for path in (extra, receipt, self.pdf):
             self.assertEqual(path.read_bytes(), self.original[path])
+        extra.unlink()
+        self.assert_cleanup_resumes()
+
+    def test_repeat_cleanup_leaves_finder_metadata_in_place(self):
+        metadata = self.bundle / ".DS_Store"
+        metadata.write_bytes(b"private")
+        for _ in range(2):
+            self.assertTrue(self.client.cleanup(self.job, self.parse_id)["local_parse_removed"])
+            self.assertFalse(self.pdf.exists())
+            self.assertEqual(metadata.read_bytes(), b"private")
+            self.assertFalse((self.bundle / "out").exists())
 
     def test_failed_indexed_receipt_preserves_parse_for_retry(self):
         with patch.object(zotero, "_write_json", side_effect=[None, OSError("disk full")]):
@@ -251,6 +418,7 @@ class ZoteroCleanupTests(unittest.TestCase):
         self.assertFalse((self.job / "indexed.json").exists())
         result = self.client.cleanup(self.job, self.parse_id)
         self.assertTrue(result["local_parse_removed"])
+        self.assertFalse(self.pdf.exists())
         self.assertTrue((self.job / "indexed.json").exists())
 
     def test_interrupted_removal_leaves_completion_receipt(self):
@@ -388,6 +556,7 @@ class ZoteroImportTests(unittest.TestCase):
         self.request.side_effect = request
         result = self.run_import("--allow-provider")
         self.assertFalse(result["local_parse_removed"])
+        self.assertEqual((self.job / "input.pdf").read_bytes(), PDF.read_bytes())
         self.assertTrue((self.bundle / "out/document.json").is_file())
         self.assert_no_completion()
 
@@ -401,5 +570,5 @@ class ZoteroImportTests(unittest.TestCase):
         self.assertEqual(
             json.loads(self.receipt.read_bytes()), {"parse_id": parse_id, "source_sha256": digest}
         )
-        self.assertEqual((self.job / "input.pdf").read_bytes(), PDF.read_bytes())
+        self.assertFalse((self.job / "input.pdf").exists())
         self.assertEqual(json.loads((self.job / "source.json").read_bytes()), self.source)

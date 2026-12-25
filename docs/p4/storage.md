@@ -125,8 +125,8 @@ with lease identifiers, credentials, page contents or vectors.
    Content readers and curators can poll `GET /v1/content/articles/{id}/status`
    for the current parse in their library. The companion verifies the parent
    and attachment keys and the source and manifest hashes. It records completion
-   and removes local parse files only when `embedding_ready` confirms at least
-   one complete, committed generation.
+   and removes local parse files and the exported job copy of the PDF only
+   when `embedding_ready` confirms at least one complete, committed generation.
 5. **Search** with `POST /v1/search/semantic`. A generation is ready only when
    every planned unit has one finite, normalized vector of the right width.
    `scholar_vectors` stores PostgreSQL `real[]` values keyed by scope, parse,
