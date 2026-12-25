@@ -105,10 +105,11 @@ jobs:
           wheels=(dist/*.whl)
           python -m pip install "${wheels[0]}[pdf,agent]"
           python -m unittest discover -s tests -p test_agent.py -v
-          fridica-scholar-p4 validate docs/p4/example --pdf docs/p4/example/input.pdf
+          fridica-scholar validate docs/p4/example --pdf docs/p4/example/input.pdf
           python -m unittest discover -s tests -p test_article.py -v
           python -m unittest discover -s tests -p test_embedding.py -v
           python -m unittest discover -s tests -p test_semantic_client.py -v
+          python -m unittest discover -s tests -p test_zotero.py -v
       - name: Validate Lightsail systemd units against the installed CLI
         if: runner.os == 'Linux'
         run: |

@@ -334,6 +334,33 @@ pub(super) async fn finish(
     Ok(result(id, paper, true))
 }
 
+pub(super) async fn status(
+    State(db): State<Store>,
+    Extension(grant): Extension<Grant>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>> {
+    grant.reader()?;
+    let mut tx = grant.begin(&db).await?;
+    // jobs::finish publishes a generation only after verifying full vector coverage.
+    let status = sqlx::query_scalar(
+        "SELECT jsonb_build_object(
+            'parse_id', p.id, 'manager', p.manager, 'library', p.library,
+            'key', p.parent_key, 'attachment_key', p.attachment_key,
+            'source_sha256', p.source_sha256, 'manifest_sha256', p.receipt->>'manifest_sha256',
+            'embedding_ready', EXISTS (
+                SELECT FROM scholar_generations g
+                WHERE g.scope=p.scope AND g.parse_id=p.id AND g.ready))
+        FROM scholar_parses p WHERE p.scope=$1 AND p.id=$2 AND p.status='current'",
+    )
+    .bind(&grant.scope)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(Error::NotFound)?;
+    tx.commit().await?;
+    Ok(Json(status))
+}
+
 pub(super) async fn read(
     State(db): State<Store>,
     Extension(grant): Extension<Grant>,

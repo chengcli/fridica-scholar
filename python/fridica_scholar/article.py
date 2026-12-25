@@ -264,6 +264,22 @@ def validate_bundle(root, *, source=None, allow_partial=False, destination=None)
     return doc
 
 
+def _verified_parse_files(bundle, pdf, status):
+    """Identify generated files only when the stored, indexed article matches."""
+    _require(status.get("embedding_ready") is True, "Embedding is not ready")
+    _directory(bundle, {"out", "receipt.json"})
+    doc = validate_bundle(bundle, source=pdf)
+    out = bundle / "out"
+    manifest = out / "document.json"
+    _require(
+        doc["source_sha256"] == status.get("source_sha256")
+        and hashlib.sha256(_read(manifest, _MAX_FILE)).hexdigest() == status.get("manifest_sha256"),
+        "Stored parse does not match the local bundle",
+    )
+    pages = [out / page["raster"]["path"] for page in doc["pages"]]
+    return [*pages, manifest, bundle / "receipt.json"]
+
+
 def _run_codex(job, timeout):
     try:
         subprocess.run(

@@ -75,6 +75,10 @@ class ScholarTests(unittest.TestCase):
         scripts = distribution("fridica-scholar").entry_points
         entry = next(e for e in scripts if e.name == "fridica-scholar")
         self.assertIs(entry.load(), scholar.main)
+        self.assertEqual(
+            {e.name for e in scripts if e.group == "console_scripts"},
+            {"fridica-scholar", "fridica-scholar-mcp"},
+        )
         result = subprocess.run(
             [sys.executable, "-m", "fridica_scholar", "--help"],
             check=False,
@@ -84,6 +88,25 @@ class ScholarTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("search", result.stdout)
+        self.assertIn("semantic-search", result.stdout)
+        self.assertIn("import", result.stdout)
+
+    def test_discovery_and_article_search_have_distinct_commands(self):
+        for command, option in (
+            ("search", "--provider"),
+            ("semantic-search", "--model"),
+            ("import", "--allow-provider"),
+            ("worker", "--once"),
+        ):
+            with self.subTest(command=command):
+                result = subprocess.run(
+                    [sys.executable, "-m", "fridica_scholar", command, "--help"],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(option, result.stdout)
 
 
 if __name__ == "__main__":

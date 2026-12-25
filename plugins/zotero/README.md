@@ -2,8 +2,9 @@
 
 Use a shared Scholar service to maintain author identities and find publications
 in a personal or group library. The plugin targets Zotero Desktop 8–10. It reads
-your selection and can select items in Zotero. It never edits Zotero creators,
-collections, tags, attachments or files.
+your selection and can select items in Zotero. After an approved PDF export,
+it adds the `Indexed` tag to the parent paper. Creators, collections, existing
+tags and original attachments stay intact.
 
 ## Install and connect
 
@@ -60,27 +61,35 @@ review the latest state before trying again.
    the parent title, attachment title, filename and key to distinguish the
    article from preprints and supplements. Only stored PDFs already available
    locally appear. The plugin skips linked files and never requests a download.
-3. Click **Choose destination…**, pick a private local folder outside cloud
-   sync and confirm. Each checked attachment gets a new `scholar-<uuid>`
-   folder with the original bytes in `input.pdf` and the Zotero library,
-   parent key, attachment key and attachment version in `source.json`.
-   If the item or file changes during the copy, review the selection again.
-
-The plugin runs no commands and uploads no files. Treat the copies as
-private, including any annotations embedded in the PDF. To continue with
-[semantic indexing](../../docs/p4/README.md), set `SCHOLAR_URL` and
-`SCHOLAR_CONTENT_TOKEN` in the companion's environment. Run the following
-for each exported folder only if the Codex provider may receive paper
-content and the shared service may retain the parsed article and page images.
+3. Click **Export checked PDFs** and confirm. The plugin creates a private
+   `fridica-scholar-jobs/scholar-<uuid>` folder inside your Zotero profile
+   for each PDF. It saves the copy as `input.pdf` and the Zotero identifiers
+   and attachment versions in `source.json`. The panel shows each job path.
+4. Keep Zotero open and enable its local API for account and group libraries.
+   Follow [companion setup](../../docs/p4/README.md#parse-and-upload).
+   Set `SCHOLAR_URL` and the library's **content curator** token in
+   `SCHOLAR_CONTENT_TOKEN` in the terminal. The plugin uses a separate
+   metadata token. Check that an [embedding worker](../../docs/p4/README.md#embed-every-page-locally)
+   is available or run one after upload.
+5. With one pending job, run the command below only if the Codex provider
+   may receive the article and Scholar may store the parse and page images.
+   If more than one job is pending, supply one quoted job path after `import`.
 
 ```sh
-JOB="/path/to/scholar-<uuid>"
-fridica-scholar-p4 parse "$JOB/input.pdf" "$JOB/bundle" --allow-provider
-fridica-scholar-p4 upload "$JOB/bundle" --source "$JOB/source.json" --pdf "$JOB/input.pdf"
+fridica-scholar import --allow-provider
 ```
 
-An export is a snapshot. If the original changes later, export it again.
-Delete the local job folders when you no longer need them.
+The plugin checks for completion every five seconds and on restart. Once
+the database confirms a complete embedding, the plugin verifies the current
+attachment and PDF before adding **Indexed** to the editable parent.
+Existing tags are preserved. Sync the selection again to update tag filters
+in Scholar. If the attachment changes, export a fresh copy.
+
+The companion waits up to 15 minutes after upload. If the worker is still
+busy, run `fridica-scholar import` again to reuse the validated parse.
+After indexing, the companion removes only the verified parse and page images.
+Keep the job until Zotero applies the tags. The exported PDF copy, binding
+and indexing receipt remain private in your profile until you delete the job.
 
 ## Discover and review publications
 
@@ -166,6 +175,9 @@ For a local export check, attach two stored test PDFs and a linked PDF to
 one paper. Disconnect, reopen the panel and verify that only the two stored
 PDFs appear, both unchecked. Cancel once, then export one PDF and verify that
 its bytes match the chosen file and the binding contains no path or token.
+Check that export requires no folder selection. Import a test bundle and
+verify the tags remain unchanged before the worker starts. After it finishes,
+verify **Indexed** is the only new tag and the original PDF is intact.
 
 The plugin uses Zotero's [bootstrap and localization
 APIs](https://www.zotero.org/support/dev/zotero_7_for_developers) and

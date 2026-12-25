@@ -23,33 +23,55 @@ without invoking a model or server.
 
 ```sh
 python -m pip install '.[pdf]'
-fridica-scholar-p4 validate docs/p4/example --pdf docs/p4/example/input.pdf
+fridica-scholar validate docs/p4/example --pdf docs/p4/example/input.pdf
 ```
 
-1. Follow [server setup](storage.md) once. In the [Zotero plugin](../../plugins/zotero/README.md),
-   sync the parent metadata, then use **Export selected PDFs…** for a local
-   attachment. Ordinary sync excludes PDFs. Set `JOB` to the new directory
-   containing `input.pdf` and `source.json`. Re-export if the attachment changes.
-2. Review the [extraction boundary](contract.md#try-the-extraction-instructions).
-   Codex CLI chooses available tools, including OCR when installed, following
-   [these instructions](../../python/fridica_scholar/p4/parse-pdf.md).
-   **Codex's configured provider may receive article content.** Use an isolated
-   runner without library credentials. The flag below authorizes that processing.
-   For local-only material supply another producer's compatible bundle instead.
-3. Review transcription and visual quality before upload. The server stores page
-   images that can reproduce the paper. Only upload material authorized for the
-   entire destination scope and its backups.
+Follow [server setup](storage.md) once. In the [Zotero plugin](../../plugins/zotero/README.md#export-selected-pdfs),
+sync the parent metadata and export one stored PDF. Keep Zotero open with
+the local API enabled for personal accounts and groups. Set `SCHOLAR_URL`
+to the private endpoint and `SCHOLAR_CONTENT_TOKEN` to the library's
+**content curator** token. Arrange for a worker to process the upload.
+
+Review the [extraction boundary](contract.md#try-the-extraction-instructions).
+Codex CLI chooses available tools, including OCR when installed, following
+[these instructions](../../python/fridica_scholar/p4/parse-pdf.md).
+**Codex's configured provider may receive article content.** Scholar stores
+page images that can reproduce the paper. Only proceed for material approved
+for this provider and destination. For local-only parsing supply another
+producer's compatible bundle.
+
+With one pending job in a standard Zotero profile, run the following command.
 
 ```sh
-fridica-scholar-p4 parse "$JOB/input.pdf" "$JOB/bundle" --allow-provider
-fridica-scholar-p4 validate "$JOB/bundle" --pdf "$JOB/input.pdf"
+fridica-scholar import --allow-provider
 ```
 
-For the upload, set `SCHOLAR_URL` to the private HTTPS endpoint and
-`SCHOLAR_CONTENT_TOKEN` to a **content curator** token for that library.
+For multiple pending jobs or a custom profile, pass one quoted job path
+after `import`. The companion validates the parse, uploads it
+and waits up to 900 seconds for a committed embedding. Use `--wait 0` to
+return immediately. If still pending, run `fridica-scholar import` again to
+reuse the bundle. A matching completion triggers the Indexed tag and removes
+the verified local parse. The source PDF, binding and index receipt stay local.
+
+### Check and review each step
+
+Set `JOB` to the path displayed by the plugin. For a personal account or
+group, `check-zotero` checks the library, parent, attachment and PDF against
+Zotero Desktop without contacting Scholar. Review the output of the parser
+before running the upload command.
 
 ```sh
-fridica-scholar-p4 upload "$JOB/bundle" --source "$JOB/source.json" --pdf "$JOB/input.pdf"
+fridica-scholar check-zotero --source "$JOB/source.json" --pdf "$JOB/input.pdf"
+fridica-scholar parse "$JOB/input.pdf" "$JOB/bundle" --allow-provider
+fridica-scholar validate "$JOB/bundle" --pdf "$JOB/input.pdf"
+```
+
+For a plugin job, append `--cleanup-after-embedding` to wait for indexing,
+notify Zotero and clean up. To finish a pending job separately, run
+`fridica-scholar cleanup "$JOB" --parse-id PARSE_UUID`.
+
+```sh
+fridica-scholar upload "$JOB/bundle" --source "$JOB/source.json" --pdf "$JOB/input.pdf"
 ```
 
 Keep the returned parse `id` for deletion. The client sends the manifest,
@@ -61,7 +83,13 @@ manager can provide the same fields after importing the parent external item.
 {"manager":"zotero","library":"groups/42","key":"ABC12345","attachment_key":"ATTACH01","version":2}
 ```
 
-The version belongs to the attachment. When an offline edit changes bytes at
+The portable `version` is the attachment's Zotero Sync version. Zotero 10
+exports an additional `client_version` for comparison with its local API.
+This counter stays on the workstation. Upload checks it automatically for
+accounts and groups. For an older export use `--check-zotero` to check
+identity and PDF bytes. Use `--offline-source` only after independently
+reviewing the snapshot. Local-only libraries lack an account API route.
+When an offline edit changes bytes at
 the same version, sync the manager and export again. A partial parse is saved
 for local review and rejected by the uploader. Fix or rerun in a new directory.
 
@@ -77,7 +105,7 @@ For example, set `ENCODER` to a local snapshot of
 
 ```sh
 python -m pip install '.[worker]'
-fridica-scholar-p4 worker --model "$ENCODER" --device cuda --dimensions 1024 --once
+fridica-scholar worker --model "$ENCODER" --device cuda --dimensions 1024 --once
 ```
 
 Set `SCHOLAR_URL` and a separate `SCHOLAR_WORKER_TOKEN` first. The command
@@ -128,7 +156,7 @@ profile. Only complete generations are searchable.
 
 ## Query and rerank
 
-Run search where the model is available, for example on `snowy`. Use
+Run search where the model is available. Use
 `SCHOLAR_URL` and a **reader** or **content curator** token in
 `SCHOLAR_CONTENT_TOKEN`. Use the same weights, Transformers version,
 precision, dimensions and `--revision` as the indexing worker. Set
@@ -136,10 +164,10 @@ precision, dimensions and `--revision` as the indexing worker. Set
 snapshot or omit the reranker option.
 
 ```sh
-fridica-scholar-p4 search 'Which band has the longest green bar?' \
+fridica-scholar semantic-search 'Which band has the longest green bar?' \
   --model "$ENCODER" --device cuda --dimensions 1024 --reranker "$RERANKER"
-fridica-scholar-p4 search 'two-column layout' --style --model "$ENCODER" --device cuda
-fridica-scholar-p4 search 'Ntotal' --filters '{"year_from":2020,"tag":"review"}'
+fridica-scholar semantic-search 'two-column layout' --style --model "$ENCODER" --device cuda
+fridica-scholar semantic-search 'Ntotal' --filters '{"year_from":2020,"tag":"review"}'
 ```
 
 The final example uses lexical search alone. The Python API accepts local

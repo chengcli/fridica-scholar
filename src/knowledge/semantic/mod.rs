@@ -166,6 +166,7 @@ pub(super) fn router(db: Store, grants: Grants) -> Router {
         .route("/v1/content/uploads/{id}/{page}/{part}", put(upload::part))
         .route("/v1/content/uploads/{id}/finish", post(upload::finish))
         .route("/v1/content/articles/{id}", delete(upload::remove))
+        .route("/v1/content/articles/{id}/status", get(upload::status))
         .route("/v1/content/articles/{id}/{page}", get(upload::read))
         .route("/v1/content/claim", post(jobs::claim))
         .route("/v1/content/jobs/{lease}/{page}", get(jobs::read))

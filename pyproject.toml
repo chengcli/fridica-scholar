@@ -19,7 +19,6 @@ Repository = "https://github.com/chengcli/fridica-scholar"
 
 [project.scripts]
 fridica-scholar-mcp = "fridica_scholar.agent:main"
-fridica-scholar-p4 = "fridica_scholar.semantic:main"
 fridica-scholar = "fridica_scholar:main"
 
 [tool.maturin]

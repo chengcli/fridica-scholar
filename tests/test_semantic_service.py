@@ -11,12 +11,14 @@ import os
 import secrets
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import uuid
 from pathlib import Path
 
 from fridica_scholar import Library
+from fridica_scholar.article import validate_bundle
 from fridica_scholar.embedding import load_encoder
 from fridica_scholar.semantic import SemanticLibrary
 
@@ -270,6 +272,8 @@ class SemanticServiceTests(ServiceFixture):
             }
             draft = self.writer._request("POST", "content/uploads", request)
             self.assertFalse(draft["ready"])
+            with self.rejected(404):
+                self.reader._request("GET", f"content/articles/{draft['id']}/status")
             prefix = "content/uploads/" + draft["id"]
             first = {"data": base64.b64encode(MANIFEST).decode()}
             for _ in range(2):
@@ -332,6 +336,80 @@ class SemanticServiceTests(ServiceFixture):
             )
             self.assertEqual(rows.strip(), b"0")
             self.writer.delete(upload["id"])
+
+    @PGVECTOR
+    def test_zotero_import_keeps_bundle_until_worker_commits(self):
+        self.sql("CREATE EXTENSION vector")
+        with self.server(self.grants) as url, tempfile.TemporaryDirectory() as temp:
+            self.clients(url)
+            self.seed()
+            job = Path(temp) / "fridica-scholar-jobs" / f"scholar-{uuid.uuid4()}"
+            job.mkdir(parents=True)
+            pdf = job / "input.pdf"
+            shutil.copyfile(EXAMPLE / "input.pdf", pdf)
+            (job / "source.json").write_text(json.dumps(SOURCE))
+            bundle = job / "bundle"
+            # A pre-parsed snapshot without a desktop counter needs neither Codex nor Zotero.
+            doc = validate_bundle(EXAMPLE, source=pdf, destination=bundle)
+            notice = {"source": SOURCE, "source_sha256": doc["source_sha256"]}
+            parsed = job.with_suffix(".parsed.json")
+            indexed = job.with_suffix(".indexed.json")
+            receipt = job / "indexed.json"
+            command = [sys.executable, "-m", "fridica_scholar", "import", str(job), "--wait", "0"]
+            env = dict(os.environ, SCHOLAR_URL=url, SCHOLAR_CONTENT_TOKEN=self.grants[0]["token"])
+            pending = json.loads(subprocess.check_output(command, env=env))
+            self.assertFalse(pending["local_parse_removed"])
+            self.assertEqual((bundle / "out/document.json").read_bytes(), MANIFEST)
+            self.assertEqual((bundle / "out/pages/0001.png").read_bytes(), PNG)
+            self.assertFalse(parsed.exists())
+            self.assertFalse(indexed.exists())
+            self.assertFalse(receipt.exists())
+
+            finished = self.worker.work_once(load_encoder("baseline", dimensions=64))
+            self.assertEqual(finished["parse_id"], pending["id"])
+            done = json.loads(subprocess.check_output(command, env=env))
+            self.assertEqual(done["id"], pending["id"])
+            self.assertTrue(done["local_parse_removed"])
+            self.assertFalse(bundle.exists())
+            self.assertFalse(parsed.exists())
+            self.assertEqual(json.loads(indexed.read_bytes()), notice)
+            self.assertEqual(json.loads(receipt.read_bytes())["parse_id"], pending["id"])
+            self.assertEqual(pdf.read_bytes(), (EXAMPLE / "input.pdf").read_bytes())
+            self.assertEqual(json.loads((job / "source.json").read_bytes()), SOURCE)
+
+    @PGVECTOR
+    def test_embedding_status_tracks_only_current_committed_generations(self):
+        self.sql("CREATE EXTENSION vector")
+        encoder = load_encoder("baseline", dimensions=64)
+        with self.server(self.grants) as url:
+            self.clients(url)
+            self.seed()
+            uploaded = self.writer.upload(EXAMPLE, SOURCE)
+            self.assertTrue(uploaded["ready"])
+            path = f"content/articles/{uploaded['id']}/status"
+            expected = {
+                "parse_id": uploaded["id"],
+                **{k: SOURCE[k] for k in ("manager", "library", "key", "attachment_key")},
+                "source_sha256": json.loads(MANIFEST)["source_sha256"],
+                "manifest_sha256": hashlib.sha256(MANIFEST).hexdigest(),
+                "embedding_ready": False,
+            }
+            self.assertEqual(self.writer._request("GET", path), expected)
+            for client, code in ((self.other, 404), (self.worker, 403), (self.metadata, 401)):
+                with self.rejected(code):
+                    client._request("GET", path)
+            self.assertEqual(self.worker.work_once(encoder)["parse_id"], uploaded["id"])
+            self.assertEqual(
+                self.reader._request("GET", path), {**expected, "embedding_ready": True}
+            )
+            new = self.replace()
+            with self.rejected(404):
+                self.reader._request("GET", path)
+            path = f"content/articles/{new}/status"
+            self.assertFalse(self.reader._request("GET", path)["embedding_ready"])
+            self.writer.delete(new)
+            with self.rejected(404):
+                self.reader._request("GET", path)
 
     @PGVECTOR
     def test_pgvector_activation_and_replacement(self):
@@ -412,10 +490,14 @@ class SemanticServiceTests(ServiceFixture):
                     submit(unit, vector)
             with self.rejected(409):
                 self.worker._request("POST", prefix + "/finish", {})
+            status = f"content/articles/{claim['parse_id']}/status"
+            self.assertFalse(self.reader._request("GET", status)["embedding_ready"])
             self.assertEqual(
                 self.reader.search("Ntotal", encoder=encoder)["fallback"], "index_unavailable"
             )
             self.sql("UPDATE scholar_generations SET expires_at=now() - interval '1 minute'")
+            self.assertFalse(self.reader._request("GET", status)["embedding_ready"])
             self.assertEqual(self.peer.work_once(encoder)["units"], 11)
+            self.assertTrue(self.reader._request("GET", status)["embedding_ready"])
             with self.rejected(409):
                 submit("article", valid)

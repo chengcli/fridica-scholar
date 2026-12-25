@@ -4,6 +4,7 @@ const menuIDs = [];
 let panelSource;
 let session;
 let activePanel;
+let stopTagUpdates;
 
 function install() {}
 function uninstall() {}
@@ -15,6 +16,31 @@ function onMainWindowLoad({ window }) {
 function onMainWindowUnload({ window }) {
     if (activePanel?.ownerGlobal === window) activePanel.close();
     window.document.querySelector('link[href="fridica-scholar.ftl"]')?.remove();
+}
+
+function watchPDFTags() {
+    const { setInterval, clearInterval } = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
+    const signal = { aborted: false };
+    let pending = false;
+    async function poll() {
+        if (pending || signal.aborted) return;
+        pending = true;
+        try {
+            await applyPDFTags(signal);
+        }
+        catch {
+            // The profile or job directory may not be available during startup.
+        }
+        finally {
+            pending = false;
+        }
+    }
+    const timer = setInterval(poll, 5000);
+    poll();
+    return () => {
+        signal.aborted = true;
+        clearInterval(timer);
+    };
 }
 
 async function startup({ id, rootURI }) {
@@ -47,9 +73,11 @@ async function startup({ id, rootURI }) {
         });
         if (menuID) menuIDs.push(menuID);
     }
+    stopTagUpdates = watchPDFTags();
 }
 
 function shutdown() {
+    stopTagUpdates?.();
     for (const id of menuIDs) Zotero.MenuManager.unregisterMenu(id);
     for (const window of Zotero.getMainWindows()) onMainWindowUnload({ window });
     session = null;
@@ -211,16 +239,21 @@ function openPanel(window) {
     }
 
     async function exportSelection() {
-        const { FilePicker } = ChromeUtils.importESModule("chrome://zotero/content/modules/filePicker.mjs");
-        const picker = new FilePicker();
-        picker.init(window, "Choose a private folder for Scholar PDF jobs", picker.modeGetFolder);
-        if (await picker.show() !== picker.returnOK || controller.signal.aborted) return;
+        if (controller.signal.aborted || !selectedPDFs.size) return;
         const count = selectedPDFs.size;
-        if (!window.confirm("Copy " + count + " selected PDF(s) and their Zotero keys to new folders in\n"
-            + picker.file + "\n\nThe local copies remain there until you delete them.")) return;
-        await exportPDFs(selectedPDFs, picker.file, controller.signal);
+        if (!window.confirm("Copy " + count + " selected PDF(s) and their Zotero keys to private "
+            + "Scholar jobs in this Zotero profile? Scholar will tag each parent item "
+            + "Indexed when the database confirms the embedding.")) return;
+        const folder = pdfJobsFolder();
+        await IOUtils.makeDirectory(folder, { ignoreExisting: true, permissions: 0o700 });
+        if (Zotero.File.pathToFile(folder).isSymlink()) throw new Error("Invalid Scholar jobs folder.");
+        const jobs = await exportPDFs(selectedPDFs, folder, controller.signal);
         closeExport();
-        return "Exported " + count + " local PDF job(s). Run the Scholar companion on each job folder.";
+        field("jobs").value = jobs.join("\n");
+        field("jobs").hidden = false;
+        return "Exported " + count + " local PDF job(s). If you consent to sharing the PDF "
+            + "with your Codex provider, run fridica-scholar import --allow-provider. "
+            + "For multiple pending jobs, append one quoted path from below.";
     }
 
     async function editLinks(status) {

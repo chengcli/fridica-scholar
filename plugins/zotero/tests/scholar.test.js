@@ -36,6 +36,7 @@ const item = (overrides = {}) => ({
 
 function plugin(fetch) {
     const Zotero = {
+        Profile: { dir: "/profile" },
         Libraries: {
             userLibraryID: 1,
             get: id => id === 2 ? { libraryType: "group" } : { libraryType: "user" },
@@ -99,11 +100,6 @@ test("only explicitly checked PDFs export after local confirmation, with a minim
     const panel = { querySelector: id => fields[id], addEventListener() {}, showModal() {} };
     context.DOMParser = class { parseFromString() { return {}; } };
     context.Zotero.Collections.getByLibrary = () => [];
-    context.ChromeUtils = { importESModule: () => ({ FilePicker: class {
-        file = "/destination"; returnOK = 0;
-        init() {}
-        async show() { return 0; }
-    } }) };
     let consent = false;
     vm.runInContext(source("bootstrap.js"), context);
     context.openPanel({
@@ -121,9 +117,13 @@ test("only explicitly checked PDFs export after local confirmation, with a minim
     assert.deepEqual(calls, []);
     consent = true;
     await fields["#fs-export"].onclick();
-    const job = calls[0][1];
-    assert.match(job, /^\/destination\/scholar-[0-9a-f-]+$/);
+    const job = calls[1][1];
+    assert.match(job, /^\/profile\/fridica-scholar-jobs\/scholar-[0-9a-f-]+$/);
+    assert.equal(fields["#fs-jobs"].value, job);
+    assert.equal(fields["#fs-jobs"].hidden, false);
+    assert.match(fields["#fs-status"].textContent, /Codex provider.*fridica-scholar import --allow-provider/);
     assert.deepEqual(calls, [
+        ["makeDirectory", "/profile/fridica-scholar-jobs", { ignoreExisting: true, permissions: 0o700 }],
         ["makeDirectory", job, { createAncestors: false, ignoreExisting: false, permissions: 0o700 }],
         ["copy", "/local/31", job + "/input.pdf", { noOverwrite: true }],
         ["setPermissions", job + "/input.pdf", 0o600],
@@ -132,6 +132,32 @@ test("only explicitly checked PDFs export after local confirmation, with a minim
         }), { mode: "create" }],
         ["setPermissions", job + "/source.json", 0o600],
     ]);
+});
+
+test("PDF export separates Zotero Sync from this workstation's client version", async () => {
+    const { context, parent, first, calls } = pdfFixture();
+    first.version = 20931;
+    first.clientVersion = 11011;
+    parent.clientVersion = 11013;
+    const [pdf] = await context.pdfChoices([parent], "users/25");
+    const exportOne = () => context.exportPDFs([pdf], "/jobs", new AbortController().signal);
+    await exportOne();
+    const binding = JSON.parse(calls.find(call => call[0] === "writeUTF8")[2]);
+    assert.equal(binding.version, 20931);
+    assert.equal(binding.client_version, 11011);
+    assert.equal(context.itemPayload(parent).external.version, parent.version);
+    first.clientVersion++;
+    await assert.rejects(exportOne, /export stopped/);
+    first.clientVersion--;
+    context.IOUtils.copy = async () => { parent.clientVersion++; };
+    await assert.rejects(exportOne, /export stopped/);
+    assert.equal(calls.filter(call => call[0] === "remove").length, 1);
+    first.clientVersion = first.version = 0;
+    const [zero] = await context.pdfChoices([parent], "users/25");
+    assert.equal(zero.source.client_version, 0);
+    assert.equal(zero.source.version, 0);
+    first.clientVersion = -1;
+    assert.equal((await context.pdfChoices([parent], "users/25")).length, 1);
 });
 
 test("stale parent or attachment revisions stop export and incomplete jobs are removed", async () => {
@@ -155,6 +181,129 @@ test("stale parent or attachment revisions stop export and incomplete jobs are r
     context.IOUtils.makeDirectory = async job => { throw new Error(job + " exists"); };
     await assert.rejects(run, error => !error.message.includes("/private/path"));
     assert.deepEqual(calls, []);
+});
+
+function tagFixture() {
+    const { context, parent, first } = pdfFixture();
+    const root = "/profile/fridica-scholar-jobs";
+    const job = root + "/scholar-7e9a3c95-2950-4773-8f73-bca3fa134699";
+    const digest = "a".repeat(64);
+    first.clientVersion = 3;
+    const binding = context.pdfSource(parent, first, "users/25");
+    const files = new Map([[job + "/source.json", binding]]);
+    function notify(stage, override = {}) {
+        const file = job + "." + stage + ".json";
+        files.set(file, { source: wire(binding), source_sha256: digest, ...override });
+        return file;
+    }
+    const tags = [{ tag: "review", type: 1 }];
+    const saves = [];
+    Object.assign(parent, {
+        isEditable: () => true, hasChanged: () => false, getTags: () => wire(tags),
+        addTag(tag) { tags.push({ tag, type: 0 }); return true; },
+        async saveTx() { saves.push(tags.map(t => t.tag)); this.clientVersion++; },
+        clientVersion: 9,
+    });
+    context.Zotero.Items.getByLibraryAndKeyAsync = async (id, key) =>
+        [parent, first].find(item => item.libraryID === id && item.key === key);
+    context.PathUtils = { ...path.posix, filename: path.posix.basename };
+    Object.assign(context.IOUtils, {
+        getChildren: async dir => [job, ...[...files.keys()].filter(p => path.dirname(p) === dir)],
+        stat: async p => ({ type: [root, job].includes(p) ? "directory" : "regular", size: 500, lastModified: 120 }),
+        readJSON: async p => wire(files.get(p)),
+        computeHexDigest: async (p, algorithm) => p === "/local/30" && algorithm === "sha256" ? digest : "",
+        remove: async p => files.delete(p),
+    });
+    return { context, parent, first, notify, tags, saves, files, job };
+}
+
+test("only an indexing notice adds Indexed to the parent and repeats are harmless", async () => {
+    const { context, notify, tags, saves, files, job } = tagFixture();
+    const other = notify("pending");
+    await context.applyPDFTags();
+    assert.deepEqual(saves, []);
+    notify("indexed");
+    await context.applyPDFTags();
+    notify("indexed");
+    await context.applyPDFTags();
+    assert.deepEqual(saves, [["review", "Indexed"]]);
+    assert.deepEqual(tags[0], { tag: "review", type: 1 });
+    assert.deepEqual([...files.keys()], [job + "/source.json", other]);
+});
+
+test("existing Indexed tag keeps its type and requires no save", async () => {
+    const { context, tags, notify, saves, files } = tagFixture();
+    tags.push({ tag: "Indexed", type: 1 });
+    const notice = notify("indexed");
+    await context.applyPDFTags();
+    assert.deepEqual(saves, []);
+    assert.deepEqual(tags, [{ tag: "review", type: 1 }, { tag: "Indexed", type: 1 }]);
+    assert.equal(files.has(notice), false);
+});
+
+test("a Zotero Sync advance keeps notices valid for an unchanged client revision and PDF", async () => {
+    const { context, first, files, job, notify, saves } = tagFixture();
+    first.version = files.get(job + "/source.json").version = 0;
+    const notice = notify("indexed");
+    first.version++;
+    await context.applyPDFTags();
+    assert.deepEqual(saves, [["review", "Indexed"]]);
+    assert.equal(files.has(notice), false);
+    assert.equal(files.get(job + "/source.json").version, 0);
+});
+
+test("group library notices survive a failed save and retry on the next poll", async () => {
+    const { context, notify, files, job, parent, first, saves, tags } = tagFixture();
+    context.Zotero.Groups.getLibraryIDFromGroupID = id => id === 162 && 2;
+    parent.libraryID = first.libraryID = 2;
+    files.get(job + "/source.json").library = "groups/162";
+    const signal = notify("indexed");
+    const save = parent.saveTx;
+    parent.saveTx = async () => {
+        tags.splice(1); // Zotero transaction rollback
+        throw new Error("database busy");
+    };
+    await context.applyPDFTags();
+    assert.equal(files.has(signal), true);
+    parent.saveTx = save;
+    await context.applyPDFTags();
+    assert.deepEqual(saves, [["review", "Indexed"]]);
+    assert.equal(files.has(signal), false);
+});
+
+test("stale, unrelated or untrusted PDF notices never modify a Zotero item", async () => {
+    for (const setup of [
+        ({ parent }) => { parent.deleted = true; },
+        ({ parent }) => { parent.isEditable = () => false; },
+        ({ parent }) => { parent.hasChanged = () => true; },
+        ({ first }) => { first.parentItemID++; },
+        ({ first }) => { first.libraryID++; },
+        ({ first }) => { first.version--; },
+        ({ first }) => { first.version++; first.clientVersion++; },
+        ({ first, files }, signal) => { files.get(signal).source.version = ++first.version; },
+        ({ first, files, job }, signal) => {
+            delete first.clientVersion;
+            delete files.get(job + "/source.json").client_version;
+            delete files.get(signal).source.client_version;
+            first.version++;
+        },
+        ({ first }) => { first.isStoredFileAttachment = () => false; },
+        ({ context }) => { context.IOUtils.computeHexDigest = async () => "b".repeat(64); },
+        ({ context, first }) => {
+            context.IOUtils.computeHexDigest = async () => { first.clientVersion++; return "a".repeat(64); };
+        },
+        ({ context }) => { context.Zotero.File.pathToFile = () => ({ isSymlink: () => true }); },
+        ({ files }, signal) => { files.get(signal).source.key = "WRONGKEY"; },
+        ({ files }, signal) => { files.get(signal).source.library = "users/99"; },
+        ({ files }, signal) => { files.get(signal).source_sha256 = ""; },
+        ({ files, notify }, signal) => { files.delete(signal); notify("failed"); },
+    ]) {
+        const job = tagFixture();
+        setup(job, job.notify("indexed"));
+        await job.context.applyPDFTags();
+        assert.deepEqual(job.saves, [], String(setup));
+        assert.deepEqual(job.tags, [{ tag: "review", type: 1 }], String(setup));
+    }
 });
 
 test("credentials go only to the configured origin without redirects, cookies or caching", async () => {
@@ -431,17 +580,22 @@ test("AND and OR filters with local constraints stay scoped to a single library 
     assert.deepEqual(wire(await localItemIDs(2, { external_items: [] }, other)), []);
 });
 
-test("startup registers Zotero menus, hides linking for attachments and unloads cleanly", async () => {
-    const context = plugin();
+test("startup registers menus and one tag poller, catches up after restart and unloads cleanly", async () => {
+    const { context, notify, saves, files } = tagFixture();
     const menus = new Map();
     const l10n = [];
+    const timers = new Set();
+    context.ChromeUtils = { importESModule: () => ({
+        setInterval(callback) { timers.add(callback); return callback; },
+        clearInterval(callback) { timers.delete(callback); },
+    }) };
     const window = {
         MozXULElement: { insertFTLIfNeeded: name => l10n.push(name) },
         document: { querySelector: () => ({ remove: () => l10n.pop() }) },
     };
     Object.assign(context.Zotero, {
         getMainWindows: () => [window],
-        File: { getResourceAsync: source },
+        File: { ...context.Zotero.File, getResourceAsync: source },
         MenuManager: {
             registerMenu: menu => { menus.set(menu.target, menu); return menu.target; },
             unregisterMenu: target => menus.delete(target),
@@ -454,6 +608,7 @@ test("startup registers Zotero menus, hides linking for attachments and unloads 
     };
     vm.runInContext(source("bootstrap.js"), context);
     await context.startup({ id: "plugin", rootURI: "" });
+    assert.equal(timers.size, 1);
     assert.deepEqual(l10n, ["fridica-scholar.ftl"]);
     assert.equal(menus.get("main/menubar/tools").menus[0].l10nID, "fridica-scholar-browse");
     const link = menus.get("main/library/item").menus[0];
@@ -464,6 +619,19 @@ test("startup registers Zotero menus, hides linking for attachments and unloads 
     link.onShowing(null, { items: [item()], setVisible });
     assert.equal(visible, true);
     context.shutdown();
+    assert.equal(timers.size, 0);
     assert.equal(menus.size, 0);
     assert.deepEqual(l10n, []);
+    notify("indexed");
+    await context.startup({ id: "plugin", rootURI: "" });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(timers.size, 1);
+    assert.deepEqual(saves, [["review", "Indexed"]]);
+    const duplicate = notify("indexed");
+    await [...timers][0]();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(files.has(duplicate), false);
+    assert.deepEqual(saves, [["review", "Indexed"]]);
+    context.shutdown();
+    assert.equal(timers.size, 0);
 });

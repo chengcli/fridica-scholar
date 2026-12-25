@@ -47,6 +47,7 @@
       z-index: 1;
     }
     #fridica-scholar #fs-status.error { color: light-dark(#a41c13, #ffad9e); }
+    #fridica-scholar #fs-jobs { box-sizing: border-box; width: 100%; font: inherit; }
     #fridica-scholar #fs-collection { max-width: 16em; }
     #fridica-scholar #fs-research {
       border-block: 1px solid color-mix(in srgb, CanvasText 22%, transparent);
@@ -86,15 +87,17 @@
       <button id="fs-disconnect">Disconnect</button>
     </div>
     <p role="status" aria-live="polite" id="fs-status"></p>
+    <textarea id="fs-jobs" rows="3" readonly="readonly" hidden="hidden" aria-label="Exported Scholar job paths"></textarea>
     <div class="row">
       <button id="fs-choose-pdfs" hidden="hidden">Export selected PDFs…</button>
     </div>
     <section id="fs-pdf-export" hidden="hidden">
-      <p>Choose local stored PDFs to copy with their Zotero keys into a private folder.
+      <p>Each checked PDF gets a private job folder in this Zotero profile.
         This step does not upload files or run a parser. Linked and unavailable PDFs are excluded.</p>
+      <p>Scholar adds <strong>Indexed</strong> to the parent item when the database confirms the embedding.</p>
       <div class="list" id="fs-pdfs"></div>
       <div class="row">
-        <button id="fs-export" disabled="disabled">Choose destination…</button>
+        <button id="fs-export" disabled="disabled">Export checked PDFs</button>
         <button id="fs-cancel-export">Cancel</button>
       </div>
     </section>
