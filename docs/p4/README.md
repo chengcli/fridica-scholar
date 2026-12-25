@@ -27,7 +27,9 @@ fridica-scholar validate docs/p4/example --pdf docs/p4/example/input.pdf
 ```
 
 Follow [server setup](storage.md) once. In the [Zotero plugin](../../plugins/zotero/README.md#export-selected-pdfs),
-sync the parent metadata and export one stored PDF. Keep Zotero open with
+connect to the same Scholar server and use **Sync and export checked PDFs**
+for one stored PDF. The plugin syncs the parent metadata before creating
+the local job. Keep Zotero open with
 the local API enabled for personal accounts and groups. Set `SCHOLAR_URL`
 to the private endpoint and `SCHOLAR_CONTENT_TOKEN` to the library's
 **content curator** token. Arrange for a worker to process the upload.

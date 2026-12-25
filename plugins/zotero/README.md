@@ -54,17 +54,18 @@ review the latest state before trying again.
 ## Export selected PDFs
 
 1. Select regular parent items in one library and open **Tools → Scholar
-   authors…**. Use **Sync selection** to register the parent papers with
-   Scholar before uploading parsed content. Local PDF export also works
-   while disconnected.
+   authors…**. Connect to the Scholar server you will use for import.
 2. Choose **Export selected PDFs…** and check individual attachments. Review
    the parent title, attachment title, filename and key to distinguish the
    article from preprints and supplements. Only stored PDFs already available
    locally appear. The plugin skips linked files and never requests a download.
-3. Click **Export checked PDFs** and confirm. The plugin creates a private
-   `fridica-scholar-jobs/scholar-<uuid>` folder inside your Zotero profile
-   for each PDF. It saves the copy as `input.pdf` and the Zotero identifiers
-   and attachment versions in `source.json`. The panel shows each job path.
+3. Choose **Sync and export checked PDFs** and confirm. The plugin sends
+   [metadata](#metadata-sent-to-scholar) once per parent with a checked PDF.
+   You can skip **Sync selection**. After all parents sync, the plugin creates
+   a private `fridica-scholar-jobs/scholar-<uuid>` folder inside your Zotero
+   profile for each PDF. It saves the copy as `input.pdf` and the Zotero
+   identifiers and attachment versions in `source.json`. The panel shows
+   each job path.
 4. Keep Zotero open and enable its local API for account and group libraries.
    Follow [companion setup](../../docs/p4/README.md#parse-and-upload).
    Set `SCHOLAR_URL` and the library's **content curator** token in
@@ -78,6 +79,14 @@ review the latest state before trying again.
 ```sh
 fridica-scholar import --allow-provider
 ```
+
+If a sync fails or you decline a conflict prompt, the plugin creates no jobs
+for that batch. Earlier metadata updates may already be saved. Resolve the
+issue, review the checked PDFs and retry.
+
+While disconnected, **Export local copies only** creates jobs without
+sending metadata. Before importing those jobs, connect and use **Sync
+selection** on the parent papers.
 
 The plugin checks for completion every five seconds and on restart. Once
 the database confirms a complete embedding, the plugin verifies the current
@@ -138,9 +147,10 @@ and tag filters and check **Include papers outside this library** to include
 other Scholar records. Those results and mapped items that are unavailable
 locally appear separately. They are read-only and never imported automatically.
 
-## Data sent by Sync selection
+## Metadata sent to Scholar
 
-Each request includes a title, available year, journal, DOI and explicitly
+Both **Sync selection** and **Sync and export checked PDFs** send the same
+fields. Each request includes a title, available year, journal, DOI and explicitly
 labelled arXiv or bibcode values in Extra. It also sends names from creators
 whose role is author, the item's key, version, UTC modification timestamp,
 collection keys and tag names. Scholar uses these names for local suggestions.
@@ -172,10 +182,12 @@ Check that the tag and year filters narrow the result, the selection opens in
 Zotero, unlinking updates the next search and native collection membership
 stays unchanged. Disable the plugin and verify that both menu commands disappear.
 
-For a local export check, attach two stored test PDFs and a linked PDF to
-one paper. Disconnect, reopen the panel and verify that only the two stored
-PDFs appear, both unchecked. Cancel once, then export one PDF and verify that
-its bytes match the chosen file and the binding contains no path or token.
+For a batch check, select two new papers with stored PDFs and a third with a
+linked PDF. Connect and open **Export selected PDFs…**. Only the two stored
+PDFs should appear, both unchecked. Check both, cancel once, then choose
+**Sync and export checked PDFs** and confirm. Verify that both parent papers
+are in Scholar and the third is absent. Check that each copy matches the
+chosen file and the binding contains no path or token.
 Check that export requires no folder selection. Import a test bundle and
 verify the tags remain unchanged before the worker starts. After it finishes,
 verify **Indexed** is the only new tag, the original PDF is intact and the

@@ -16,8 +16,9 @@ local model. The private server stores accepted articles and vectors in
 PostgreSQL. Ordinary metadata sync continues to exclude PDFs.
 
 After [setting up the plugin and content access](plugins/zotero/README.md#export-selected-pdfs),
-sync one parent paper and export its stored PDF. If Codex may process this
-paper, run `fridica-scholar import --allow-provider`. The plugin adds
+connect to Scholar and choose **Sync and export checked PDFs** for one
+stored PDF. The plugin registers its parent paper automatically. If Codex
+may process this paper, run `fridica-scholar import --allow-provider`. The plugin adds
 `Indexed` to the parent after the database confirms the embedding. Use
 `fridica-scholar semantic-search` for indexed papers and `fridica-scholar search`
 for literature discovery.

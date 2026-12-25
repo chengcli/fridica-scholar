@@ -119,7 +119,7 @@ async function localPDF(parentID, attachmentID, library) {
     if (stat.type !== "regular" || !stat.size) return null;
     const source = pdfSource(parent, attachment, library);
     return {
-        parentID, attachmentID, source, path,
+        parent, attachmentID, source, path,
         label: [parent.getField("title"), attachment.getField("title"), attachment.attachmentFilename,
             "application/pdf", attachment.key].filter(Boolean).join(" · "),
         revision: JSON.stringify([source, parent.version, parent.clientVersion,
@@ -143,26 +143,30 @@ function pdfJobsFolder() {
     return PathUtils.join(Zotero.Profile.dir, "fridica-scholar-jobs");
 }
 
+async function checkedPDFParent(pdf, signal) {
+    const current = await localPDF(pdf.parent.id, pdf.attachmentID, pdf.source.library).catch(() => null);
+    if (signal.aborted || current?.revision !== pdf.revision) {
+        throw new Error("PDF export stopped. Review the latest Zotero items again.");
+    }
+    return current.parent;
+}
+
 async function exportPDFs(choices, folder, signal) {
     const created = [];
     try {
         for (const pdf of choices) {
-            const check = async () => {
-                const current = await localPDF(pdf.parentID, pdf.attachmentID, pdf.source.library);
-                if (signal.aborted || current?.revision !== pdf.revision) throw new Error();
-            };
-            await check();
+            await checkedPDFParent(pdf, signal);
             const job = PathUtils.join(folder, "scholar-" + crypto.randomUUID());
             await IOUtils.makeDirectory(job, { createAncestors: false, ignoreExisting: false, permissions: 0o700 });
             created.push(job);
             const input = PathUtils.join(job, "input.pdf");
             await IOUtils.copy(pdf.path, input, { noOverwrite: true });
             await IOUtils.setPermissions(input, 0o600);
-            await check();
+            await checkedPDFParent(pdf, signal);
             const binding = PathUtils.join(job, "source.json");
             await IOUtils.writeUTF8(binding, JSON.stringify(pdf.source), { mode: "create" });
             await IOUtils.setPermissions(binding, 0o600);
-            await check();
+            await checkedPDFParent(pdf, signal);
         }
         return created;
     }
@@ -294,6 +298,7 @@ async function syncSelection(request, items, confirmMembership) {
                 ...payload, external: { ...payload.external, expected_revision: error.membershipRevision },
             });
         }
+        if (!paper?.id) throw new Error("Scholar did not return a paper ID for " + payload.external.key + ".");
         papers.set(paper.id, paper); // multiple Zotero copies may resolve to one paper
     }
     return Array.from(papers.values());

@@ -196,15 +196,19 @@ function openPanel(window) {
         updateActions();
     }
 
+    function syncItems(parents) {
+        if (libraryName(libraryID) !== library) throw new Error("Library changed. Reopen Scholar.");
+        return syncSelection(request, parents, payload => window.confirm(
+            payload.title + " (" + payload.external.key + ")\n\n"
+            + "Scholar has different collections or tags at the same Zotero version and time. "
+            + "Replace Scholar's saved collections and tags with this Zotero copy?"
+        ));
+    }
+
     async function sync() {
         papers = [];
         try {
-            if (libraryName(libraryID) !== library) throw new Error("Library changed. Reopen Scholar.");
-            papers = await syncSelection(request, items, payload => window.confirm(
-                payload.title + " (" + payload.external.key + ")\n\n"
-                + "Scholar has different collections or tags at the same Zotero version and time. "
-                + "Replace Scholar's saved collections and tags with this Zotero copy?"
-            ));
+            papers = await syncItems(items);
         }
         finally {
             renderSelection();
@@ -212,15 +216,23 @@ function openPanel(window) {
     }
 
     const selectedPDFs = new Set();
+    function updateExportActions() {
+        field("export").disabled = !session || !selectedPDFs.size;
+        field("export-local").hidden = !!session;
+        field("export-local").disabled = !selectedPDFs.size;
+    }
+
     function closeExport() {
         field("pdf-export").hidden = true;
         field("pdfs").replaceChildren();
         selectedPDFs.clear();
-        field("export").disabled = true;
+        updateExportActions();
     }
 
     async function choosePDFs() {
         closeExport();
+        field("jobs").hidden = true;
+        field("jobs").value = "";
         const choices = await pdfChoices(items, library);
         if (!choices.length) return "No local stored PDFs found. Check the selection and file availability.";
         for (const pdf of choices) {
@@ -230,7 +242,7 @@ function openPanel(window) {
             checkbox.onchange = () => {
                 if (checkbox.checked) selectedPDFs.add(pdf);
                 else selectedPDFs.delete(pdf);
-                field("export").disabled = !selectedPDFs.size;
+                updateExportActions();
             };
             label.append(checkbox, pdf.label);
             field("pdfs").append(label);
@@ -238,20 +250,45 @@ function openPanel(window) {
         field("pdf-export").hidden = false;
     }
 
-    async function exportSelection() {
+    async function exportSelection(localOnly = false) {
         if (controller.signal.aborted || !selectedPDFs.size) return;
-        const count = selectedPDFs.size;
-        if (!window.confirm("Copy " + count + " selected PDF(s) and their Zotero keys to private "
-            + "Scholar jobs in this Zotero profile? Scholar will tag each parent item "
-            + "Indexed when the database confirms the embedding.")) return;
+        if (!localOnly && !session) return "Connect to Scholar to sync parent papers before export.";
+        const choices = [...selectedPDFs];
+        const message = localOnly
+            ? "Export local copies only? Parent metadata will not sync. Connect and use Sync selection before importing."
+            : "Sync parent metadata for the checked PDFs to " + session.server
+                + ", including authors, identifiers, collections and tags?";
+        if (!window.confirm(message + "\n\nCopy " + choices.length + " PDF(s) and their Zotero keys "
+            + "to private jobs in this profile? The PDFs stay local until you run the companion. "
+            + "Scholar adds Indexed after the database confirms embedding.")) return;
+
+        const parents = new Map();
+        if (!localOnly) {
+            for (const pdf of choices) {
+                const parent = await checkedPDFParent(pdf, controller.signal);
+                parents.set(parent.id, parent);
+            }
+            // Register every checked parent before the companion can see any new jobs.
+            // Keep the selection for author linking independent of the checked PDFs.
+            try {
+                await syncItems([...parents.values()]);
+            }
+            catch (error) {
+                throw new Error(error.message + " No PDF jobs created. Earlier metadata changes may have been saved.");
+            }
+        }
+        if (controller.signal.aborted) return;
         const folder = pdfJobsFolder();
         await IOUtils.makeDirectory(folder, { ignoreExisting: true, permissions: 0o700 });
         if (Zotero.File.pathToFile(folder).isSymlink()) throw new Error("Invalid Scholar jobs folder.");
-        const jobs = await exportPDFs(selectedPDFs, folder, controller.signal);
+        const jobs = await exportPDFs(choices, folder, controller.signal);
         closeExport();
         field("jobs").value = jobs.join("\n");
         field("jobs").hidden = false;
-        return "Exported " + count + " local PDF job(s). If you consent to sharing the PDF "
+        if (localOnly) return "Exported " + jobs.length + " local PDF job(s) without syncing metadata. "
+            + "Connect and use Sync selection for the parent papers before importing.";
+        return "Synced " + parents.size + " parent item(s) and exported " + jobs.length
+            + " local PDF job(s). If you consent to sharing the PDF "
             + "with your Codex provider, run fridica-scholar import --allow-provider. "
             + "For multiple pending jobs, append one quoted path from below.";
     }
@@ -455,6 +492,7 @@ function openPanel(window) {
         field("session").hidden = !session;
         field("endpoint").textContent = session?.server || "";
         field("workspace").hidden = !session;
+        updateExportActions();
         renderAuthors();
     }
 
@@ -512,6 +550,7 @@ function openPanel(window) {
     button("choose-pdfs", choosePDFs);
     button("cancel-export", closeExport);
     button("export", exportSelection);
+    button("export-local", () => exportSelection(true));
     button("link", () => editLinks("confirmed"));
     button("unlink", () => editLinks("unlinked"));
     button("review", () => review(checkedAuthor()));
