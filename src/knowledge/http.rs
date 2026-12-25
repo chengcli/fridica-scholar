@@ -44,6 +44,7 @@ impl IntoResponse for Error {
 pub struct Access {
     curator: Arc<str>,
     agent: Option<Arc<str>>,
+    grants: super::semantic::Grants,
 }
 
 impl Access {
@@ -61,7 +62,14 @@ impl Access {
         Ok(Self {
             curator: curator.into(),
             agent: agent.map(Into::into),
+            grants: Default::default(),
         })
+    }
+
+    /// Enable separate, library-scoped bearer credentials for article routes.
+    pub fn with_content_grants(mut self, config: &str) -> Result<Self> {
+        self.grants = super::semantic::grants(config, |token| self.identify(token).is_some())?;
+        Ok(self)
     }
 
     fn identify(&self, token: &[u8]) -> Option<Role> {
@@ -199,6 +207,7 @@ async fn decide(
 }
 
 pub fn router(db: Store, access: Access) -> Router {
+    let content = super::semantic::router(db.clone(), access.grants.clone());
     Router::new()
         .route(
             "/v1/health",
@@ -260,6 +269,7 @@ pub fn router(db: Store, access: Access) -> Router {
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(middleware::from_fn_with_state(access, authenticate))
         .with_state(db)
+        .merge(content)
 }
 
 /// Run the authenticated API and a crash-safe metadata indexing worker.

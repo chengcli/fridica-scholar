@@ -22,7 +22,26 @@ appears in the confirmed records. OpenAlex currently returns one page of up
 to 100 recent works, so older papers may be missing. Scholar keeps institutions
 listed on papers separate from documented affiliations.
 
-## Rollout checks
+## Next · Run one private library on AWS
+
+The [deployment plan](lightsail.md) puts the Scholar API and PostgreSQL on one
+Ubuntu 24.04 LTS Lightsail instance in Ohio (`us-east-2`). Start with two
+vCPUs, 2 GB RAM and 60 GB SSD. Confirm regional quota and instance availability
+before provisioning. A workstation needs only the private API URL and a token.
+
+| Stage | Verify before proceeding |
+| --- | --- |
+| Host | Check SSH access, systemd restart and database ownership. PostgreSQL and the raw API stay off the public network. |
+| Private clients | Use Tailscale HTTPS or an SSH tunnel. From a Mac and a Linux client, verify health, the same paper UUID and review history. Reject an unauthenticated request. |
+| Recovery | Schedule daily PostgreSQL backups to a private S3 bucket. Restore a dump into a separate database and compare a known paper, decision and history. |
+| Cutover | Point Zotero, Python and agents at the verified service. For any existing workstation library, transfer and validate its data before retiring it. |
+
+Keep original PDFs and embedding computation on local machines.
+With P4 enabled, PostgreSQL also stores approved parsed content,
+page images and embeddings. These change the library's privacy, backup
+and disk requirements. Measure them before enabling ingestion.
+
+### Other rollout checks
 
 - Test Zotero 8–10 against a disposable library and a running Scholar service.
   The initial Zotero 10 desktop smoke test used a mock service.
@@ -30,7 +49,7 @@ listed on papers separate from documented affiliations.
   Automated tests use fixtures.
 - Verify a clean install from PyPI after [manual publication](releases.md#publish-to-pypi).
 
-## Proposed milestones
+## Development milestones
 
 ### P3 · Share one library with Fridica
 
@@ -40,23 +59,27 @@ still pins P0. Add library search, timeline lookup and evidence-backed
 suggestions to the agent through Scholar's API. Keep provider logic in
 Scholar and tool approval in Fridica.
 
-**Acceptance test.** Sync a paper from Zotero on one machine. On a second
+**Acceptance test.** Sync a paper from Zotero to the hosted library. On a second
 machine, retrieve the same UUID from Python and the agent. Have the agent
 propose a link, verify it cannot confirm it, then confirm it as curator.
 Both machines should show the decision and its evidence after a restart.
 
-### P4 · Find related papers by meaning
+### P4 · Search whole articles by meaning
 
-Today's text index covers titles, journals and identifiers. Start with
-titles and available abstracts, combine keyword results with optional
-pgvector similarity, and record the source and embedding model for each
-indexed text. Keep private notes and attachments out of the index until
-access can be limited beyond the [current service-wide roles](library.md#start-the-service).
+**Implemented in this checkout as an opt-in pilot.** The [P4 guide](p4/README.md)
+covers setup and validation. AWS deployment and relevance evaluation on a
+representative library remain open. The original v0.6.0 release predates P4.
 
-**Acceptance test.** Compare both approaches on a fixed set of research
-questions with known relevant papers. Report recall in the first ten results
-and latency. Require better recall on paraphrased queries, preserve exact
-identifier matches and verify keyword search still works without pgvector.
+| Phase | Available now | Rollout checks |
+| --- | --- | --- |
+| P4.1 · Parse | Explicitly select a PDF from Zotero or another manager. Give Codex CLI [tool-selection instructions](../python/fridica_scholar/p4/parse-pdf.md) and validate the [article format](p4/contract.md). | Two different producers supply the same worker interface. Every page, equation, figure and table is accounted for or flagged for review. |
+| P4.2 · Store | Use library-scoped authorization, immutable revisions and [PostgreSQL storage](p4/storage.md) for parsed content, page pixels and vectors. | A restored library can be re-embedded with no PDF or parser access. Unauthorized clients cannot see private results. |
+| P4.3 · Embed | Run interchangeable local text and vision-language encoders. Preserve visual and writing style, individual evidence and whole-article vectors. | No silent truncation. A model change reuses the accepted parse. Measure GPU memory, throughput and storage. |
+| P4.4 · Retrieve | Combine exact identifiers, lexical search and vector retrieval. Optionally rerank evidence with a local vision-language model. | Measure Recall@10, nDCG@10, evidence locations and latency. Preserve exact IDs and lexical fallback. |
+
+Start the pilot with authorized synthetic and openly licensed material.
+Enable private papers only after content grants, cancellation, deletion
+and backup recovery have passed their checks.
 
 ### P5 · Trace how a research direction evolved
 

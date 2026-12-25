@@ -87,6 +87,76 @@ function isPaper(item) {
     return item && !item.deleted && item.isRegularItem();
 }
 
+// Keep the local path and revision checks in memory. Only source goes into the job.
+async function localPDF(parentID, attachmentID, library) {
+    const parent = await Zotero.Items.getAsync(parentID);
+    const attachment = await Zotero.Items.getAsync(attachmentID);
+    if (!isPaper(parent) || libraryName(parent.libraryID) !== library
+        || !attachment || attachment.deleted || attachment.libraryID !== parent.libraryID
+        || attachment.parentItemID !== parentID
+        || !attachment.isStoredFileAttachment() || !attachment.isPDFAttachment()) return null;
+
+    // getFilePathAsync only checks local availability. Never open the reader or request a download.
+    const path = await attachment.getFilePathAsync();
+    if (!path) return null;
+    const file = Zotero.File.pathToFile(path);
+    if (file.isSymlink() || file.parent.isSymlink()) return null;
+    const stat = await IOUtils.stat(path);
+    if (stat.type !== "regular" || !stat.size) return null;
+    const source = {
+        manager: "zotero", library, key: parent.key,
+        attachment_key: attachment.key, version: attachment.version,
+    };
+    return {
+        parentID, attachmentID, source, path,
+        label: [parent.getField("title"), attachment.getField("title"), attachment.attachmentFilename,
+            "application/pdf", attachment.key].filter(Boolean).join(" · "),
+        revision: JSON.stringify([source, parent.version, parent.dateModified, attachment.dateModified,
+            path, stat.size, stat.lastModified]),
+    };
+}
+
+async function pdfChoices(items, library) {
+    const choices = [];
+    for (const item of items.filter(isPaper)) {
+        for (const id of item.getAttachments()) {
+            const pdf = await localPDF(item.id, id, library).catch(() => null);
+            if (pdf) choices.push(pdf);
+        }
+    }
+    return choices;
+}
+
+async function exportPDFs(choices, folder, signal) {
+    const created = [];
+    try {
+        for (const pdf of choices) {
+            const check = async () => {
+                const current = await localPDF(pdf.parentID, pdf.attachmentID, pdf.source.library);
+                if (signal.aborted || current?.revision !== pdf.revision) throw new Error();
+            };
+            await check();
+            const job = PathUtils.join(folder, "scholar-" + crypto.randomUUID());
+            await IOUtils.makeDirectory(job, { createAncestors: false, ignoreExisting: false, permissions: 0o700 });
+            created.push(job);
+            const input = PathUtils.join(job, "input.pdf");
+            await IOUtils.copy(pdf.path, input, { noOverwrite: true });
+            await IOUtils.setPermissions(input, 0o600);
+            await check();
+            const binding = PathUtils.join(job, "source.json");
+            await IOUtils.writeUTF8(binding, JSON.stringify(pdf.source), { mode: "create" });
+            await IOUtils.setPermissions(binding, 0o600);
+        }
+    }
+    catch {
+        const cleanup = await Promise.allSettled(created.map(job => IOUtils.remove(job, { recursive: true })));
+        if (cleanup.some(result => result.status === "rejected")) {
+            throw new Error("PDF export failed. Check the destination for incomplete job folders.");
+        }
+        throw new Error("PDF export stopped. Check the destination and review the latest Zotero items again.");
+    }
+}
+
 function itemPayload(item) {
     if (!isPaper(item)) throw new Error("Select regular, non-trashed Zotero items.");
     const title = item.getField("title", false, true).trim();

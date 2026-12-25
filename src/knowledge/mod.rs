@@ -15,6 +15,7 @@ pub use trajectory::Trajectory;
 mod http;
 mod ingest;
 mod relations;
+mod semantic;
 pub use authors::{Author, AuthorInput, AuthorUpdate, Decision, Link, Status};
 pub use http::{router, serve, Access};
 pub use relations::{Affiliation, AffiliationInput, Citation, CitationInput};
@@ -155,6 +156,25 @@ impl Store {
     /// SQLx serializes concurrent schema upgrades using PostgreSQL advisory locks.
     pub async fn migrate(&self) -> Result<()> {
         sqlx::migrate!("./migrations").run(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Check the embedded schema without running any DDL as a restricted role.
+    pub async fn check_schema(&self) -> Result<()> {
+        let versions: Vec<(i64, Vec<u8>)> = sqlx::query_as(
+            "SELECT version, checksum FROM _sqlx_migrations WHERE success ORDER BY version",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        if !sqlx::migrate!("./migrations")
+            .iter()
+            .map(|m| (m.version, m.checksum.as_ref()))
+            .eq(versions.iter().map(|(v, hash)| (*v, hash.as_slice())))
+        {
+            return Err(Error::Invalid(
+                "run db migrate with the matching schema owner first".into(),
+            ));
+        }
         Ok(())
     }
 

@@ -6,49 +6,59 @@ libraries contain copies. Author profiles and review history live in PostgreSQL.
 Searching ADS or alphaXiv by itself never saves a result. For publication
 matching, researcher timelines and upgrades, see [author discovery](discovery.md).
 
-## Start the service
+## Connect a workstation
 
-Install [Scholar](../README.md#install) and PostgreSQL with its client tools.
-Use a dedicated database owned by a non-superuser role. The service applies its
-embedded migrations on startup and needs permission to create schema objects.
-The following example assumes a local server, a current role with permission to
-create a database, and PostgreSQL authentication configured for that role.
+For a hosted library, install [Scholar](../README.md#install) or the
+[Zotero plugin](../plugins/zotero/README.md) on each computer. Leave
+`SCHOLAR_DATABASE_URL` unset on clients. Database creation, migrations
+and backups run on the server. Standalone ADS and alphaXiv discovery
+continues to work independently of the library.
+
+Connect to your tailnet and use the exact HTTPS URL printed by
+`tailscale serve status`, without `/v1`. Replace the example below.
+Supply the token for your role as `SCHOLAR_TOKEN` through a secret manager.
 
 ```sh
-createdb scholar
-export SCHOLAR_DATABASE_URL="postgresql://127.0.0.1:5432/scholar"
-export SCHOLAR_TOKEN="$(openssl rand -hex 32)"
-export SCHOLAR_AGENT_TOKEN="$(openssl rand -hex 32)"
-fridica-scholar db migrate
-fridica-scholar serve
+export SCHOLAR_URL="https://fridica-scholar.example.ts.net"
+fridica-scholar health
 ```
 
-Set the username and URL-encoded password in the connection URL through a
-secret manager if required by your server. Save the generated tokens securely
-and reuse them for future starts. Generating new tokens invalidates old clients.
-Omit `SCHOLAR_AGENT_TOKEN` to disable agent access. Tokens must be distinct
-and contain 24–512 printable ASCII characters without spaces.
+The health command in this checkout calls the authenticated API and reports
+`status` and `pending_jobs`. With the original 0.6.0 wheel use
+`python -c 'import fridica_scholar as s; print(s.Library().health())'`.
+An HTTP 401 response means the server rejected the supplied token. If a
+connection fails, check the private network and URL before changing credentials.
 
-The default address is `http://127.0.0.1:8710`. The service only binds loopback.
-For a second computer, open an SSH tunnel in a separate terminal and keep it
+As an alternative, open an SSH tunnel in a separate terminal and keep it
 running. Replace the destination with your server's SSH address.
 
 ```sh
-ssh -N -L 127.0.0.1:8710:127.0.0.1:8710 user@scholar-host
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8710:127.0.0.1:8710 ubuntu@scholar-host
 ```
 
-On each client, supply its token through a secret manager. The Python client
-defaults to the same loopback address. For an HTTPS reverse proxy, set
-`SCHOLAR_URL` to its base URL and forward the Authorization header. Keep bearer
-tokens, request bodies and the database URL out of logs. Clients never need
-PostgreSQL credentials. [Zotero setup](../plugins/zotero/README.md) uses the
-curator token and keeps it in memory.
+For this tunnel, set `SCHOLAR_URL=http://127.0.0.1:8710` on the workstation.
+This is also the default when the URL is unset. In Zotero enter the same base
+URL and the curator token. Zotero keeps it in memory.
 
 Both roles can read **every record, library mapping, tag and event** on this
 service. They share role identities in the audit log. Use separate databases
 and services for separate trust boundaries. The curator can write all records.
 An agent can only suggest a new authorship with evidence. Give agents only the
 agent token, for example via `Library(token=os.environ["SCHOLAR_AGENT_TOKEN"])`.
+
+## Start the service
+
+For the shared AWS deployment, follow the [Lightsail guide](lightsail.md).
+For other hosts, run a dedicated PostgreSQL database owned by a non-superuser
+role. On that host set `SCHOLAR_DATABASE_URL` to the PostgreSQL connection
+URL, set `SCHOLAR_TOKEN` and optionally `SCHOLAR_AGENT_TOKEN`, then run
+`fridica-scholar serve`. The service applies migrations on startup and listens
+on loopback. Use `fridica-scholar db migrate` for a separate migration step.
+
+Keep tokens stable across restarts. Tokens must be distinct and contain
+24–512 printable ASCII characters without spaces. Omit `SCHOLAR_AGENT_TOKEN`
+to disable agent access. Keep credentials, URLs containing passwords and
+request bodies out of logs.
 
 ## Link and find authors
 

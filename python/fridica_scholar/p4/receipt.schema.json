@@ -1,0 +1,17 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "page_count", "manifest_sha256", "errors"],
+  "properties": {
+    "status": { "type": "string", "enum": ["complete", "partial", "failed"] },
+    "page_count": { "type": "integer" },
+    "manifest_sha256": { "type": ["string", "null"] },
+    "errors": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": ["input", "encrypted", "tool", "limit", "validation", "page"]
+      }
+    }
+  }
+}

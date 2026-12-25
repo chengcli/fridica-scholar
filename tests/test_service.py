@@ -13,6 +13,7 @@ import select
 import shutil
 import signal
 import subprocess
+import sys
 import unittest
 import uuid
 from contextlib import closing, contextmanager
@@ -26,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 @unittest.skipUnless(os.environ.get("SCHOLAR_TEST_DATABASE_URL"), "requires PostgreSQL")
-class ServiceTests(unittest.TestCase):
+class ServiceFixture(unittest.TestCase):
     def setUp(self):
         name = "scholar_service_" + secrets.token_hex(12)
         user = quote(os.environ["PGUSER"], safe="")
@@ -39,17 +40,23 @@ class ServiceTests(unittest.TestCase):
         self.addCleanup(subprocess.run, ["dropdb", "-w", name], check=True)
 
     @contextmanager
-    def server(self):
+    def server(self, grants=(), *, runtime_url=None):
         env = dict(
             os.environ,
-            SCHOLAR_DATABASE_URL=self.database,
+            SCHOLAR_DATABASE_URL=runtime_url or self.database,
             SCHOLAR_TOKEN=self.curator,
             SCHOLAR_AGENT_TOKEN=self.agent,
         )
         # Never send fixtures to an external service or consume a personal key.
         env.pop("SCHOLAR_OPENALEX_API_KEY", None)
+        env.pop("SCHOLAR_CONTENT_GRANTS", None)
+        if grants:
+            env["SCHOLAR_CONTENT_GRANTS"] = json.dumps(grants)
+        command = [ROOT / "target/debug/fridica-scholar", "serve", "--listen", "127.0.0.1:0"]
+        if runtime_url:
+            command.append("--skip-migrations")
         with subprocess.Popen(
-            [ROOT / "target/debug/fridica-scholar", "serve", "--listen", "127.0.0.1:0"],
+            command,
             env=env,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
@@ -76,6 +83,29 @@ class ServiceTests(unittest.TestCase):
         with self.assertRaises(scholar.LibraryError) as error:
             yield
         self.assertEqual(error.exception.status, status)
+
+
+class ServiceTests(ServiceFixture):
+    def test_workstation_health_uses_only_the_api(self):
+        client_env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith(("PG", "SCHOLAR_"))
+            and key not in ("DATABASE_URL", "ADS_TOKEN", "ALPHAXIV_TOKEN")
+        }
+        with self.server() as url:
+            for token in (self.curator, self.agent):
+                # Exercise the wheel as a client with no PostgreSQL settings.
+                result = subprocess.run(
+                    [sys.executable, "-m", "fridica_scholar", "health"],
+                    env=dict(client_env, SCHOLAR_URL=url, SCHOLAR_TOKEN=token),
+                    capture_output=True,
+                    check=True,
+                    text=True,
+                    timeout=15,
+                )
+                self.assertEqual(json.loads(result.stdout), scholar.Library(url, token).health())
+                self.assertEqual(result.stderr, "")
 
     def test_permissions_and_joint_query_across_restart(self):
         item = {

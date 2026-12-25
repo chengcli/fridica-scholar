@@ -183,6 +183,46 @@ function openPanel(window) {
         }
     }
 
+    const selectedPDFs = new Set();
+    function closeExport() {
+        field("pdf-export").hidden = true;
+        field("pdfs").replaceChildren();
+        selectedPDFs.clear();
+        field("export").disabled = true;
+    }
+
+    async function choosePDFs() {
+        closeExport();
+        const choices = await pdfChoices(items, library);
+        if (!choices.length) return "No local stored PDFs found. Check the selection and file availability.";
+        for (const pdf of choices) {
+            const label = element("label", "");
+            const checkbox = element("input", "");
+            checkbox.type = "checkbox";
+            checkbox.onchange = () => {
+                if (checkbox.checked) selectedPDFs.add(pdf);
+                else selectedPDFs.delete(pdf);
+                field("export").disabled = !selectedPDFs.size;
+            };
+            label.append(checkbox, pdf.label);
+            field("pdfs").append(label);
+        }
+        field("pdf-export").hidden = false;
+    }
+
+    async function exportSelection() {
+        const { FilePicker } = ChromeUtils.importESModule("chrome://zotero/content/modules/filePicker.mjs");
+        const picker = new FilePicker();
+        picker.init(window, "Choose a private folder for Scholar PDF jobs", picker.modeGetFolder);
+        if (await picker.show() !== picker.returnOK || controller.signal.aborted) return;
+        const count = selectedPDFs.size;
+        if (!window.confirm("Copy " + count + " selected PDF(s) and their Zotero keys to new folders in\n"
+            + picker.file + "\n\nThe local copies remain there until you delete them.")) return;
+        await exportPDFs(selectedPDFs, picker.file, controller.signal);
+        closeExport();
+        return "Exported " + count + " local PDF job(s). Run the Scholar companion on each job folder.";
+    }
+
     async function editLinks(status) {
         const verb = status === "confirmed" ? "Link" : "Unlink";
         if (!window.confirm(verb + " " + selected.size + " author(s) on " + papers.length + " paper(s)?")) return;
@@ -435,6 +475,10 @@ function openPanel(window) {
         renderAuthors();
     });
     button("sync", sync);
+    field("choose-pdfs").hidden = !items.length;
+    button("choose-pdfs", choosePDFs);
+    button("cancel-export", closeExport);
+    button("export", exportSelection);
     button("link", () => editLinks("confirmed"));
     button("unlink", () => editLinks("unlinked"));
     button("review", () => review(checkedAuthor()));
