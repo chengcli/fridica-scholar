@@ -190,8 +190,8 @@ time, p50/p95 latency, peak VRAM, pages per minute and bytes per paper.
 
 ## Reproduce the checks
 
-Build the debug server and install the matching wheel with PDF and worker
-extras in a test environment. For live cases set the disposable database
+Build the debug server and install the matching wheel with the `pdf`,
+`agent` and `worker` extras in a test environment. For live cases set the disposable database
 variables described in [the service fixture](../../tests/test_service.py).
 Set `SCHOLAR_TEST_PGVECTOR=1` only on a dedicated test cluster with pgvector
 installed and a role allowed to create extensions and temporary roles.

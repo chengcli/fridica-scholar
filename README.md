@@ -17,15 +17,19 @@ PostgreSQL. Ordinary metadata sync continues to exclude PDFs.
 
 ## Install
 
-With Python 3.10 or newer and a current stable Rust toolchain, install from
-this checkout in a virtual environment.
+With Python 3.10 or newer, install the published package from
+[PyPI](https://pypi.org/project/fridica-scholar/).
 
 ```sh
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install .
+python -m pip install fridica-scholar
 fridica-scholar --help
 ```
+
+Version 0.7.0 includes article search. For the new Fridica library tools,
+follow the [agent setup guide](docs/agent.md). To build from this checkout,
+install a current stable Rust toolchain and run `python -m pip install .`.
 
 For a prebuilt wheel, download the artifact for your platform from a successful
 [CI run](https://github.com/chengcli/fridica-scholar/actions/workflows/ci.yml),
@@ -102,8 +106,9 @@ adapter allows only the eight research operations listed in
 [Connect to an existing library](docs/library.md#connect-a-workstation) using
 its private HTTPS URL and a token. A Mac or Linux client needs no PostgreSQL
 installation. To host a library, follow the [AWS Lightsail guide](docs/lightsail.md)
-to run Scholar and PostgreSQL together on Ubuntu. Agents can read the library
-and suggest authorships with evidence. A curator reviews those suggestions.
+to run Scholar and PostgreSQL together on Ubuntu. The optional
+[Fridica integration](docs/agent.md) lets an agent search this library,
+trace confirmed papers and propose authorships for curator review.
 
 With `SCHOLAR_URL` and a curator's `SCHOLAR_TOKEN` configured, verify the
 connection with `fridica-scholar health`. Then save a selected search result
@@ -171,7 +176,7 @@ artifacts, release labels and the manual PyPI workflow.
 Rust integration tests use local HTTP servers. The Python tests run against an
 installed wheel and remove provider credentials. No account is needed.
 The [integration checks](docs/library.md#integration-tests) also exercise
-PostgreSQL, backup and restore, the Python client and Zotero.
+PostgreSQL, backup and restore, the Python client, Zotero and the MCP server.
 
 ```sh
 cargo fmt --all --check
