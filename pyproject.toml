@@ -10,6 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 
 [project.optional-dependencies]
+agent = ["mcp>=1.24,<2", "jsonschema>=4.20"]
 pdf = ["jsonschema>=4.18", "Pillow>=10", "PyMuPDF>=1.24"]
 worker = ["torch>=2.6", "torchvision>=0.21", "transformers>=4.57.3,<5", "Pillow>=10", "safetensors>=0.4"]
 
@@ -17,6 +18,7 @@ worker = ["torch>=2.6", "torchvision>=0.21", "transformers>=4.57.3,<5", "Pillow>
 Repository = "https://github.com/chengcli/fridica-scholar"
 
 [project.scripts]
+fridica-scholar-mcp = "fridica_scholar.agent:main"
 fridica-scholar-p4 = "fridica_scholar.semantic:main"
 fridica-scholar = "fridica_scholar:main"
 

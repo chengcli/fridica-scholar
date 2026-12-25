@@ -78,6 +78,56 @@ class ServiceFixture(unittest.TestCase):
                         process.wait()
             self.assertEqual(process.returncode, 0)
 
+    def sync_zotero(self, url, author=""):
+        """Sync a selected Zotero item and optionally confirm a link in the plugin."""
+        result = subprocess.run(
+            ["node", "--input-type=module"],
+            cwd=ROOT / "plugins/zotero",
+            check=False,
+            env={
+                "PATH": os.environ["PATH"],
+                "SERVER": url,
+                "TOKEN": self.curator,
+                "AUTHOR": author,
+            },
+            capture_output=True,
+            text=True,
+            timeout=15,
+            input="""
+                import fs from "node:fs";
+                import vm from "node:vm";
+                const Zotero = {
+                    Libraries: { userLibraryID: 1 },
+                    Users: { getCurrentUserID: () => 42 },
+                    Collections: { get: () => ({ key: "C1" }) },
+                };
+                const plugin = vm.createContext({ Zotero, fetch, URL });
+                vm.runInContext(fs.readFileSync("scholar.js", "utf8"), plugin);
+                const { SERVER, TOKEN, AUTHOR } = process.env;
+                const { request } = plugin.connectScholar(SERVER, TOKEN);
+                const item = {
+                    isRegularItem: () => true, libraryID: 1, key: "ABC12345", version: 3,
+                    dateModified: "2025-01-02 03:04:05",
+                    getField: k => ({ title: "Jupiter", DOI: "10.1000/JUPITER" })[k] || "",
+                    getTags: () => [{ tag: "review" }], getCollections: () => [1],
+                    getCreatorsJSON: () => [
+                        {creatorType:"author", firstName:"A.", lastName:"Lee"},
+                        {creatorType:"editor", name:"Excluded editor"},
+                    ],
+                };
+                const papers = await plugin.syncSelection(request, [item]);
+                if (!AUTHOR) {
+                    console.log(JSON.stringify(papers));
+                } else {
+                    await plugin.changeLinks(request, papers, [AUTHOR], "confirmed");
+                    const filter = plugin.paperFilter(1, [AUTHOR], { match: "all", tag: "review" });
+                    console.log(JSON.stringify(await request("POST", "papers/query", filter)));
+                }
+            """,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
     @contextmanager
     def rejected(self, status):
         with self.assertRaises(scholar.LibraryError) as error:
@@ -195,51 +245,10 @@ class ServiceTests(ServiceFixture):
         with self.server() as url:
             db = scholar.Library(url, self.curator)
             author = db.create_author("A. Lee")["id"]
-            result = subprocess.run(
-                ["node", "--input-type=module"],
-                cwd=ROOT / "plugins/zotero",
-                check=False,
-                env={
-                    "PATH": os.environ["PATH"],
-                    "SERVER": url,
-                    "TOKEN": self.curator,
-                    "AUTHOR": author,
-                },
-                capture_output=True,
-                text=True,
-                timeout=15,
-                input="""
-                    import fs from "node:fs";
-                    import vm from "node:vm";
-                    const Zotero = {
-                        Libraries: { userLibraryID: 1 },
-                        Users: { getCurrentUserID: () => 42 },
-                        Collections: { get: () => ({ key: "C1" }) },
-                    };
-                    const plugin = vm.createContext({ Zotero, fetch, URL });
-                    vm.runInContext(fs.readFileSync("scholar.js", "utf8"), plugin);
-                    const { SERVER, TOKEN, AUTHOR } = process.env;
-                    const { request } = plugin.connectScholar(SERVER, TOKEN);
-                    const item = {
-                        isRegularItem: () => true, libraryID: 1, key: "ABC12345", version: 3,
-                        dateModified: "2025-01-02 03:04:05",
-                        getField: k => ({ title: "Jupiter", DOI: "10.1000/JUPITER" })[k] || "",
-                        getTags: () => [{ tag: "review" }], getCollections: () => [1],
-                        getCreatorsJSON: () => [
-                            {creatorType:"author", firstName:"A.", lastName:"Lee"},
-                            {creatorType:"editor", name:"Excluded editor"},
-                        ],
-                    };
-                    const papers = await plugin.syncSelection(request, [item]);
-                    await plugin.changeLinks(request, papers, [AUTHOR], "confirmed");
-                    const filter = plugin.paperFilter(1, [AUTHOR], { match: "all", tag: "review" });
-                    console.log(JSON.stringify(await request("POST", "papers/query", filter)));
-                """,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
+            synced = self.sync_zotero(url, author)
             rows = db.papers(author_ids=[author], library="users/42", collection="C1")
             self.assertEqual([p["doi"] for p in rows], ["10.1000/jupiter"])
-            self.assertEqual(json.loads(result.stdout), rows)
+            self.assertEqual(synced, rows)
             self.assertEqual([c["name"] for c in rows[0]["contributors"]], ["A. Lee"])
 
     def test_curated_relations_and_discovery_first_sync(self):

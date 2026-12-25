@@ -100,10 +100,11 @@ jobs:
           cargo test --locked --no-default-features --features cli --test cli
           cargo check --locked --no-default-features --features server
       - uses: ./.github/actions/wheel
-      - name: Test article validation, local embedding and the semantic client
+      - name: Test the agent, article validation, local embedding and semantic client
         run: |
           wheels=(dist/*.whl)
-          python -m pip install "${wheels[0]}[pdf]"
+          python -m pip install "${wheels[0]}[pdf,agent]"
+          python -m unittest discover -s tests -p test_agent.py -v
           fridica-scholar-p4 validate docs/p4/example --pdf docs/p4/example/input.pdf
           python -m unittest discover -s tests -p test_article.py -v
           python -m unittest discover -s tests -p test_embedding.py -v
@@ -143,6 +144,7 @@ jobs:
           cargo test --locked --lib --test knowledge --test relations --test discovery --test trajectory -- --ignored
           python scripts/test_backup.py
           python -m unittest discover -s tests -p test_service.py -v
+          python -m unittest discover -s tests -p test_agent_service.py -v
       - name: Exercise the private article API with and without pgvector
         if: runner.os == 'Linux'
         run: |

@@ -47,17 +47,23 @@ and disk requirements. Measure them before enabling ingestion.
   The initial Zotero 10 desktop smoke test used a mock service.
 - Check identity resolution and quota handling with a live OpenAlex account.
   Automated tests use fixtures.
-- Verify a clean install from PyPI after [manual publication](releases.md#publish-to-pypi).
+- After [publishing P3](releases.md#publish-to-pypi), verify a clean install
+  with the `agent` extra and run `fridica-scholar-mcp --help` on both platforms.
 
 ## Development milestones
 
 ### P3 · Share one library with Fridica
 
-The service already lets an agent read every record and propose authorships.
-The [Fridica provider integration](https://github.com/chengcli/fridica-agent/pull/26)
-still pins P0. Add library search, timeline lookup and evidence-backed
-suggestions to the agent through Scholar's API. Keep provider logic in
-Scholar and tool approval in Fridica.
+**Implemented as an opt-in [Scholar MCP server](agent.md) and a companion
+`fridica-agent` registration.** Search metadata, look up author profiles,
+trace confirmed papers and inspect review history. A write-enabled host can
+allow evidence-backed proposals. Only a curator can confirm them. A separate
+reader grant enables P4 search. Scholar owns the API calls and Fridica owns
+tool approval.
+
+The automated checks use the Zotero plugin with a simulated item, the
+installed MCP executable and PostgreSQL. Repeat the workflow with desktop
+Zotero and a deployed agent during the AWS rollout.
 
 **Acceptance test.** Sync a paper from Zotero to the hosted library. On a second
 machine, retrieve the same UUID from Python and the agent. Have the agent
@@ -66,7 +72,8 @@ Both machines should show the decision and its evidence after a restart.
 
 ### P4 · Search whole articles by meaning
 
-**Implemented in this checkout as an opt-in pilot.** The [P4 guide](p4/README.md)
+**Available as an opt-in pilot in [v0.7.0 on PyPI](https://pypi.org/project/fridica-scholar/0.7.0/).**
+The [P4 guide](p4/README.md)
 covers setup and validation. AWS deployment and relevance evaluation on a
 representative library remain open. The original v0.6.0 release predates P4.
 

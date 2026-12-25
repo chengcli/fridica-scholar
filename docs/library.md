@@ -45,6 +45,7 @@ service. They share role identities in the audit log. Use separate databases
 and services for separate trust boundaries. The curator can write all records.
 An agent can only suggest a new authorship with evidence. Give agents only the
 agent token, for example via `Library(token=os.environ["SCHOLAR_AGENT_TOKEN"])`.
+For Fridica, install the [Scholar MCP server](agent.md) on the agent host.
 
 ## Start the service
 
@@ -194,8 +195,8 @@ paper UUID, authorship history and joint search before switching clients.
 
 Use a disposable PostgreSQL server and an owned test database. Its role needs
 `CREATEDB`. Set `PGHOST` (IPv4), `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`
-and the matching `DATABASE_URL`. Install the freshly built wheel and Node 22+
-before running the Python and plugin checks.
+and the matching `DATABASE_URL`. Install the freshly built wheel with the
+`agent` extra and Node 22+ before running the Python and plugin checks.
 
 ```sh
 export SCHOLAR_TEST_DATABASE_URL="$DATABASE_URL"
@@ -203,6 +204,7 @@ cargo build --locked --bin fridica-scholar
 cargo test --locked --lib --test knowledge --test relations --test discovery --test trajectory -- --ignored
 python3 scripts/test_backup.py
 python -m unittest discover -s tests -p test_service.py -v
+python -m unittest discover -s tests -p test_agent_service.py -v
 node --test plugins/zotero/tests/*.test.js
 python3 plugins/zotero/build.py
 ```
