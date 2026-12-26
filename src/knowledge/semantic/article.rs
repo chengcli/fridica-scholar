@@ -218,6 +218,20 @@ fn projection(content: &Value) -> String {
     parts.join(" ")
 }
 
+// Preserve the actual words at the join without fabricating a continuous
+// quotation. The two verbatim slices share the original 2,048-character limit.
+fn excerpts(text: &str, continued: bool) -> (&str, Option<&str>) {
+    let Some((end, _)) = text.char_indices().nth(2048) else {
+        return (text, None);
+    };
+    if !continued {
+        return (&text[..end], None);
+    }
+    let (head_end, _) = text[..end].char_indices().nth_back(511).unwrap();
+    let (tail_start, _) = text.char_indices().nth_back(511).unwrap();
+    (&text[..head_end], Some(&text[tail_start..]))
+}
+
 async fn units(tx: &mut Tx<'_>, grant: &Grant, id: Uuid, rows: &[Value]) -> Result<()> {
     sqlx::query(
         "INSERT INTO scholar_units (scope,parse_id,unit_id,kind,evidence,document)
@@ -233,6 +247,7 @@ async fn units(tx: &mut Tx<'_>, grant: &Grant, id: Uuid, rows: &[Value]) -> Resu
 }
 
 pub(super) async fn project(tx: &mut Tx<'_>, grant: &Grant, id: Uuid, doc: &Value) -> Result<()> {
+    let paragraphs = super::super::paragraphs::paragraph_context(doc);
     units(
         tx,
         grant,
@@ -248,11 +263,24 @@ pub(super) async fn project(tx: &mut Tx<'_>, grant: &Grant, id: Uuid, doc: &Valu
         let mut rows = vec![];
         let mut style = String::new();
         let mut evidence = |unit: &str, kind: &str, bbox: &Value, body: String| {
-            let excerpt: String = body.chars().take(2048).collect();
-            rows.push(json!({"unit_id":unit,"kind":kind,"body":body,
-                "evidence":{"unit_id":unit,"kind":kind,"page":n,"bbox_pt":bbox,
-                    "width_pt":page["width_pt"],"height_pt":page["height_pt"],
-                    "raster":page["raster"],"excerpt":excerpt}}));
+            let context = paragraphs.get(unit);
+            let (excerpt, tail) = excerpts(&body, context.is_some_and(|c| c.has_after()));
+            let mut region = json!({"unit_id":unit,"kind":kind,"page":n,"bbox_pt":bbox,
+                "width_pt":page["width_pt"],"height_pt":page["height_pt"],
+                "raster":page["raster"],"excerpt":excerpt});
+            // Index both sides of a split sentence. Keep the quoted excerpt
+            // and its rectangle specific to the hit, with separate citations
+            // for the surrounding text.
+            if let Some(tail) = tail {
+                region["excerpt_tail"] = json!(tail);
+            }
+            let body = if let Some(context) = context {
+                region["context"] = json!(context);
+                context.with_text(&body)
+            } else {
+                body
+            };
+            rows.push(json!({"unit_id":unit,"kind":kind,"body":body,"evidence":region}));
         };
         for block in page["blocks"].as_array().unwrap() {
             let content = &block["content"];
@@ -279,6 +307,17 @@ pub(super) async fn project(tx: &mut Tx<'_>, grant: &Grant, id: Uuid, doc: &Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn long_excerpt_keeps_the_join_and_marks_the_gap_between_slices() {
+        let text = format!("{}x{}", "α".repeat(1536), "β".repeat(512));
+        let (start, end) = excerpts(&text, true);
+        assert_eq!(start, "α".repeat(1536));
+        assert_eq!(end.unwrap(), "β".repeat(512));
+        let prefix = text.chars().take(2048).collect::<String>();
+        assert_eq!(excerpts(&text, false), (prefix.as_str(), None));
+        assert_eq!(excerpts(&prefix, true), (prefix.as_str(), None));
+    }
+
     #[test]
     fn ambiguous_and_unstorable_json() {
         assert!(serde_json::from_str::<Unique>(r#"[{"a":1,"\u0061":2}]"#).is_err());

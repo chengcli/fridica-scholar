@@ -8,6 +8,7 @@ use uuid::Uuid;
 mod authors;
 mod discovery;
 mod openalex;
+pub mod paragraphs;
 mod trajectory;
 use discovery::matching_contributor;
 pub use discovery::{Discovery, DiscoveryReport, Provider, Suggestion};

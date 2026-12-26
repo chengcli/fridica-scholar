@@ -122,6 +122,11 @@ with lease identifiers, credentials, page contents or vectors.
    `POST /v1/content/jobs/{lease}/finish`. Activity renews the lease.
    Expiry allows a new claim, discarding partial vectors. A different
    worker token, retired source or stale lease cannot publish results.
+   Content readers and curators can poll `GET /v1/content/articles/{id}/status`
+   for the current parse in their library. The companion verifies the parent
+   and attachment keys and the source and manifest hashes. It records completion
+   and removes local parse files and the exported job copy of the PDF only
+   when `embedding_ready` confirms at least one complete, committed generation.
 5. **Search** with `POST /v1/search/semantic`. A generation is ready only when
    every planned unit has one finite, normalized vector of the right width.
    `scholar_vectors` stores PostgreSQL `real[]` values keyed by scope, parse,
@@ -130,7 +135,7 @@ with lease identifiers, credentials, page contents or vectors.
    lexical queries still work. Queries, query vectors and reranking scores
    stay outside the stored index. A reader can retrieve the current manifest
    or page from `GET /v1/content/articles/{id}/{page}`.
-6. **Delete** one parse with `fridica-scholar-p4 delete PARSE_UUID` or
+6. **Delete** one parse with `fridica-scholar delete PARSE_UUID` or
    `DELETE /v1/content/articles/{id}`. This removes its stored parts, units,
    generations and vectors. Retired parses remain inaccessible and stored
    until explicitly deleted by ID. Deleting a current parse does not reactivate

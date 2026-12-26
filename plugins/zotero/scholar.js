@@ -87,7 +87,21 @@ function isPaper(item) {
     return item && !item.deleted && item.isRegularItem();
 }
 
-// Keep the local path and revision checks in memory. Only source goes into the job.
+// The portable version belongs to Zotero Sync. Zotero 10's local API exposes
+// a separate per-client counter, including for edits that have not synced.
+function pdfSource(parent, attachment, library) {
+    const source = {
+        manager: "zotero", library, key: parent.key,
+        attachment_key: attachment.key, version: attachment.version,
+    };
+    if (attachment.clientVersion != null) source.client_version = attachment.clientVersion;
+    for (const value of [source.version, source.client_version ?? 0]) {
+        if (!Number.isSafeInteger(value) || value < 0) throw new Error("Invalid Zotero version.");
+    }
+    return source;
+}
+
+// Keep paths and file attributes in memory. Only the binding goes into the job.
 async function localPDF(parentID, attachmentID, library) {
     const parent = await Zotero.Items.getAsync(parentID);
     const attachment = await Zotero.Items.getAsync(attachmentID);
@@ -103,15 +117,13 @@ async function localPDF(parentID, attachmentID, library) {
     if (file.isSymlink() || file.parent.isSymlink()) return null;
     const stat = await IOUtils.stat(path);
     if (stat.type !== "regular" || !stat.size) return null;
-    const source = {
-        manager: "zotero", library, key: parent.key,
-        attachment_key: attachment.key, version: attachment.version,
-    };
+    const source = pdfSource(parent, attachment, library);
     return {
-        parentID, attachmentID, source, path,
+        parent, attachmentID, source, path,
         label: [parent.getField("title"), attachment.getField("title"), attachment.attachmentFilename,
             "application/pdf", attachment.key].filter(Boolean).join(" · "),
-        revision: JSON.stringify([source, parent.version, parent.dateModified, attachment.dateModified,
+        revision: JSON.stringify([source, parent.version, parent.clientVersion,
+            parent.dateModified, attachment.dateModified,
             path, stat.size, stat.lastModified]),
     };
 }
@@ -127,26 +139,36 @@ async function pdfChoices(items, library) {
     return choices;
 }
 
+function pdfJobsFolder() {
+    return PathUtils.join(Zotero.Profile.dir, "fridica-scholar-jobs");
+}
+
+async function checkedPDFParent(pdf, signal) {
+    const current = await localPDF(pdf.parent.id, pdf.attachmentID, pdf.source.library).catch(() => null);
+    if (signal.aborted || current?.revision !== pdf.revision) {
+        throw new Error("PDF export stopped. Review the latest Zotero items again.");
+    }
+    return current.parent;
+}
+
 async function exportPDFs(choices, folder, signal) {
     const created = [];
     try {
         for (const pdf of choices) {
-            const check = async () => {
-                const current = await localPDF(pdf.parentID, pdf.attachmentID, pdf.source.library);
-                if (signal.aborted || current?.revision !== pdf.revision) throw new Error();
-            };
-            await check();
+            await checkedPDFParent(pdf, signal);
             const job = PathUtils.join(folder, "scholar-" + crypto.randomUUID());
             await IOUtils.makeDirectory(job, { createAncestors: false, ignoreExisting: false, permissions: 0o700 });
             created.push(job);
             const input = PathUtils.join(job, "input.pdf");
             await IOUtils.copy(pdf.path, input, { noOverwrite: true });
             await IOUtils.setPermissions(input, 0o600);
-            await check();
+            await checkedPDFParent(pdf, signal);
             const binding = PathUtils.join(job, "source.json");
             await IOUtils.writeUTF8(binding, JSON.stringify(pdf.source), { mode: "create" });
             await IOUtils.setPermissions(binding, 0o600);
+            await checkedPDFParent(pdf, signal);
         }
+        return created;
     }
     catch {
         const cleanup = await Promise.allSettled(created.map(job => IOUtils.remove(job, { recursive: true })));
@@ -154,6 +176,74 @@ async function exportPDFs(choices, folder, signal) {
             throw new Error("PDF export failed. Check the destination for incomplete job folders.");
         }
         throw new Error("PDF export stopped. Check the destination and review the latest Zotero items again.");
+    }
+}
+
+// The companion writes an atomic notice after indexing. Only the plugin
+// resolves the current Zotero item, checks the local bytes and saves tags.
+async function readJobJSON(path) {
+    if (Zotero.File.pathToFile(path).isSymlink()) return null;
+    const stat = await IOUtils.stat(path);
+    if (stat.type !== "regular" || !stat.size || stat.size > 16384) return null;
+    return IOUtils.readJSON(path);
+}
+
+function samePDFSource(a, b) {
+    return a && b && Object.keys(a).length === Object.keys(b).length
+        && Object.keys(a).every(key => a[key] === b[key]);
+}
+
+function matchesLivePDF(source, current) {
+    if (!current || !Number.isSafeInteger(source.version) || source.version < 0) return false;
+    // Zotero Sync can advance the server version during parsing without a local edit.
+    if (source.client_version != null && current.version > source.version) {
+        return samePDFSource({ ...source, version: current.version }, current);
+    }
+    return samePDFSource(source, current);
+}
+
+async function tagPDFJob(job, path, signal) {
+    if (Zotero.File.pathToFile(job).isSymlink()) return;
+    const notice = await readJobJSON(path);
+    if (!notice || Object.keys(notice).length !== 2 || !/^[a-f0-9]{64}$/.test(notice.source_sha256)) return;
+    const source = await readJobJSON(PathUtils.join(job, "source.json"));
+    if (source?.manager !== "zotero" || !samePDFSource(source, notice.source)) return;
+    const group = /^groups\/([1-9][0-9]*)$/.exec(source.library);
+    const libraryID = group ? Zotero.Groups.getLibraryIDFromGroupID(Number(group[1]))
+        : Zotero.Libraries.userLibraryID;
+    if (!libraryID || libraryName(libraryID) !== source.library) return;
+    const paper = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, source.key);
+    const attachment = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, source.attachment_key);
+    if (!isPaper(paper) || !attachment || !paper.isEditable() || paper.hasChanged()) return;
+    const pdf = await localPDF(paper.id, attachment.id, source.library);
+    if (!matchesLivePDF(source, pdf?.source)) return;
+    if (await IOUtils.computeHexDigest(pdf.path, "sha256") !== notice.source_sha256) return;
+    const current = await localPDF(paper.id, attachment.id, source.library);
+    if (signal?.aborted || current?.revision !== pdf.revision
+        || !isPaper(paper) || !paper.isEditable() || paper.hasChanged()) return;
+
+    // addTag also changes the type of existing tags. Leave those untouched.
+    if (!paper.getTags().some(t => t.tag === "Indexed")) {
+        paper.addTag("Indexed");
+        if (await paper.saveTx() === false) return;
+    }
+    await IOUtils.remove(path);
+}
+
+async function applyPDFTags(signal) {
+    const folder = pdfJobsFolder();
+    if (Zotero.File.pathToFile(folder).isSymlink()) return;
+    for (const path of await IOUtils.getChildren(folder, { ignoreAbsent: true })) {
+        if (signal?.aborted) return;
+        const name = PathUtils.filename(path);
+        const match = /^(scholar-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.indexed\.json$/.exec(name);
+        if (!match || path !== PathUtils.join(folder, name)) continue;
+        try {
+            await tagPDFJob(PathUtils.join(folder, match[1]), path, signal);
+        }
+        catch {
+            // A locked file or failed save must not block other jobs. Retry on the next pass.
+        }
     }
 }
 
@@ -208,6 +298,7 @@ async function syncSelection(request, items, confirmMembership) {
                 ...payload, external: { ...payload.external, expected_revision: error.membershipRevision },
             });
         }
+        if (!paper?.id) throw new Error("Scholar did not return a paper ID for " + payload.external.key + ".");
         papers.set(paper.id, paper); // multiple Zotero copies may resolve to one paper
     }
     return Array.from(papers.values());

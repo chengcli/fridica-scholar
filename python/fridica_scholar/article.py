@@ -51,6 +51,11 @@ def _read(path, limit):
 def _directory(path, allowed):
     _require(stat.S_ISDIR(path.lstat().st_mode), "Expected a directory without links")
     for entry in path.iterdir():
+        # Finder can add metadata while browsing a bundle. Never open or copy it.
+        if entry.name == ".DS_Store":
+            info = entry.lstat()
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                continue
         _require(
             entry.name in allowed and not entry.is_symlink(), "Unexpected file or link in bundle"
         )
@@ -257,6 +262,73 @@ def validate_bundle(root, *, source=None, allow_partial=False, destination=None)
         raise ArticleError("Missing or unreadable bundle file or source PDF") from None
     _require(allow_partial or not partial, "Partial article requires review")
     return doc
+
+
+def _verified_parse_files(bundle, pdf, status):
+    """Identify generated files only when the stored, indexed article matches."""
+    _require(status.get("embedding_ready") is True, "Embedding is not ready")
+    _directory(bundle, {"out", "receipt.json"})
+    doc = validate_bundle(bundle, source=pdf)
+    out = bundle / "out"
+    manifest = out / "document.json"
+    _require(
+        doc["source_sha256"] == status.get("source_sha256")
+        and hashlib.sha256(_read(manifest, _MAX_FILE)).hexdigest() == status.get("manifest_sha256"),
+        "Stored parse does not match the local bundle",
+    )
+    pages = [out / page["raster"]["path"] for page in doc["pages"]]
+    return [*pages, manifest, bundle / "receipt.json"]
+
+
+def _remaining_parse_files(bundle, status):
+    """Resume a recorded cleanup. Pages are removed before the manifest, then the receipt."""
+    _require(status.get("embedding_ready") is True, "Embedding is not ready")
+    if not os.path.lexists(bundle):
+        return []
+    _directory(bundle, {"out", "receipt.json"})
+    out, receipt = bundle / "out", bundle / "receipt.json"
+    manifest, pages = out / "document.json", out / "pages"
+    files = []
+    if os.path.lexists(receipt):
+        info = _document(_read(receipt, 64 * 1024), "receipt")
+        _require(
+            info["status"] == "complete"
+            and not info["errors"]
+            and info["manifest_sha256"] == status.get("manifest_sha256"),
+            "Stored parse does not match the local receipt",
+        )
+        files.append(receipt)
+    if not os.path.lexists(out):
+        return files
+    _directory(out, {"pages", "document.json"} if files else {"pages"})
+    expected = {}
+    if os.path.lexists(manifest):
+        raw = _read(manifest, _MAX_FILE)
+        _require(
+            hashlib.sha256(raw).hexdigest() == status.get("manifest_sha256"),
+            "Manifest digest mismatch",
+        )
+        doc = _document(raw, "document")
+        _require(doc["source_sha256"] == status.get("source_sha256"), "Source PDF digest mismatch")
+        for i, page in enumerate(doc["pages"], 1):
+            name = f"{i:04d}.png"
+            raster = page["raster"]
+            _require(raster and raster["path"] == f"pages/{name}", "Unexpected page PNG path")
+            expected[name] = raster["sha256"]
+        files.insert(0, manifest)
+    if not os.path.lexists(pages):
+        return files
+    _directory(pages, expected)
+    remaining = []
+    for name, digest in expected.items():
+        path = pages / name
+        if os.path.lexists(path):
+            _require(
+                hashlib.sha256(_read(path, _MAX_FILE)).hexdigest() == digest,
+                "Page PNG digest mismatch",
+            )
+            remaining.append(path)
+    return remaining + files
 
 
 def _run_codex(job, timeout):

@@ -59,10 +59,15 @@ annotation overlays. If they cannot be separated, stop for review.
   is `[left, top, right, bottom]` in those points, origin at the displayed
   top left, increasing down and right. Enclose all relevant ink, including
   a caption where practical. Use positive-area boxes inside the page.
+  Check text boxes against the raster. Exclude ink from adjacent lines,
+  columns and captions while keeping superscripts and descenders visible.
 - Order blocks by reading order. Use IDs `p1b1`, `p1b2`, … on page 1 and
-  restart the block number on each page. A split item has one block per
-  page. Set `continues` on the later part to the preceding part's ID.
-  Keep each part's own text and geometry. Never join unrelated columns.
+  restart the block number on each page. Give each part of a split item
+  its own block, text and box. When a paragraph continues in another
+  column, past a figure or table and its notes, or onto the next page,
+  set `continues` on the later part to the preceding part's ID, even on
+  the same page. Keep the same text role. Skip the intervening graphic
+  or notes when choosing that ID. Never link unrelated paragraphs.
 - Record each block's method and observable style. Include font, point
   size, bold, italic and alignment when known. Omit unknown properties.
   Use an empty style object when none can be established. Preserve wording,
@@ -103,6 +108,8 @@ available method. Report uncertainty instead of guessing.
 Validate the manifest using a local JSON Schema Draft 2020-12 validator.
 Reopen every PNG, recalculate hashes, check page count and numbering,
 block IDs, continuation links, coordinate bounds and table coverage.
+Recheck the last lines of each column and the prose around figures and
+tables for missed continuations. Verify both boxes at each break.
 Check clear pages have no issues and that at least one nonblank page has
 content. If reliable validation is impossible, return `failed` with
 `validation`. Compute the manifest digest over its **final bytes**.

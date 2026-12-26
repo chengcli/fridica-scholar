@@ -2,8 +2,9 @@
 
 Use a shared Scholar service to maintain author identities and find publications
 in a personal or group library. The plugin targets Zotero Desktop 8–10. It reads
-your selection and can select items in Zotero. It never edits Zotero creators,
-collections, tags, attachments or files.
+your selection and can select items in Zotero. After an approved PDF export,
+it adds the `Indexed` tag to the parent paper. Creators, collections, existing
+tags and original attachments stay intact.
 
 ## Install and connect
 
@@ -53,34 +54,52 @@ review the latest state before trying again.
 ## Export selected PDFs
 
 1. Select regular parent items in one library and open **Tools → Scholar
-   authors…**. Use **Sync selection** to register the parent papers with
-   Scholar before uploading parsed content. Local PDF export also works
-   while disconnected.
+   authors…**. Connect to the Scholar server you will use for import.
 2. Choose **Export selected PDFs…** and check individual attachments. Review
    the parent title, attachment title, filename and key to distinguish the
    article from preprints and supplements. Only stored PDFs already available
    locally appear. The plugin skips linked files and never requests a download.
-3. Click **Choose destination…**, pick a private local folder outside cloud
-   sync and confirm. Each checked attachment gets a new `scholar-<uuid>`
-   folder with the original bytes in `input.pdf` and the Zotero library,
-   parent key, attachment key and attachment version in `source.json`.
-   If the item or file changes during the copy, review the selection again.
-
-The plugin runs no commands and uploads no files. Treat the copies as
-private, including any annotations embedded in the PDF. To continue with
-[semantic indexing](../../docs/p4/README.md), set `SCHOLAR_URL` and
-`SCHOLAR_CONTENT_TOKEN` in the companion's environment. Run the following
-for each exported folder only if the Codex provider may receive paper
-content and the shared service may retain the parsed article and page images.
+3. Choose **Sync and export checked PDFs** and confirm. The plugin sends
+   [metadata](#metadata-sent-to-scholar) once per parent with a checked PDF.
+   You can skip **Sync selection**. After all parents sync, the plugin creates
+   a private `fridica-scholar-jobs/scholar-<uuid>` folder inside your Zotero
+   profile for each PDF. It saves the copy as `input.pdf` and the Zotero
+   identifiers and attachment versions in `source.json`. The panel shows
+   each job path.
+4. Keep Zotero open and enable its local API for account and group libraries.
+   Follow [companion setup](../../docs/p4/README.md#parse-and-upload).
+   Set `SCHOLAR_URL` and the library's **content curator** token in
+   `SCHOLAR_CONTENT_TOKEN` in the terminal. The plugin uses a separate
+   metadata token. Check that an [embedding worker](../../docs/p4/README.md#embed-every-page-locally)
+   is available or run one after upload.
+5. With one pending job, run the command below only if the Codex provider
+   may receive the article and Scholar may store the parse and page images.
+   If more than one job is pending, supply one quoted job path after `import`.
 
 ```sh
-JOB="/path/to/scholar-<uuid>"
-fridica-scholar-p4 parse "$JOB/input.pdf" "$JOB/bundle" --allow-provider
-fridica-scholar-p4 upload "$JOB/bundle" --source "$JOB/source.json" --pdf "$JOB/input.pdf"
+fridica-scholar import --allow-provider
 ```
 
-An export is a snapshot. If the original changes later, export it again.
-Delete the local job folders when you no longer need them.
+If a sync fails or you decline a conflict prompt, the plugin creates no jobs
+for that batch. Earlier metadata updates may already be saved. Resolve the
+issue, review the checked PDFs and retry.
+
+While disconnected, **Export local copies only** creates jobs without
+sending metadata. Before importing those jobs, connect and use **Sync
+selection** on the parent papers.
+
+The plugin checks for completion every five seconds and on restart. Once
+the database confirms a complete embedding, the plugin verifies the current
+attachment and PDF before adding **Indexed** to the editable parent.
+Existing tags are preserved. Sync the selection again to update tag filters
+in Scholar. If the attachment changes, export a fresh copy.
+
+The companion waits up to 15 minutes after upload. If the worker is still
+busy, run `fridica-scholar import` again to reuse the validated parse.
+After indexing, the companion removes the verified parse, page images and
+exported `input.pdf` copy. Your original Zotero attachment is unchanged.
+The binding and indexing receipt stay in the private job folder. Keep that
+folder until Zotero adds **Indexed**.
 
 ## Discover and review publications
 
@@ -128,9 +147,10 @@ and tag filters and check **Include papers outside this library** to include
 other Scholar records. Those results and mapped items that are unavailable
 locally appear separately. They are read-only and never imported automatically.
 
-## Data sent by Sync selection
+## Metadata sent to Scholar
 
-Each request includes a title, available year, journal, DOI and explicitly
+Both **Sync selection** and **Sync and export checked PDFs** send the same
+fields. Each request includes a title, available year, journal, DOI and explicitly
 labelled arXiv or bibcode values in Extra. It also sends names from creators
 whose role is author, the item's key, version, UTC modification timestamp,
 collection keys and tag names. Scholar uses these names for local suggestions.
@@ -162,10 +182,16 @@ Check that the tag and year filters narrow the result, the selection opens in
 Zotero, unlinking updates the next search and native collection membership
 stays unchanged. Disable the plugin and verify that both menu commands disappear.
 
-For a local export check, attach two stored test PDFs and a linked PDF to
-one paper. Disconnect, reopen the panel and verify that only the two stored
-PDFs appear, both unchecked. Cancel once, then export one PDF and verify that
-its bytes match the chosen file and the binding contains no path or token.
+For a batch check, select two new papers with stored PDFs and a third with a
+linked PDF. Connect and open **Export selected PDFs…**. Only the two stored
+PDFs should appear, both unchecked. Check both, cancel once, then choose
+**Sync and export checked PDFs** and confirm. Verify that both parent papers
+are in Scholar and the third is absent. Check that each copy matches the
+chosen file and the binding contains no path or token.
+Check that export requires no folder selection. Import a test bundle and
+verify the tags remain unchanged before the worker starts. After it finishes,
+verify **Indexed** is the only new tag, the original PDF is intact and the
+exported copy and bundle have been removed.
 
 The plugin uses Zotero's [bootstrap and localization
 APIs](https://www.zotero.org/support/dev/zotero_7_for_developers) and

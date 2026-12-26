@@ -6,14 +6,24 @@ import hashlib
 import json
 import math
 import os
+import sys
 import tempfile
 import time
 from contextlib import closing, nullcontext
 from pathlib import Path
 from uuid import UUID
 
-from .article import _read, parse_pdf, validate_bundle
+from . import zotero
+from .article import (
+    _MAX_BYTES,
+    _read,
+    _remaining_parse_files,
+    _verified_parse_files,
+    parse_pdf,
+    validate_bundle,
+)
 from .embedding import (
+    _with_context,
     crop_block,
     embed_article,
     load_encoder,
@@ -21,6 +31,18 @@ from .embedding import (
     page_image,
 )
 from .library import Library, LibraryError
+
+COMMANDS = {
+    "import": "Parse, upload and track one Zotero job",
+    "check-zotero": "Check a local Zotero export without uploading",
+    "parse": "Use Codex CLI on a local PDF",
+    "validate": "Check a local article bundle",
+    "upload": "Send a validated article to Scholar",
+    "cleanup": "Remove an indexed Zotero job's local parse and exported PDF copy",
+    "delete": "Delete an article by parse UUID",
+    "worker": "Poll for embedding work with SCHOLAR_WORKER_TOKEN",
+    "semantic-search": "Search indexed articles with SCHOLAR_CONTENT_TOKEN",
+}
 
 # Keep provider errors out of logs and allow retrieval when local inference fails.
 _MODEL_ERRORS = (
@@ -39,12 +61,24 @@ def _source(value):
     if isinstance(value, (str, Path)):
         value = json.loads(_read(Path(value), 16 * 1024))
     fields = {"manager", "library", "key", "attachment_key", "version"}
+    if isinstance(value, dict) and "client_version" in value:
+        if (
+            value.get("manager") != "zotero"
+            or type(value["client_version"]) is not int
+            or not 0 <= value["client_version"] < 2**53
+        ):
+            raise ValueError("Invalid Zotero client version")
+        fields.add("client_version")
     if (
         not isinstance(value, dict)
         or not fields <= value.keys() <= fields | {"paper_id"}
         or type(value["version"]) is not int
         or value["version"] < 0
-        or not all(isinstance(v, str) and v.strip() for k, v in value.items() if k != "version")
+        or not all(
+            isinstance(v, str) and v.strip()
+            for k, v in value.items()
+            if k not in ("version", "client_version")
+        )
     ):
         raise ValueError("Invalid source binding")
     return value
@@ -73,6 +107,60 @@ def _batches(vectors):
         yield batch
 
 
+def _managed_job(job):
+    job = Path(job).absolute()
+    if (
+        job.parent.name != zotero.JOBS
+        or job.is_symlink()
+        or job.parent.is_symlink()
+        or not job.name.startswith("scholar-")
+        or str(UUID(job.name[8:])) != job.name[8:]
+    ):
+        raise ValueError("Expected a private Scholar job created by the Zotero plugin")
+    return job
+
+
+def _cleanup_indexed(job, source, status):
+    """Remove only the verified job outputs and the private PDF copy."""
+    _managed_job(job)
+    if source != _source(job / "source.json"):
+        raise ValueError("Zotero job changed during indexing")
+    bundle, pdf, receipt = job / "bundle", job / "input.pdf", job / "indexed.json"
+    parse_id, digest = status["parse_id"], status.get("source_sha256")
+    revision = pdf.lstat() if os.path.lexists(pdf) else None
+    if os.path.lexists(receipt):
+        expected = {"parse_id": parse_id, "source_sha256": digest}
+        if json.loads(_read(receipt, 16 * 1024)) != expected:
+            raise ValueError("Zotero indexing receipt does not match the stored parse")
+        files = _remaining_parse_files(bundle, status)
+    else:
+        if not os.path.lexists(bundle / "receipt.json"):
+            raise ValueError("Expected a validated bundle or matching Zotero indexing receipt")
+        files = _verified_parse_files(bundle, pdf, status)
+        # Persist completion before unlinking anything. An interruption must
+        # never cause discovery to send the same PDF to Codex again.
+        zotero.notify_indexed(job, source, digest, parse_id=parse_id)
+        _managed_job(job)
+
+    if revision is not None and hashlib.sha256(_read(pdf, _MAX_BYTES)).hexdigest() != digest:
+        raise ValueError("Exported PDF does not match the indexed article")
+    for path in files:
+        path.unlink()
+    # Leave Finder metadata and any unexpected additions untouched.
+    for directory in (bundle / "out/pages", bundle / "out", bundle):
+        if directory.is_dir() and not any(directory.iterdir()):
+            directory.rmdir()
+    if revision is not None:
+        current = pdf.lstat()
+        if (
+            not os.path.samestat(revision, current)
+            or current.st_nlink != 1
+            or current.st_mtime_ns != revision.st_mtime_ns
+        ):
+            raise ValueError("Exported PDF changed during cleanup")
+        pdf.unlink()
+
+
 def _model(value, loader, **options):
     # Callers retain ownership of injected models. Close CLI models before loading the next.
     if isinstance(value, (str, Path)):
@@ -91,17 +179,24 @@ class SemanticLibrary(Library):
             raise ValueError(f"Set {name} or supply an explicit token")
         super().__init__(url, token, timeout=timeout)
 
-    def upload(self, bundle, source, *, pdf=None) -> dict:
-        """Send only validated derived bytes and the selected source binding."""
+    def upload(self, bundle, source, *, pdf=None, check_zotero=None) -> dict:
+        """Check desktop revisions when present. Only send the portable source binding."""
         binding = _source(source)
+        if check_zotero is None:
+            check_zotero = "client_version" in binding and not binding["library"].startswith(
+                "local/"
+            )
         with tempfile.TemporaryDirectory(prefix="scholar-upload-") as tmp:
             root = Path(tmp)
             doc = validate_bundle(bundle, source=pdf, destination=root)
+            if check_zotero:
+                zotero.check_source(binding, pdf, expected_sha256=doc["source_sha256"])
+            portable = {k: v for k, v in binding.items() if k != "client_version"}
             upload = self._request(
                 "POST",
                 "content/uploads",
                 {
-                    "source": binding,
+                    "source": portable,
                     "source_sha256": doc["source_sha256"],
                     "receipt": json.loads((root / "receipt.json").read_bytes()),
                 },
@@ -122,6 +217,38 @@ class SemanticLibrary(Library):
                             },
                         )
             return self._request("POST", prefix + "/finish", {})
+
+    def cleanup(self, job, parse_id: str, *, wait=0) -> dict:
+        """Delete the local parse and exported copy only after confirmed indexing."""
+        job = _managed_job(job)
+        source = _source(job / "source.json")
+        if source["manager"] != "zotero":
+            raise ValueError("Expected a Zotero job")
+        parse_id = str(UUID(parse_id))
+        deadline = time.monotonic() + wait
+        while True:
+            status = self._request("GET", f"content/articles/{parse_id}/status")
+            if (
+                not isinstance(status, dict)
+                or status.get("parse_id") != parse_id
+                or any(
+                    status.get(key) != source[key]
+                    for key in ("manager", "library", "key", "attachment_key")
+                )
+                or type(status.get("embedding_ready")) is not bool
+            ):
+                raise ValueError("Unexpected Scholar embedding status. Local bundle retained.")
+            if status["embedding_ready"]:
+                _cleanup_indexed(job, source, status)
+                return {"parse_id": parse_id, "local_parse_removed": True}
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return {
+                    "parse_id": parse_id,
+                    "local_parse_removed": False,
+                    "embedding_ready": False,
+                }
+            time.sleep(min(5, remaining))
 
     def delete(self, parse_id: str) -> dict:
         return self._request("DELETE", f"content/articles/{UUID(parse_id)}")
@@ -164,7 +291,11 @@ class SemanticLibrary(Library):
                     if region.get("bbox_pt")
                     else page_image(png, region)
                 )
-                score = model.score(query, region["excerpt"], image)
+                text = region["excerpt"]
+                if tail := region.get("excerpt_tail"):
+                    text += f" […] {tail}"
+                text = _with_context(text, region.get("context"))
+                score = model.score(query, text, image)
                 if not math.isfinite(score):
                     raise ValueError("Invalid reranker score")
                 pairs.append((score, region))
@@ -208,7 +339,11 @@ class SemanticLibrary(Library):
         if encoder is not None:
             try:
                 with _model(
-                    encoder, load_encoder, device=device, dimensions=dimensions, revision=revision
+                    encoder,
+                    load_encoder,
+                    device=device,
+                    dimensions=dimensions,
+                    revision=revision,
                 ) as model:
                     vector = model.query(query)
                     profile = model.profile
@@ -245,7 +380,32 @@ class SemanticLibrary(Library):
         return response
 
 
+def _import_job(client, args):
+    job = _managed_job(args.job or zotero.pending_job())
+    if (job / "indexed.json").exists():
+        raise ValueError("Already indexed. Export a new job if the attachment has changed.")
+    pdf, bundle = job / "input.pdf", job / "bundle"
+    source = _source(job / "source.json")
+    if source["manager"] != "zotero":
+        raise ValueError("Expected a Zotero export")
+    if not bundle.exists():
+        if not source["library"].startswith("local/"):
+            zotero.check_source(source, pdf)
+        parse_pdf(pdf, bundle, allow_provider=args.allow_provider)
+        if source != _source(job / "source.json"):
+            raise ValueError("Zotero job changed during parsing")
+    result = client.upload(bundle, source, pdf=pdf)
+    print(
+        f"Uploaded parse {result['id']}. Waiting for the embedding worker.",
+        file=sys.stderr,
+    )
+    result.update(client.cleanup(job, result["id"], wait=args.wait))
+    return result
+
+
 def _run(args):
+    if args.command == "check-zotero":
+        return zotero.check_source(_source(args.source), args.pdf)
     if args.command in ("parse", "validate"):
         if args.command == "parse":
             doc = parse_pdf(args.pdf, args.bundle, allow_provider=args.allow_provider)
@@ -254,12 +414,38 @@ def _run(args):
         return {key: doc[key] for key in ("format", "source_sha256", "page_count")}
 
     client = SemanticLibrary(worker=args.command == "worker")
+    if args.command == "import":
+        return _import_job(client, args)
     if args.command == "upload":
-        return client.upload(args.bundle, args.source, pdf=args.pdf)
+        if args.cleanup_after_embedding:
+            job = _managed_job(args.bundle.parent)
+            if (
+                args.bundle.name != "bundle"
+                or args.source.absolute() != job / "source.json"
+                or args.pdf is None
+                or args.pdf.absolute() != job / "input.pdf"
+            ):
+                raise ValueError("Use the same job's bundle, source.json and input.pdf for cleanup")
+        result = client.upload(
+            args.bundle, args.source, pdf=args.pdf, check_zotero=args.check_zotero
+        )
+        if args.cleanup_after_embedding:
+            print(
+                f"Uploaded parse {result['id']}. Waiting for embedding completion.",
+                file=sys.stderr,
+            )
+            result.update(client.cleanup(job, result["id"], wait=900))
+        return result
+    if args.command == "cleanup":
+        return client.cleanup(args.job, args.parse_id)
     if args.command == "delete":
         return client.delete(args.parse_id)
-    options = {"device": args.device, "dimensions": args.dimensions, "revision": args.revision}
-    if args.command == "search":
+    options = {
+        "device": args.device,
+        "dimensions": args.dimensions,
+        "revision": args.revision,
+    }
+    if args.command == "semantic-search":
         return client.search(
             args.query,
             encoder=args.model,
@@ -281,29 +467,66 @@ def _run(args):
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(prog="fridica-scholar-p4", description=__doc__)
+    parser = argparse.ArgumentParser(prog="fridica-scholar", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    parse = commands.add_parser("parse", help="Use Codex CLI on a local PDF")
+    sub = {
+        name: commands.add_parser(name, help=help_text, description=help_text)
+        for name, help_text in COMMANDS.items()
+    }
+    ingest = sub["import"]
+    ingest.add_argument("job", type=Path, nargs="?", help="Defaults to the only pending Zotero job")
+    ingest.add_argument(
+        "--wait",
+        type=int,
+        default=900,
+        help="Seconds to await embedding before leaving the bundle for retry",
+    )
+    parse = sub["parse"]
     parse.add_argument("pdf", type=Path)
     parse.add_argument("bundle", type=Path, help="New output directory")
-    parse.add_argument(
-        "--allow-provider",
-        action="store_true",
-        help="Permit the Codex provider to receive article content",
-    )
-    validate = commands.add_parser("validate", help="Check a local article bundle")
-    upload = commands.add_parser("upload", help="Send a validated article to Scholar")
+    for command in (parse, ingest):
+        command.add_argument(
+            "--allow-provider",
+            action="store_true",
+            help="Permit the Codex provider to receive article content",
+        )
+    check = sub["check-zotero"]
+    check.add_argument("--source", type=Path, required=True, help="Exported source.json")
+    check.add_argument("--pdf", type=Path, required=True, help="Exported input.pdf")
+    validate = sub["validate"]
+    upload = sub["upload"]
     upload.add_argument("--source", type=Path, required=True, help="Source binding JSON file")
+    upload.add_argument(
+        "--cleanup-after-embedding",
+        action="store_true",
+        help="Wait up to 15 minutes and remove the verified parse and exported Zotero PDF copy",
+    )
+    checks = upload.add_mutually_exclusive_group()
+    checks.add_argument(
+        "--check-zotero",
+        action="store_true",
+        default=None,
+        help="Require a local Zotero check, including for exports without a client version",
+    )
+    checks.add_argument(
+        "--offline-source",
+        dest="check_zotero",
+        action="store_false",
+        help="Upload a reviewed snapshot without contacting Zotero Desktop",
+    )
     for command in (validate, upload):
         command.add_argument("bundle", type=Path)
         command.add_argument(
             "--pdf", type=Path, help="Match the original local PDF before proceeding"
         )
-    delete = commands.add_parser("delete", help="Delete an article by parse UUID")
+    cleanup = sub["cleanup"]
+    cleanup.add_argument("job", type=Path)
+    cleanup.add_argument("--parse-id", required=True, help="Parse UUID returned by upload")
+    delete = sub["delete"]
     delete.add_argument("parse_id")
-    worker = commands.add_parser("worker", help="Poll for embedding work with SCHOLAR_WORKER_TOKEN")
+    worker = sub["worker"]
     worker.add_argument("--once", action="store_true", help="Claim at most one job and exit")
-    search = commands.add_parser("search", help="Search with SCHOLAR_CONTENT_TOKEN")
+    search = sub["semantic-search"]
     search.add_argument("query")
     search.add_argument("--reranker", help="Local reranker checkpoint directory")
     search.add_argument(
@@ -321,6 +544,8 @@ def main(argv=None) -> int:
         command.add_argument("--dimensions", type=int)
         command.add_argument("--revision", help="Identifier of the reviewed encoder weights")
     args = parser.parse_args(argv)
+    if args.command == "import" and args.wait < 0:
+        parser.error("--wait must be nonnegative")
     try:
         print(json.dumps(_run(args), allow_nan=False))
         return 0

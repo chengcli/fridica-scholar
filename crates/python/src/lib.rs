@@ -56,6 +56,15 @@ mod _native {
     }
 
     #[pyfunction]
+    fn paragraph_context(py: Python<'_>, manifest: &str) -> PyResult<String> {
+        py.detach(|| {
+            let doc = serde_json::from_str(manifest)?;
+            serde_json::to_string(&scholar::knowledge::paragraphs::paragraph_context(&doc))
+        })
+        .map_err(|err| PyValueError::new_err(err.to_string()))
+    }
+
+    #[pyfunction]
     fn main(py: Python<'_>, args: Vec<String>) -> i32 {
         py.detach(move || scholar::cli::run(args))
     }

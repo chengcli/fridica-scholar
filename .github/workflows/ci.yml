@@ -105,16 +105,18 @@ jobs:
           wheels=(dist/*.whl)
           python -m pip install "${wheels[0]}[pdf,agent]"
           python -m unittest discover -s tests -p test_agent.py -v
-          fridica-scholar-p4 validate docs/p4/example --pdf docs/p4/example/input.pdf
+          fridica-scholar validate docs/p4/example --pdf docs/p4/example/input.pdf
           python -m unittest discover -s tests -p test_article.py -v
           python -m unittest discover -s tests -p test_embedding.py -v
           python -m unittest discover -s tests -p test_semantic_client.py -v
-      - name: Validate Lightsail systemd units against the installed CLI
+          python -m unittest discover -s tests -p test_zotero.py -v
+      - name: Validate Lightsail and worker systemd units against the installed CLI
         if: runner.os == 'Linux'
         run: |
           units=$(mktemp -d)
-          for unit in deploy/lightsail/*.service deploy/lightsail/*.timer; do
+          for unit in deploy/lightsail/*.service deploy/lightsail/*.timer deploy/worker/*.service; do
             sed -e "s|/opt/fridica-scholar/venv/bin/fridica-scholar|$(command -v fridica-scholar)|" \
+                -e "s|%h/.local/share/fridica-scholar/p4/venv/bin/fridica-scholar|$(command -v fridica-scholar)|" \
                 -e "s|/opt/fridica-scholar/deploy/|$PWD/deploy/|" \
                 "$unit" > "$units/${unit##*/}"
           done

@@ -67,4 +67,16 @@ def call(provider: str, name: str, arguments: dict[str, Any]) -> Any:
 
 def main() -> int:
     """Run the Scholar CLI with the current process arguments."""
-    return _native.main(sys.argv)
+    from . import semantic
+
+    args = sys.argv[1:]
+    if args and args[0] in semantic.COMMANDS:
+        return semantic.main(args)
+    if len(args) == 2 and args[0] == "help" and args[1] in semantic.COMMANDS:
+        return semantic.main([args[1], "--help"])
+    result = _native.main(sys.argv)
+    if args in (["--help"], ["-h"], ["help"]):
+        print("\nArticle commands")
+        for name, description in semantic.COMMANDS.items():
+            print(f"  {name:17} {description}")
+    return result

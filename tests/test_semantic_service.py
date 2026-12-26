@@ -11,12 +11,14 @@ import os
 import secrets
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import uuid
 from pathlib import Path
 
 from fridica_scholar import Library
+from fridica_scholar.article import validate_bundle
 from fridica_scholar.embedding import load_encoder
 from fridica_scholar.semantic import SemanticLibrary
 
@@ -70,6 +72,13 @@ class SemanticServiceTests(ServiceFixture):
             ["psql", "-Xwq", "-v", "ON_ERROR_STOP=1", "-d", name, "-c", statement], check=True
         )
 
+    def write_manifest(self, bundle, doc):
+        raw = json.dumps(doc).encode()
+        (bundle / "out/document.json").write_bytes(raw)
+        receipt = json.loads((bundle / "receipt.json").read_bytes())
+        receipt["manifest_sha256"] = hashlib.sha256(raw).hexdigest()
+        (bundle / "receipt.json").write_text(json.dumps(receipt))
+
     def replace(self):
         with tempfile.TemporaryDirectory() as temp:
             bundle = shutil.copytree(EXAMPLE, Path(temp) / "revised")
@@ -77,12 +86,45 @@ class SemanticServiceTests(ServiceFixture):
             pdf.write_bytes(pdf.read_bytes() + b"\n")
             doc = json.loads(MANIFEST)
             doc["source_sha256"] = hashlib.sha256(pdf.read_bytes()).hexdigest()
-            raw = json.dumps(doc).encode()
-            (bundle / "out/document.json").write_bytes(raw)
-            receipt = json.loads((bundle / "receipt.json").read_bytes())
-            receipt["manifest_sha256"] = hashlib.sha256(raw).hexdigest()
-            (bundle / "receipt.json").write_text(json.dumps(receipt))
+            self.write_manifest(bundle, doc)
             return self.writer.upload(bundle, {**SOURCE, "version": 3}, pdf=pdf)["id"]
+
+    def test_lexical_search_across_columns_preserves_separate_citations(self):
+        with self.server(self.grants) as url, tempfile.TemporaryDirectory() as temp:
+            self.clients(url)
+            self.seed()
+            bundle = shutil.copytree(EXAMPLE, Path(temp) / "columns")
+            doc = json.loads(MANIFEST)
+            page = doc["pages"][0]
+            left, figure, right = (page["blocks"][i] for i in (2, 4, 6))
+            page["blocks"] = [left, figure, right]
+            left.update(id="p1b1", bbox_pt=[36, 458, 230, 485])
+            figure.update(id="p1b2", bbox_pt=[260, 52, 468, 205])
+            right.update(id="p1b3", bbox_pt=[260, 215, 468, 245])
+            left["content"]["text"] = "Internal waves"
+            right["content"]["text"] = "depend on buoyancy."
+            self.write_manifest(bundle, doc)
+            self.writer.upload(bundle, SOURCE)
+
+            (hit,) = self.reader.search("waves buoyancy")["results"]
+            regions = {r["unit_id"]: r for r in hit["evidence"]}
+            self.assertEqual(set(regions), {"p1b1", "p1b3"})
+            for block, side, neighbor in [(left, "after", right), (right, "before", left)]:
+                region = regions[block["id"]]
+                self.assertEqual(region["excerpt"], block["content"]["text"])
+                self.assertEqual(region["bbox_pt"], block["bbox_pt"])
+                self.assertEqual(
+                    region["context"][side],
+                    {
+                        "unit_id": neighbor["id"],
+                        "page": 1,
+                        "bbox_pt": neighbor["bbox_pt"],
+                        "excerpt": neighbor["content"]["text"],
+                        "inferred": True,
+                    },
+                )
+            # The figure caption is searchable separately, never as part of the sentence.
+            self.assertEqual(self.reader.search("waves cloud")["results"], [])
 
     def test_scope_filters_lexical_and_restart_without_pgvector(self):
         with self.server(self.grants) as url:
@@ -230,6 +272,8 @@ class SemanticServiceTests(ServiceFixture):
             }
             draft = self.writer._request("POST", "content/uploads", request)
             self.assertFalse(draft["ready"])
+            with self.rejected(404):
+                self.reader._request("GET", f"content/articles/{draft['id']}/status")
             prefix = "content/uploads/" + draft["id"]
             first = {"data": base64.b64encode(MANIFEST).decode()}
             for _ in range(2):
@@ -292,6 +336,81 @@ class SemanticServiceTests(ServiceFixture):
             )
             self.assertEqual(rows.strip(), b"0")
             self.writer.delete(upload["id"])
+
+    @PGVECTOR
+    def test_zotero_import_keeps_pdf_and_bundle_until_worker_commits(self):
+        self.sql("CREATE EXTENSION vector")
+        with self.server(self.grants) as url, tempfile.TemporaryDirectory() as temp:
+            self.clients(url)
+            self.seed()
+            job = Path(temp) / "fridica-scholar-jobs" / f"scholar-{uuid.uuid4()}"
+            job.mkdir(parents=True)
+            pdf = job / "input.pdf"
+            shutil.copyfile(EXAMPLE / "input.pdf", pdf)
+            (job / "source.json").write_text(json.dumps(SOURCE))
+            bundle = job / "bundle"
+            # A pre-parsed snapshot without a desktop counter needs neither Codex nor Zotero.
+            doc = validate_bundle(EXAMPLE, source=pdf, destination=bundle)
+            notice = {"source": SOURCE, "source_sha256": doc["source_sha256"]}
+            parsed = job.with_suffix(".parsed.json")
+            indexed = job.with_suffix(".indexed.json")
+            receipt = job / "indexed.json"
+            command = [sys.executable, "-m", "fridica_scholar", "import", str(job), "--wait", "0"]
+            env = dict(os.environ, SCHOLAR_URL=url, SCHOLAR_CONTENT_TOKEN=self.grants[0]["token"])
+            pending = json.loads(subprocess.check_output(command, env=env))
+            self.assertFalse(pending["local_parse_removed"])
+            self.assertEqual(pdf.read_bytes(), (EXAMPLE / "input.pdf").read_bytes())
+            self.assertEqual((bundle / "out/document.json").read_bytes(), MANIFEST)
+            self.assertEqual((bundle / "out/pages/0001.png").read_bytes(), PNG)
+            self.assertFalse(parsed.exists())
+            self.assertFalse(indexed.exists())
+            self.assertFalse(receipt.exists())
+
+            finished = self.worker.work_once(load_encoder("baseline", dimensions=64))
+            self.assertEqual(finished["parse_id"], pending["id"])
+            done = json.loads(subprocess.check_output(command, env=env))
+            self.assertEqual(done["id"], pending["id"])
+            self.assertTrue(done["local_parse_removed"])
+            self.assertFalse(bundle.exists())
+            self.assertFalse(pdf.exists())
+            self.assertFalse(parsed.exists())
+            self.assertEqual(json.loads(indexed.read_bytes()), notice)
+            self.assertEqual(json.loads(receipt.read_bytes())["parse_id"], pending["id"])
+            self.assertEqual(json.loads((job / "source.json").read_bytes()), SOURCE)
+
+    @PGVECTOR
+    def test_embedding_status_tracks_only_current_committed_generations(self):
+        self.sql("CREATE EXTENSION vector")
+        encoder = load_encoder("baseline", dimensions=64)
+        with self.server(self.grants) as url:
+            self.clients(url)
+            self.seed()
+            uploaded = self.writer.upload(EXAMPLE, SOURCE)
+            self.assertTrue(uploaded["ready"])
+            path = f"content/articles/{uploaded['id']}/status"
+            expected = {
+                "parse_id": uploaded["id"],
+                **{k: SOURCE[k] for k in ("manager", "library", "key", "attachment_key")},
+                "source_sha256": json.loads(MANIFEST)["source_sha256"],
+                "manifest_sha256": hashlib.sha256(MANIFEST).hexdigest(),
+                "embedding_ready": False,
+            }
+            self.assertEqual(self.writer._request("GET", path), expected)
+            for client, code in ((self.other, 404), (self.worker, 403), (self.metadata, 401)):
+                with self.rejected(code):
+                    client._request("GET", path)
+            self.assertEqual(self.worker.work_once(encoder)["parse_id"], uploaded["id"])
+            self.assertEqual(
+                self.reader._request("GET", path), {**expected, "embedding_ready": True}
+            )
+            new = self.replace()
+            with self.rejected(404):
+                self.reader._request("GET", path)
+            path = f"content/articles/{new}/status"
+            self.assertFalse(self.reader._request("GET", path)["embedding_ready"])
+            self.writer.delete(new)
+            with self.rejected(404):
+                self.reader._request("GET", path)
 
     @PGVECTOR
     def test_pgvector_activation_and_replacement(self):
@@ -372,10 +491,14 @@ class SemanticServiceTests(ServiceFixture):
                     submit(unit, vector)
             with self.rejected(409):
                 self.worker._request("POST", prefix + "/finish", {})
+            status = f"content/articles/{claim['parse_id']}/status"
+            self.assertFalse(self.reader._request("GET", status)["embedding_ready"])
             self.assertEqual(
                 self.reader.search("Ntotal", encoder=encoder)["fallback"], "index_unavailable"
             )
             self.sql("UPDATE scholar_generations SET expires_at=now() - interval '1 minute'")
+            self.assertFalse(self.reader._request("GET", status)["embedding_ready"])
             self.assertEqual(self.peer.work_once(encoder)["units"], 11)
+            self.assertTrue(self.reader._request("GET", status)["embedding_ready"])
             with self.rejected(409):
                 submit("article", valid)
