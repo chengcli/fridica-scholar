@@ -76,6 +76,7 @@ sys.exit({exit_code})
         fake.chmod(0o700)
         result = subprocess.run(
             [sys.executable, "-I", "-c", HELPER.read_text()],
+            check=False,
             cwd=self.root,
             env={
                 "HOME": str(self.root),
@@ -164,6 +165,8 @@ sys.exit({exit_code})
             "unfinished shell": [spawn, shell_start, activity, wait, done],
         }.items():
             with self.subTest(case=case):
+                if case != "no web check":
+                    events = [web, *events]
                 self.assertEqual(self.run_agent(events=events), (1, UNKNOWN))
 
     def test_arxiv_evidence_and_unresolved_are_distinct_from_failure(self):

@@ -136,7 +136,7 @@ def _check_delegation(events, proposed):
     for line in events.splitlines():
         event = json.loads(line, object_pairs_hook=_object)
         if not isinstance(event, dict):
-            raise ValueError
+            raise TypeError
         if event.get("type") == "turn.completed":
             if state != "completed":
                 raise ValueError
@@ -145,7 +145,7 @@ def _check_delegation(events, proposed):
             continue
         item = event.get("item")
         if not isinstance(item, dict):
-            raise ValueError
+            raise TypeError
         if event["type"] == "item.started":
             if item.get("type") in ("command_execution", "file_change", "mcp_tool_call"):
                 raise ValueError
@@ -245,7 +245,14 @@ def main():
     try:
         answer = _resolve(_citation(sys.stdin.buffer.read(_LIMIT + 1)))
         status = 0
-    except (OSError, ValueError, RecursionError, subprocess.SubprocessError, KeyboardInterrupt):
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        RecursionError,
+        subprocess.SubprocessError,
+        KeyboardInterrupt,
+    ):
         # Never echo a citation, child output, command or provider details.
         answer = _UNKNOWN
         status = 1

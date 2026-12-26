@@ -175,16 +175,16 @@ class ServiceTests(ServiceFixture):
             db = scholar.Library(url, self.curator)
             title = "Gravity waves in giant planet atmospheres"
             original = db.import_paper(
-                dict(title=title, arxiv_id="2401.12345v2", doi="10.1234/paper")
+                {"title": title, "arxiv_id": "2401.12345v2", "doi": "10.1234/paper"}
             )
-            external = dict(manager="zotero", library="users/1", key="ABC12345", version=1)
-            hint = dict(title=title, arxiv_id="2401.12345", external=external)
+            external = {"manager": "zotero", "library": "users/1", "key": "ABC12345", "version": 1}
+            hint = {"title": title, "arxiv_id": "2401.12345", "external": external}
             route = "papers/resolve-doi"
             result = db._request("POST", route, hint)
             self.assertEqual(
                 result, {"doi": "10.1234/paper", "paper_id": original["id"], "origin": "library"}
             )
-            db.import_paper(dict(title=title, external=external, doi="10.1234/unrelated"))
+            db.import_paper({"title": title, "external": external, "doi": "10.1234/unrelated"})
             with self.rejected(409):
                 db._request("POST", route, hint)
 
