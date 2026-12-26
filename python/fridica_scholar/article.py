@@ -268,7 +268,13 @@ def _verified_parse_files(bundle, pdf, status):
     """Identify generated files only when the stored, indexed article matches."""
     _require(status.get("embedding_ready") is True, "Embedding is not ready")
     _directory(bundle, {"out", "receipt.json"})
-    doc = validate_bundle(bundle, source=pdf)
+    # Upload validated PDF geometry on the parser thread. Recheck the exact
+    # committed PDF and manifest here without opening PyMuPDF in a second thread.
+    doc = validate_bundle(bundle)
+    _require(
+        hashlib.sha256(_read(pdf, _MAX_BYTES)).hexdigest() == doc["source_sha256"],
+        "Source PDF digest mismatch",
+    )
     out = bundle / "out"
     manifest = out / "document.json"
     _require(
@@ -368,7 +374,7 @@ def _run_codex(job, timeout):
         raise ArticleError("Could not start the Codex CLI") from None
 
 
-def parse_pdf(source, output, *, allow_provider=False, timeout=1800) -> dict:
+def parse_pdf(source, output, *, allow_provider=False, timeout=1800, expected_sha256=None) -> dict:
     """Run Codex in a fresh job on an isolated runner. Preserve partial results for review."""
     _require(allow_provider is True, "Explicit permission is required to send PDF content to Codex")
     source, output = Path(source), Path(output)
@@ -393,6 +399,11 @@ def parse_pdf(source, output, *, allow_provider=False, timeout=1800) -> dict:
             for name in _INPUTS:
                 (job / name).write_bytes(_resource(name))
                 (job / name).chmod(0o400)
+            if expected_sha256 is not None:
+                _require(
+                    hashlib.sha256(_read(staged, _MAX_BYTES)).hexdigest() == expected_sha256,
+                    "Staged PDF does not match the approved batch",
+                )
             _run_codex(job, timeout)
             _require(
                 hashlib.sha256(_read(staged, _MAX_BYTES)).digest() == digest,

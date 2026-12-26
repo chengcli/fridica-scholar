@@ -79,7 +79,7 @@ representative library remain open. The original v0.6.0 release predates P4.
 
 | Phase | Available now | Rollout checks |
 | --- | --- | --- |
-| P4.1 · Parse | Explicitly select a PDF from Zotero or another manager. Give Codex CLI [tool-selection instructions](../python/fridica_scholar/p4/parse-pdf.md) and validate the [article format](p4/contract.md). | Two different producers supply the same worker interface. Every page, equation, figure and table is accounted for or flagged for review. |
+| P4.1 · Parse | Match one PDF per paper from a Zotero selection or [collection batch](../plugins/zotero/README.md#batch-export-a-collection). Give Codex CLI [tool-selection instructions](../python/fridica_scholar/p4/parse-pdf.md) and validate the [article format](p4/contract.md). | Two different producers supply the same worker interface. Every page, equation, figure and table is accounted for or flagged for review. |
 | P4.2 · Store | Use library-scoped authorization, immutable revisions and [PostgreSQL storage](p4/storage.md) for parsed content, page pixels and vectors. | A restored library can be re-embedded with no PDF or parser access. Unauthorized clients cannot see private results. |
 | P4.3 · Embed | Run interchangeable local text and vision-language encoders. Preserve visual and writing style, individual evidence and whole-article vectors. | No silent truncation. A model change reuses the accepted parse. Measure GPU memory, throughput and storage. |
 | P4.4 · Retrieve | Combine exact identifiers, lexical search and vector retrieval. Optionally rerank evidence with a local vision-language model. | Measure Recall@10, nDCG@10, evidence locations and latency. Preserve exact IDs and lexical fallback. |

@@ -6,16 +6,21 @@ import hashlib
 import json
 import math
 import os
+import re
 import sys
 import tempfile
 import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import closing, nullcontext
+from http.client import HTTPException
 from pathlib import Path
+from threading import Event
 from uuid import UUID
 
 from . import zotero
 from .article import (
     _MAX_BYTES,
+    _object,
     _read,
     _remaining_parse_files,
     _verified_parse_files,
@@ -33,7 +38,7 @@ from .embedding import (
 from .library import Library, LibraryError
 
 COMMANDS = {
-    "import": "Parse, upload and track one Zotero job",
+    "import": "Parse, upload and track a Zotero job or an exported batch",
     "check-zotero": "Check a local Zotero export without uploading",
     "parse": "Use Codex CLI on a local PDF",
     "validate": "Check a local article bundle",
@@ -179,7 +184,7 @@ class SemanticLibrary(Library):
             raise ValueError(f"Set {name} or supply an explicit token")
         super().__init__(url, token, timeout=timeout)
 
-    def upload(self, bundle, source, *, pdf=None, check_zotero=None) -> dict:
+    def upload(self, bundle, source, *, pdf=None, check_zotero=None, expected_sha256=None) -> dict:
         """Check desktop revisions when present. Only send the portable source binding."""
         binding = _source(source)
         if check_zotero is None:
@@ -189,6 +194,8 @@ class SemanticLibrary(Library):
         with tempfile.TemporaryDirectory(prefix="scholar-upload-") as tmp:
             root = Path(tmp)
             doc = validate_bundle(bundle, source=pdf, destination=root)
+            if expected_sha256 is not None and doc["source_sha256"] != expected_sha256:
+                raise ValueError("Validated PDF does not match the approved batch")
             if check_zotero:
                 zotero.check_source(binding, pdf, expected_sha256=doc["source_sha256"])
             portable = {k: v for k, v in binding.items() if k != "client_version"}
@@ -218,7 +225,7 @@ class SemanticLibrary(Library):
                         )
             return self._request("POST", prefix + "/finish", {})
 
-    def cleanup(self, job, parse_id: str, *, wait=0) -> dict:
+    def cleanup(self, job, parse_id: str, *, wait=0, cancel=None) -> dict:
         """Delete the local parse and exported copy only after confirmed indexing."""
         job = _managed_job(job)
         source = _source(job / "source.json")
@@ -242,13 +249,14 @@ class SemanticLibrary(Library):
                 _cleanup_indexed(job, source, status)
                 return {"parse_id": parse_id, "local_parse_removed": True}
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            if remaining <= 0 or (cancel is not None and cancel.wait(min(5, remaining))):
                 return {
                     "parse_id": parse_id,
                     "local_parse_removed": False,
                     "embedding_ready": False,
                 }
-            time.sleep(min(5, remaining))
+            if cancel is None:
+                time.sleep(min(5, remaining))
 
     def delete(self, parse_id: str) -> dict:
         return self._request("DELETE", f"content/articles/{UUID(parse_id)}")
@@ -380,27 +388,152 @@ class SemanticLibrary(Library):
         return response
 
 
-def _import_job(client, args):
-    job = _managed_job(args.job or zotero.pending_job())
+def _batch_jobs(path):
+    """Validate the entire export list before any job can reach a provider."""
+    path = path.absolute()
+    if (
+        path.parent.name != zotero.JOBS
+        or path.parent.is_symlink()
+        or not path.name.startswith("batch-")
+        or path.suffix != ".json"
+        or str(UUID(path.stem[6:])) != path.stem[6:]
+    ):
+        raise ValueError("Expected a batch manifest created by the Zotero plugin")
+    manifest = json.loads(_read(path, 16 * 1024 * 1024), object_pairs_hook=_object)
+    if (
+        not isinstance(manifest, dict)
+        or set(manifest) != {"format", "jobs"}
+        or manifest["format"] != "scholar.zotero-batch/1"
+        or not isinstance(manifest["jobs"], list)
+        or not manifest["jobs"]
+    ):
+        raise ValueError("Invalid Zotero batch manifest")
+    jobs = {}
+    parents = set()
+    for entry in manifest["jobs"]:
+        if (
+            not isinstance(entry, dict)
+            or set(entry) != {"job", "source", "sha256"}
+            or not isinstance(entry["job"], str)
+            or Path(entry["job"]).name != entry["job"]
+            or not isinstance(entry["source"], dict)
+            or not isinstance(entry["sha256"], str)
+            or not re.fullmatch("[a-f0-9]{64}", entry["sha256"])
+        ):
+            raise ValueError("Invalid Zotero batch entry")
+        job = _managed_job(path.parent / entry["job"])
+        source = _source(entry["source"])
+        zotero.validate_identity(source, allow_local=True)
+        parent = (source["library"], source["key"])
+        if job in jobs or parent in parents:
+            raise ValueError("Duplicate job or parent in Zotero batch")
+        jobs[job] = entry
+        parents.add(parent)
+    return jobs
+
+
+def _upload_job(client, args, job, *, expected=None):
+    job = _managed_job(job)
     if (job / "indexed.json").exists():
         raise ValueError("Already indexed. Export a new job if the attachment has changed.")
     pdf, bundle = job / "input.pdf", job / "bundle"
     source = _source(job / "source.json")
     if source["manager"] != "zotero":
         raise ValueError("Expected a Zotero export")
-    if not bundle.exists():
+    if expected is not None and source != expected["source"]:
+        raise ValueError("Zotero source changed since batch export")
+    digest = expected["sha256"] if expected is not None else None
+    if not os.path.lexists(bundle):
+        if not args.allow_provider:
+            raise ValueError("Use --allow-provider to permit Codex to process the PDF")
         if not source["library"].startswith("local/"):
-            zotero.check_source(source, pdf)
-        parse_pdf(pdf, bundle, allow_provider=args.allow_provider)
+            zotero.check_source(source, pdf, expected_sha256=digest)
+        parse_pdf(pdf, bundle, allow_provider=args.allow_provider, expected_sha256=digest)
         if source != _source(job / "source.json"):
             raise ValueError("Zotero job changed during parsing")
-    result = client.upload(bundle, source, pdf=pdf)
-    print(
-        f"Uploaded parse {result['id']}. Waiting for the embedding worker.",
-        file=sys.stderr,
-    )
-    result.update(client.cleanup(job, result["id"], wait=args.wait))
+    result = client.upload(bundle, source, pdf=pdf, expected_sha256=digest)
+    print(f"Uploaded parse {result['id']}. Queued for indexing.", file=sys.stderr, flush=True)
     return result
+
+
+def _batch_item(client, args, job, entry):
+    # Earlier jobs may take hours. Recheck the snapshot immediately before use.
+    _managed_job(job)
+    if _source(job / "source.json") != entry["source"]:
+        raise ValueError("Zotero source changed since batch export")
+    receipt, pdf, bundle = job / "indexed.json", job / "input.pdf", job / "bundle"
+    if os.path.lexists(receipt):
+        saved = json.loads(_read(receipt, 16 * 1024))
+        if (
+            not isinstance(saved, dict)
+            or not isinstance(saved.get("parse_id"), str)
+            or str(UUID(saved["parse_id"])) != saved["parse_id"]
+            or saved.get("source_sha256") != entry["sha256"]
+        ):
+            raise ValueError("Invalid indexing receipt for this batch")
+        if args.dry_run or not (os.path.lexists(pdf) or os.path.lexists(bundle)):
+            return {"status": "skipped", "parse_id": saved["parse_id"]}
+        # Completion is recorded before any unlink. Resume only the verified cleanup.
+        return {"status": "queued", "parse_id": saved["parse_id"]}
+    if hashlib.sha256(_read(pdf, _MAX_BYTES)).hexdigest() != entry["sha256"]:
+        raise ValueError("Zotero PDF changed since batch export")
+    if args.dry_run:
+        if os.path.lexists(bundle):
+            validate_bundle(bundle, source=pdf)
+        return {"status": "ready"}
+    upload = _upload_job(client, args, job, expected=entry)
+    return {"status": "queued", "parse_id": upload["id"]}
+
+
+_BATCH_ERRORS = (OSError, HTTPException, RuntimeError, ValueError, KeyError, TypeError)
+_INDEXING_SLOTS = 2
+
+
+def _import_batch(args):
+    jobs = _batch_jobs(args.batch)
+    client = None if args.dry_run else SemanticLibrary()
+    rows = []
+    pending = {}
+    cancel = Event()
+
+    def collect():
+        done, _ = wait(pending, return_when=FIRST_COMPLETED)
+        for future in done:
+            row = pending.pop(future)
+            try:
+                ready = future.result()["local_parse_removed"]
+                row["status"] = "indexed" if ready else "pending"
+            except _BATCH_ERRORS as exc:
+                row.update(status="failed", error=str(exc))
+
+    # The server queues uploaded articles for its GPU worker. Keep one parser
+    # and bound outstanding status checks so a slow GPU cannot fill local disk.
+    with ThreadPoolExecutor(max_workers=_INDEXING_SLOTS) as pool:
+        try:
+            for index, (job, entry) in enumerate(jobs.items(), 1):
+                if len(pending) == _INDEXING_SLOTS:
+                    collect()
+                row = {"job": job.name, "key": entry["source"]["key"]}
+                rows.append(row)
+                print(f"[{index}/{len(jobs)}] {row['key']}", file=sys.stderr, flush=True)
+                try:
+                    row.update(_batch_item(client, args, job, entry))
+                    if row["status"] == "queued":
+                        future = pool.submit(
+                            client.cleanup, job, row["parse_id"], wait=args.wait, cancel=cancel
+                        )
+                        pending[future] = row
+                except _BATCH_ERRORS as exc:
+                    row.update(status="failed", error=str(exc))
+            while pending:
+                collect()
+        finally:
+            cancel.set()
+
+    summary = dict(total=len(rows), ready=0, skipped=0, indexed=0, pending=0, failed=0, jobs=rows)
+    for row in rows:
+        summary[row["status"]] += 1
+    return summary
 
 
 def _run(args):
@@ -413,9 +546,14 @@ def _run(args):
             doc = validate_bundle(args.bundle, source=args.pdf)
         return {key: doc[key] for key in ("format", "source_sha256", "page_count")}
 
+    if args.command == "import" and args.batch:
+        return _import_batch(args)
     client = SemanticLibrary(worker=args.command == "worker")
     if args.command == "import":
-        return _import_job(client, args)
+        job = args.job or zotero.pending_job()
+        result = _upload_job(client, args, job)
+        result.update(client.cleanup(job, result["id"], wait=args.wait))
+        return result
     if args.command == "upload":
         if args.cleanup_after_embedding:
             job = _managed_job(args.bundle.parent)
@@ -474,7 +612,12 @@ def main(argv=None) -> int:
         for name, help_text in COMMANDS.items()
     }
     ingest = sub["import"]
-    ingest.add_argument("job", type=Path, nargs="?", help="Defaults to the only pending Zotero job")
+    target = ingest.add_mutually_exclusive_group()
+    target.add_argument("job", type=Path, nargs="?", help="Defaults to the only pending Zotero job")
+    target.add_argument("--batch", type=Path, help="Import only the jobs in a Zotero batch manifest")
+    ingest.add_argument(
+        "--dry-run", action="store_true", help="Check a batch locally without parsing or uploading"
+    )
     ingest.add_argument(
         "--wait",
         type=int,
@@ -546,8 +689,13 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.command == "import" and args.wait < 0:
         parser.error("--wait must be nonnegative")
+    if args.command == "import" and args.dry_run and not args.batch:
+        parser.error("--dry-run requires --batch")
     try:
-        print(json.dumps(_run(args), allow_nan=False))
+        result = _run(args)
+        print(json.dumps(result, allow_nan=False))
+        if args.command == "import" and args.batch and result["failed"]:
+            return 1
         return 0
     except KeyboardInterrupt:
         return 130

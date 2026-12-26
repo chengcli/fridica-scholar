@@ -27,9 +27,10 @@ fridica-scholar validate docs/p4/example --pdf docs/p4/example/input.pdf
 ```
 
 Follow [server setup](storage.md) once. In the [Zotero plugin](../../plugins/zotero/README.md#export-selected-pdfs),
-connect to the same Scholar server and use **Sync and export checked PDFs**
-for one stored PDF. The plugin syncs the parent metadata before creating
-the local job. Keep Zotero open with
+connect to the same Scholar server and open **Export selected PDFs…**.
+Review the first-page match and use **Sync and export checked PDFs**.
+The plugin syncs the parent metadata before creating the local job.
+Keep Zotero open with
 the local API enabled for personal accounts and groups. Set `SCHOLAR_URL`
 to the private endpoint and `SCHOLAR_CONTENT_TOKEN` to the library's
 **content curator** token. Arrange for a worker to process the upload.
@@ -48,8 +49,16 @@ With one pending job in a standard Zotero profile, run the following command.
 fridica-scholar import --allow-provider
 ```
 
-For multiple pending jobs or a custom profile, pass one quoted job path
-after `import`. The companion validates the parse, uploads it
+For a [collection batch](../../plugins/zotero/README.md#batch-export-a-collection),
+set `BATCH` to the batch path shown by the plugin. Verify the files with
+`fridica-scholar import --batch "$BATCH" --dry-run`. If approved for all
+listed papers, run `fridica-scholar import --batch "$BATCH" --allow-provider`.
+The Mac or other workstation parses one PDF at a time. The server queues
+each upload for embedding while the companion starts the next paper.
+Up to two uploads can await confirmation concurrently. The companion
+leaves unrelated jobs alone and reports results in batch order.
+For a single job in a custom profile or among multiple pending jobs, pass
+one quoted job path after `import`. The companion validates the parse, uploads it
 and waits up to 900 seconds for a committed embedding. Use `--wait 0` to
 return immediately. If still pending, run `fridica-scholar import` again to
 reuse the bundle. Once indexing is confirmed, the companion signals Zotero

@@ -87,13 +87,22 @@ def _record(library, key):
     return data
 
 
-def check_source(source, pdf, *, expected_sha256=None):
-    """Verify identity and file contents without changing the exported sync version."""
+def validate_identity(source, *, allow_local=False):
+    """Check the library and keys without contacting the desktop API."""
     library = source["library"]
-    if source["manager"] != "zotero" or not re.fullmatch(r"(users|groups)/[1-9][0-9]*", library):
-        raise ValueError("The local check requires a Zotero user or group library.")
+    if source["manager"] != "zotero" or not (
+        re.fullmatch(r"(users|groups)/[1-9][0-9]*", library)
+        or (allow_local and re.fullmatch(r"local/[A-Za-z0-9]+", library))
+    ):
+        raise ValueError("Invalid Zotero library for this operation")
     if not all(re.fullmatch(r"[A-Z0-9]{8}", source[k]) for k in ("key", "attachment_key")):
         raise ValueError("Invalid Zotero item key")
+
+
+def check_source(source, pdf, *, expected_sha256=None):
+    """Verify identity and file contents without changing the exported sync version."""
+    validate_identity(source)
+    library = source["library"]
     if pdf is None:
         raise ValueError("Supply --pdf to verify the Zotero attachment.")
     content = _read(Path(pdf), _MAX_BYTES)

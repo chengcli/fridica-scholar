@@ -10,6 +10,7 @@ OUTPUT = ROOT.parents[1] / "target" / "fridica-scholar-zotero.xpi"
 FILES = (
     "manifest.json",
     "bootstrap.js",
+    "pdf-match.js",
     "scholar.js",
     "panel.xhtml",
     "locale/en-US/fridica-scholar.ftl",
