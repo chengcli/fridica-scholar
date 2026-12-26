@@ -169,11 +169,13 @@ Scholar server may store their contents, run the following command.
 fridica-scholar import --batch "$BATCH" --allow-provider
 ```
 
-Keep Zotero and the private connection open. One local parser works through
-the batch. As soon as it uploads a paper, it can start the next PDF while
-the GPU worker embeds the previous paper. The companion tracks up to two
-uploads at once. Each PDF copy remains on disk until its own embedding is
-confirmed.
+Keep Zotero and the private connection open. The companion uses two local
+parser threads by default. Each can send one approved PDF to Codex at a
+time. A shorter paper can finish before an earlier one, and the final
+report follows the original selection order. The GPU worker can embed
+uploaded papers while parsing continues. Up to two uploads can await
+confirmation at once. Each exported copy stays on disk until Scholar
+confirms its embedding.
 
 The panel shows progress as it checks papers, syncs metadata and exports
 PDFs. The **Latest batch** bar counts indexing receipts and refreshes every

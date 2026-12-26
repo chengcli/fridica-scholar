@@ -7,17 +7,18 @@ import json
 import math
 import os
 import re
+import signal
 import sys
 import tempfile
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import closing, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from http.client import HTTPException
 from pathlib import Path
-from threading import Event
+from threading import Event, current_thread, main_thread
 from uuid import UUID
 
-from . import _native, zotero
+from . import _native, article, zotero
 from .article import (
     _MAX_BYTES,
     _object,
@@ -480,31 +481,45 @@ def _batch_jobs(path):
     return jobs
 
 
-def _upload_job(client, args, job, *, expected=None):
-    job = _managed_job(job)
-    if (job / "indexed.json").exists():
-        raise ValueError("Already indexed. Export a new job if the attachment has changed.")
-    pdf, bundle = job / "input.pdf", job / "bundle"
-    source = _source(job / "source.json")
-    if source["manager"] != "zotero":
-        raise ValueError("Expected a Zotero export")
-    if expected is not None and source != expected["source"]:
-        raise ValueError("Zotero source changed since batch export")
-    digest = expected["sha256"] if expected is not None else None
-    if not os.path.lexists(bundle):
-        if not args.allow_provider:
-            raise ValueError("Use --allow-provider to permit Codex to process the PDF")
-        if not source["library"].startswith("local/"):
-            zotero.check_source(source, pdf, expected_sha256=digest, require_doi=True)
-        parse_pdf(pdf, bundle, allow_provider=args.allow_provider, expected_sha256=digest)
-        if source != _source(job / "source.json"):
-            raise ValueError("Zotero job changed during parsing")
-    result = client.upload(bundle, source, pdf=pdf, expected_sha256=digest, require_doi=True)
+def _check_parse_source(args, job, source, digest):
+    if not args.allow_provider:
+        raise ValueError("Use --allow-provider to permit Codex to process the PDF")
+    if not source["library"].startswith("local/"):
+        zotero.check_source(source, job / "input.pdf", expected_sha256=digest, require_doi=True)
+
+
+def _upload_bundle(client, job, source, digest):
+    # A concurrent parse or an indexing wait can take minutes. Check the binding
+    # again immediately before uploading, including when reusing a local bundle.
+    _managed_job(job)
+    if (job / "indexed.json").exists() or source != _source(job / "source.json"):
+        raise ValueError("Zotero job changed during parsing")
+    result = client.upload(
+        job / "bundle", source, pdf=job / "input.pdf", expected_sha256=digest, require_doi=True
+    )
     print(f"Uploaded parse {result['id']}. Checking indexing status.", file=sys.stderr, flush=True)
     return result
 
 
-def _batch_item(client, args, job, entry):
+def _upload_job(client, args, job):
+    job = _managed_job(job)
+    if (job / "indexed.json").exists():
+        raise ValueError("Already indexed. Export a new job if the attachment has changed.")
+    source = _source(job / "source.json")
+    if source["manager"] != "zotero":
+        raise ValueError("Expected a Zotero export")
+    if not os.path.lexists(job / "bundle"):
+        _check_parse_source(args, job, source, None)
+        parse_pdf(
+            job / "input.pdf",
+            job / "bundle",
+            allow_provider=args.allow_provider,
+            expected_sha256=None,
+        )
+    return _upload_bundle(client, job, source, None)
+
+
+def _batch_item(args, job, entry):
     # Earlier jobs may take hours. Recheck the snapshot immediately before use.
     _managed_job(job)
     if _source(job / "source.json") != entry["source"]:
@@ -529,57 +544,121 @@ def _batch_item(client, args, job, entry):
         if os.path.lexists(bundle):
             validate_bundle(bundle, source=pdf)
         return {"status": "ready"}
-    upload = _upload_job(client, args, job, expected=entry)
-    return {"status": "queued", "parse_id": upload["id"]}
+    return {"status": "upload" if os.path.lexists(bundle) else "parse"}
 
 
 _BATCH_ERRORS = (OSError, HTTPException, RuntimeError, ValueError, KeyError, TypeError)
+_PARSER_SLOTS = 2
 _INDEXING_SLOTS = 2
+
+
+@contextmanager
+def _batch_errors(row):
+    try:
+        yield
+    except zotero.MissingDOI:
+        row.update(status="skipped", reason="missing_publication_doi")
+    except _BATCH_ERRORS as exc:
+        row.update(status="failed", error=str(exc))
+
+
+@contextmanager
+def _batch_signals():
+    # The two Codex processes run in separate POSIX sessions. Give the batch
+    # the same chance to stop them on termination as on a keyboard interrupt.
+    def terminate(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    with ExitStack() as restore:
+        if os.name == "posix" and current_thread() is main_thread():
+            for signum in (signal.SIGTERM, signal.SIGHUP):
+                if signal.getsignal(signum) == signal.SIG_DFL:
+                    restore.callback(signal.signal, signum, signal.SIG_DFL)
+                    signal.signal(signum, terminate)
+        yield
 
 
 def _import_batch(args):
     jobs = _batch_jobs(args.batch)
     client = None if args.dry_run else SemanticLibrary()
     rows = []
+    parsing = {}
     pending = {}
     cancel = Event()
 
-    def collect():
+    def collect_indexed():
         done, _ = wait(pending, return_when=FIRST_COMPLETED)
         for future in done:
             row = pending.pop(future)
-            try:
+            with _batch_errors(row):
                 result = future.result()
                 row.update({k: result[k] for k in ("paper_id", "doi", "reason") if k in result})
                 row["status"] = result.get(
                     "status", "indexed" if result["local_parse_removed"] else "pending"
                 )
-            except _BATCH_ERRORS as exc:
-                row.update(status="failed", error=str(exc))
 
-    # The server queues uploaded articles for its GPU worker. Keep one parser
-    # and bound outstanding status checks so a slow GPU cannot fill local disk.
-    with ThreadPoolExecutor(max_workers=_INDEXING_SLOTS) as pool:
+    def submit_indexing(job, entry, row):
+        if len(pending) == _INDEXING_SLOTS:
+            collect_indexed()
+        if row["status"] != "queued":
+            upload = _upload_bundle(client, job, entry["source"], entry["sha256"])
+            row.update(status="queued", parse_id=upload["id"])
+        future = indexing.submit(
+            client.cleanup, job, row["parse_id"], wait=args.wait, cancel=cancel
+        )
+        pending[future] = row
+
+    def collect_parsed():
+        done, _ = wait(parsing, return_when=FIRST_COMPLETED)
+        for future in done:
+            job, entry, row, stage, workspace = parsing.pop(future)
+            with _batch_errors(row):
+                try:
+                    future.result()
+                    stage.publish()
+                finally:
+                    workspace.close()
+                submit_indexing(job, entry, row)
+
+    # Only the Codex subprocess waits run in parser threads. All PyMuPDF
+    # inspection, publication and upload validation stay on the calling thread.
+    # On interruption both pools must exit before their workspaces disappear.
+    with (
+        _batch_signals(),
+        ExitStack() as workspaces,
+        ThreadPoolExecutor(max_workers=_PARSER_SLOTS, thread_name_prefix="parse") as parsers,
+        ThreadPoolExecutor(max_workers=_INDEXING_SLOTS, thread_name_prefix="index") as indexing,
+    ):
         try:
             for index, (job, entry) in enumerate(jobs.items(), 1):
-                if len(pending) == _INDEXING_SLOTS:
-                    collect()
+                if len(parsing) == _PARSER_SLOTS:
+                    collect_parsed()
                 row = {"job": job.name, "key": entry["source"]["key"]}
                 rows.append(row)
                 print(f"[{index}/{len(jobs)}] {row['key']}", file=sys.stderr, flush=True)
-                try:
-                    row.update(_batch_item(client, args, job, entry))
-                    if row["status"] == "queued":
-                        future = pool.submit(
-                            client.cleanup, job, row["parse_id"], wait=args.wait, cancel=cancel
+                with _batch_errors(row):
+                    row.update(_batch_item(args, job, entry))
+                    if row["status"] == "parse":
+                        _check_parse_source(args, job, entry["source"], entry["sha256"])
+                        workspace = workspaces.enter_context(ExitStack())
+                        stage = workspace.enter_context(
+                            article._stage_pdf(
+                                job / "input.pdf",
+                                job / "bundle",
+                                allow_provider=args.allow_provider,
+                                expected_sha256=entry["sha256"],
+                            )
                         )
-                        pending[future] = row
-                except zotero.MissingDOI:
-                    row.update(status="skipped", reason="missing_publication_doi")
-                except _BATCH_ERRORS as exc:
-                    row.update(status="failed", error=str(exc))
+                        future = parsers.submit(
+                            article._run_codex, stage.job, article._PARSE_TIMEOUT, cancel=cancel
+                        )
+                        parsing[future] = job, entry, row, stage, workspace
+                    elif row["status"] in ("upload", "queued"):
+                        submit_indexing(job, entry, row)
+            while parsing:
+                collect_parsed()
             while pending:
-                collect()
+                collect_indexed()
         finally:
             cancel.set()
 
@@ -678,7 +757,7 @@ def main(argv=None) -> int:
     target = ingest.add_mutually_exclusive_group()
     target.add_argument("job", type=Path, nargs="?", help="Defaults to the only pending Zotero job")
     target.add_argument(
-        "--batch", type=Path, help="Import only the jobs in a Zotero batch manifest"
+        "--batch", type=Path, help="Import a Zotero batch with up to two concurrent PDF extractions"
     )
     ingest.add_argument(
         "--dry-run", action="store_true", help="Check a batch locally without parsing or uploading"
