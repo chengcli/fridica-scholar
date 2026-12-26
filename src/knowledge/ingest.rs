@@ -12,6 +12,42 @@ pub(super) fn clean(value: &mut String, limit: usize, field: &str) -> Result<()>
     Ok(())
 }
 
+const ARXIV_DOI: &str = "10.48550/arxiv.";
+
+fn normalize_doi(raw: &str) -> Result<String> {
+    let raw = raw.trim().to_ascii_lowercase();
+    let doi = [
+        "https://doi.org/",
+        "http://doi.org/",
+        "https://dx.doi.org/",
+        "http://dx.doi.org/",
+        "doi:",
+    ]
+    .iter()
+    .find_map(|prefix| raw.strip_prefix(prefix))
+    .unwrap_or(&raw)
+    .trim();
+    let valid = doi
+        .strip_prefix("10.")
+        .and_then(|s| s.split_once('/'))
+        .is_some_and(|(prefix, suffix)| {
+            (4..=9).contains(&prefix.len())
+                && prefix.bytes().all(|b| b.is_ascii_digit())
+                && !suffix.is_empty()
+        });
+    if !valid || doi.len() > 2048 || doi.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(Error::Invalid("invalid DOI".into()));
+    }
+    Ok(doi.to_owned())
+}
+
+/// Return the canonical publication DOI that ingest would store, if any.
+pub fn publication_doi(raw: &str) -> Option<String> {
+    normalize_doi(raw)
+        .ok()
+        .filter(|doi| !doi.starts_with(ARXIV_DOI))
+}
+
 // The input snapshot retains the arXiv revision. Only its stable base ID
 // participates in matching, including for papers identified by an arXiv DOI.
 fn normalize(input: &mut PaperInput) -> Result<Option<String>> {
@@ -61,30 +97,8 @@ fn normalize(input: &mut PaperInput) -> Result<Option<String>> {
         }
     }
     if let Some(raw) = &input.doi {
-        let raw = raw.trim().to_ascii_lowercase();
-        let doi = [
-            "https://doi.org/",
-            "http://doi.org/",
-            "https://dx.doi.org/",
-            "http://dx.doi.org/",
-            "doi:",
-        ]
-        .iter()
-        .find_map(|prefix| raw.strip_prefix(prefix))
-        .unwrap_or(&raw)
-        .trim();
-        let valid = doi
-            .strip_prefix("10.")
-            .and_then(|s| s.split_once('/'))
-            .is_some_and(|(prefix, suffix)| {
-                (4..=9).contains(&prefix.len())
-                    && prefix.bytes().all(|b| b.is_ascii_digit())
-                    && !suffix.is_empty()
-            });
-        if !valid || doi.len() > 2048 || doi.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            return Err(Error::Invalid("invalid DOI".into()));
-        }
-        if let Some(preprint) = doi.strip_prefix("10.48550/arxiv.") {
+        let doi = normalize_doi(raw)?;
+        if let Some(preprint) = doi.strip_prefix(ARXIV_DOI) {
             if input
                 .arxiv_id
                 .as_ref()
@@ -95,7 +109,7 @@ fn normalize(input: &mut PaperInput) -> Result<Option<String>> {
             input.arxiv_id.get_or_insert_with(|| preprint.to_owned());
             input.doi = None;
         } else {
-            input.doi = Some(doi.to_owned());
+            input.doi = Some(doi);
         }
     }
     let mut arxiv = None;

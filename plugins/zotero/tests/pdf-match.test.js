@@ -6,7 +6,7 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-const plugin = vm.createContext({});
+const plugin = vm.createContext({ TextEncoder });
 for (const script of ["pdf-match.js", "scholar.js"]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, "..", script), "utf8"), plugin);
 }
@@ -16,6 +16,23 @@ function match(text, fields = {}) {
     const metadata = { title, ...fields };
     return plugin.matchPDF(plugin.pdfIdentity({ getField: key => metadata[key] || "" }), text);
 }
+
+test("PDF eligibility follows the server's publication DOI rules", () => {
+    for (const prefix of ["", "DOI: ", "https://doi.org/", "http://doi.org/", "https://dx.doi.org/", "HTTP://DX.DOI.ORG/"]) {
+        assert.equal(plugin.publicationDOI(" " + prefix + "10.1234/AbC "), "10.1234/abc");
+    }
+    for (const doi of ["10.123456789/a/b", "10.48550/other", "10.1234/" + "a".repeat(2040)]) {
+        assert.equal(plugin.publicationDOI(doi), doi);
+    }
+    assert.equal(plugin.publicationDOI("10.1234/ÉTUDE"), "10.1234/Étude");
+    for (const doi of [
+        "", "10.123/abc", "10.1234567890/abc", "10.1234/", "10.1234/a b", "10.1234/a\u007fb",
+        "see 10.1234/abc", "doi:https://doi.org/10.1234/abc", "https://doi.org/10.48550/arXiv.2301.01001",
+        "10.1234/" + "é".repeat(1021),
+    ]) {
+        assert.equal(plugin.publicationDOI(doi), "");
+    }
+});
 
 test("DOIs are compared as whole identifiers, with case, URL and line-wrap normalization", () => {
     const fields = { DOI: "https://doi.org/10.1234/Atmos-032001" };

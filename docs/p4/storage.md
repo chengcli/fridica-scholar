@@ -6,6 +6,31 @@ tables, figure descriptions, layout, rendered pages and embeddings are
 durable in PostgreSQL. Treat the database, dumps and exported job directories
 as complete copies of the papers.
 
+## Resolve an article UUID to its DOI
+
+Use `paper_id` for the article. A paper keeps its UUID across reimports,
+new PDF versions and model changes. A `parse_id` identifies a particular
+parsed copy in its library. Every vector references that copy.
+
+The database enforces a one-to-one mapping between publication DOIs and
+paper UUIDs through the unique keys on `scholar_paper_ids`. The DOI may
+be absent for a metadata record or older parse. Look it up with
+`Library.paper(paper_id)["doi"]` on an authenticated library client.
+Article status, worker completion and semantic search also report the pair.
+
+For a database check, set the psql variable `paper_id` to the UUID and run
+
+```sql
+SELECT id AS paper_id, doi
+FROM scholar_records
+WHERE id = :'paper_id'::uuid;
+```
+
+For a current parse UUID, request `GET /v1/content/articles/{parse_id}/status`
+with the library's reader or content curator token. The API checks the
+library scope and returns `parse_id`, `paper_id`, `doi`, `embedding_eligible`
+and `embedding_ready` alongside the attachment details.
+
 ## Enable on the server
 
 Use the wheel and server from this checkout. Back up an existing library

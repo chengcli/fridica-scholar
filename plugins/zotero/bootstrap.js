@@ -230,13 +230,13 @@ function openPanel(window) {
         updateActions();
     }
 
-    function syncItems(parents, onProgress) {
+    function syncItems(parents, onSynced) {
         if (libraryName(libraryID) !== library) throw new Error("Library changed. Reopen Scholar.");
         return syncSelection(request, parents, payload => window.confirm(
             payload.title + " (" + payload.external.key + ")\n\n"
             + "Scholar has different collections or tags at the same Zotero version and time. "
             + "Replace Scholar's saved collections and tags with this Zotero copy?"
-        ), onProgress);
+        ), onSynced);
     }
 
     async function sync() {
@@ -319,16 +319,19 @@ function openPanel(window) {
             + "to private jobs in this profile? The PDFs stay local until you run the companion. "
             + "Scholar adds Indexed after the database confirms embedding.")) return;
 
-        const parents = new Map();
+        const parents = [];
         if (!localOnly) {
             for (const pdf of choices) {
-                const parent = await checkedPDFParent(pdf, controller.signal);
-                parents.set(parent.id, parent);
+                parents.push(await checkedPDFParent(pdf, controller.signal));
             }
             // Register every checked parent before the companion can see any new jobs.
             // Keep the selection for author linking independent of the checked PDFs.
             try {
-                await syncItems([...parents.values()], workProgress("Syncing metadata", parents.size));
+                const progress = workProgress("Syncing metadata", parents.length);
+                await syncItems(parents, (count, paper) => {
+                    choices[count - 1] = bindPDFPaper(choices[count - 1], paper);
+                    progress(count);
+                });
             }
             catch (error) {
                 throw new Error(error.message + " No PDF jobs created. Earlier metadata changes may have been saved.");
@@ -350,7 +353,7 @@ function openPanel(window) {
         }
         if (localOnly) return "Exported " + jobs.length + " local PDF job(s) without syncing metadata. "
             + "Connect and use Sync selection for the parent papers before importing.";
-        return "Synced " + parents.size + " parent item(s) and exported " + jobs.length
+        return "Synced " + parents.length + " parent item(s) and exported " + jobs.length
             + " local PDF job(s). If you consent to sharing the PDF "
             + "with your Codex provider, run fridica-scholar import "
             + (manifest ? '--batch "<batch path>" ' : '"<job path>" ') + "--allow-provider.";

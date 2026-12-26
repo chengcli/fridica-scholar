@@ -60,11 +60,14 @@ review the latest state before trying again.
    filename, attachment key and reason for each match.
 3. Choose **Sync and export checked PDFs** and confirm. The plugin sends
    [metadata](#metadata-sent-to-scholar) once per parent with a checked PDF.
-   You can skip **Sync selection**. After all parents sync, the plugin creates
+   You can skip **Sync selection**. The plugin checks that Scholar returned
+   a paper UUID with the expected DOI, library and Zotero item key for each
+   parent. After all parents sync, the plugin creates
    a private `fridica-scholar-jobs/scholar-<uuid>` folder inside your Zotero
-   profile for each PDF. It saves the copy as `input.pdf` and the Zotero
-   identifiers and attachment versions in `source.json`. The panel shows
-   each job path.
+   profile for each PDF. It saves the copy as `input.pdf` and records the
+   publication DOI, Scholar `paper_id`, Zotero identifiers and attachment
+   versions in `source.json`.
+   The panel shows each job path.
 4. Keep Zotero open and enable its local API for account and group libraries.
    Follow [companion setup](../../docs/p4/README.md#parse-and-upload).
    Set `SCHOLAR_URL` and the library's **content curator** token in
@@ -84,15 +87,16 @@ If a sync fails or you decline a conflict prompt, the plugin creates no jobs
 for that batch. Earlier metadata updates may already be saved. Resolve the
 issue, review the checked PDFs and retry.
 
-While disconnected, **Export local copies only** creates jobs without
-sending metadata. Before importing those jobs, connect and use **Sync
-selection** on the parent papers.
+While disconnected, **Export local copies only** saves the DOI locally
+without sending metadata or recording a Scholar `paper_id`. Before importing those
+jobs, connect and use **Sync selection** on the parent papers.
 
 The plugin checks for completion every five seconds and on restart. Once
-the database confirms a complete embedding, the plugin verifies the current
-attachment and PDF before adding **Indexed** to the editable parent.
-Existing tags are preserved. Sync the selection again to update tag filters
-in Scholar. If the attachment changes, export a fresh copy.
+the database confirms a complete embedding, the plugin checks the attachment,
+PDF and saved DOI before adding **Indexed** to the editable parent. Older
+jobs without a saved DOI still use the attachment and PDF checks. Existing
+tags are preserved. Sync the selection again to update tag filters in
+Scholar. If the DOI or attachment changes, export a fresh copy.
 
 The companion waits up to 15 minutes after upload. If the worker is still
 busy, run `fridica-scholar import` again to reuse the validated parse.
@@ -102,6 +106,12 @@ The binding and indexing receipt stay in the private job folder. Keep that
 folder until Zotero adds **Indexed**.
 
 ### How the plugin matches PDFs
+
+PDF export requires a valid publication DOI in the parent item's **DOI**
+field. The plugin lists papers with missing or invalid DOIs under skipped
+papers before reading any PDF. Scholar treats a `10.48550/arXiv.*` DOI as
+an arXiv identifier. You can still use **Sync selection** for papers without
+a publication DOI.
 
 The plugin reads the first page of each local stored PDF with Zotero's PDF
 worker. It looks for a matching DOI, arXiv ID or distinctive full title in
@@ -247,7 +257,8 @@ paper and a wrong PDF to the second paper. Connect and open the collection
 batch. Expect two preselected matches and one skipped paper. Cancel once, then choose
 **Sync and export checked PDFs** and confirm. Verify that both parent papers
 are in Scholar and the third is absent. Check that each copy matches the
-chosen file and the binding contains no path or token.
+chosen file, the `paper_id` in both `source.json` and the batch manifest
+matches Scholar, and the binding contains no path or token.
 Check that export requires no folder selection. Import a test bundle and
 verify the tags remain unchanged before the worker starts. After it finishes,
 verify **Indexed** is the only new tag, the original PDF is intact and the

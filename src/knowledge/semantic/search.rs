@@ -166,7 +166,8 @@ pub(super) async fn search(
               ON u.scope=$3 AND u.parse_id=r.parse_id AND u.unit_id=r.unit_id
         )
         SELECT coalesce(jsonb_agg(jsonb_build_object(
-                   'paper_id', h.paper_id, 'title', p.title, 'pinned', h.pinned, 'score', h.score,
+                   'paper_id', h.paper_id, 'doi', d.value, 'title', p.title,
+                   'pinned', h.pinned, 'score', h.score,
                    'match_type', h.match_type,
                    'evidence', coalesce((
                        SELECT jsonb_agg(u.evidence || jsonb_build_object(
@@ -182,6 +183,7 @@ pub(super) async fn search(
                ) ORDER BY h.pinned DESC, h.score DESC, h.paper_id), '[]'::jsonb) AS results,
                EXISTS (SELECT 1 FROM ranks WHERE channel IN ('article','style','evidence')) AS indexed
         FROM shortlist h JOIN scholar_papers p ON p.id=h.paper_id
+        LEFT JOIN scholar_paper_ids d ON d.paper_id=h.paper_id AND d.scheme='doi'
         "#,
     );
     let mut statement = sqlx::query(&sql)

@@ -17,7 +17,7 @@ from pathlib import Path
 from threading import Event
 from uuid import UUID
 
-from . import zotero
+from . import _native, zotero
 from .article import (
     _MAX_BYTES,
     _object,
@@ -76,7 +76,7 @@ def _source(value):
         fields.add("client_version")
     if (
         not isinstance(value, dict)
-        or not fields <= value.keys() <= fields | {"paper_id"}
+        or not fields <= value.keys() <= fields | {"paper_id", "doi"}
         or type(value["version"]) is not int
         or value["version"] < 0
         or not all(
@@ -86,6 +86,10 @@ def _source(value):
         )
     ):
         raise ValueError("Invalid source binding")
+    if "doi" in value and _native.publication_doi(value["doi"]) != value["doi"]:
+        raise ValueError("Expected a canonical publication DOI in the source binding")
+    if "paper_id" in value and str(UUID(value["paper_id"])) != value["paper_id"]:
+        raise ValueError("Expected a canonical paper UUID in the source binding")
     return value
 
 
@@ -184,7 +188,16 @@ class SemanticLibrary(Library):
             raise ValueError(f"Set {name} or supply an explicit token")
         super().__init__(url, token, timeout=timeout)
 
-    def upload(self, bundle, source, *, pdf=None, check_zotero=None, expected_sha256=None) -> dict:
+    def upload(
+        self,
+        bundle,
+        source,
+        *,
+        pdf=None,
+        check_zotero=None,
+        expected_sha256=None,
+        require_doi=False,
+    ) -> dict:
         """Check desktop revisions when present. Only send the portable source binding."""
         binding = _source(source)
         if check_zotero is None:
@@ -197,7 +210,9 @@ class SemanticLibrary(Library):
             if expected_sha256 is not None and doc["source_sha256"] != expected_sha256:
                 raise ValueError("Validated PDF does not match the approved batch")
             if check_zotero:
-                zotero.check_source(binding, pdf, expected_sha256=doc["source_sha256"])
+                zotero.check_source(
+                    binding, pdf, expected_sha256=doc["source_sha256"], require_doi=require_doi
+                )
             portable = {k: v for k, v in binding.items() if k != "client_version"}
             upload = self._request(
                 "POST",
@@ -243,15 +258,27 @@ class SemanticLibrary(Library):
                     for key in ("manager", "library", "key", "attachment_key")
                 )
                 or type(status.get("embedding_ready")) is not bool
+                or type(status.get("embedding_eligible", True)) is not bool
+                or ("paper_id" in source and status.get("paper_id") != source["paper_id"])
+                or ("doi" in source and status.get("doi") != source["doi"])
             ):
                 raise ValueError("Unexpected Scholar embedding status. Local bundle retained.")
+            identity = {k: status[k] for k in ("parse_id", "paper_id", "doi") if k in status}
             if status["embedding_ready"]:
                 _cleanup_indexed(job, source, status)
-                return {"parse_id": parse_id, "local_parse_removed": True}
+                return {**identity, "local_parse_removed": True}
+            if status.get("embedding_eligible") is False:
+                return {
+                    **identity,
+                    "local_parse_removed": False,
+                    "embedding_ready": False,
+                    "status": "skipped",
+                    "reason": "missing_publication_doi",
+                }
             remaining = deadline - time.monotonic()
             if remaining <= 0 or (cancel is not None and cancel.wait(min(5, remaining))):
                 return {
-                    "parse_id": parse_id,
+                    **identity,
                     "local_parse_removed": False,
                     "embedding_ready": False,
                 }
@@ -447,12 +474,12 @@ def _upload_job(client, args, job, *, expected=None):
         if not args.allow_provider:
             raise ValueError("Use --allow-provider to permit Codex to process the PDF")
         if not source["library"].startswith("local/"):
-            zotero.check_source(source, pdf, expected_sha256=digest)
+            zotero.check_source(source, pdf, expected_sha256=digest, require_doi=True)
         parse_pdf(pdf, bundle, allow_provider=args.allow_provider, expected_sha256=digest)
         if source != _source(job / "source.json"):
             raise ValueError("Zotero job changed during parsing")
-    result = client.upload(bundle, source, pdf=pdf, expected_sha256=digest)
-    print(f"Uploaded parse {result['id']}. Queued for indexing.", file=sys.stderr, flush=True)
+    result = client.upload(bundle, source, pdf=pdf, expected_sha256=digest, require_doi=True)
+    print(f"Uploaded parse {result['id']}. Checking indexing status.", file=sys.stderr, flush=True)
     return result
 
 
@@ -501,8 +528,11 @@ def _import_batch(args):
         for future in done:
             row = pending.pop(future)
             try:
-                ready = future.result()["local_parse_removed"]
-                row["status"] = "indexed" if ready else "pending"
+                result = future.result()
+                row.update({k: result[k] for k in ("paper_id", "doi", "reason") if k in result})
+                row["status"] = result.get(
+                    "status", "indexed" if result["local_parse_removed"] else "pending"
+                )
             except _BATCH_ERRORS as exc:
                 row.update(status="failed", error=str(exc))
 
@@ -523,6 +553,8 @@ def _import_batch(args):
                             client.cleanup, job, row["parse_id"], wait=args.wait, cancel=cancel
                         )
                         pending[future] = row
+                except zotero.MissingDOI:
+                    row.update(status="skipped", reason="missing_publication_doi")
                 except _BATCH_ERRORS as exc:
                     row.update(status="failed", error=str(exc))
             while pending:
@@ -609,7 +641,9 @@ def _run(args):
             if result is None:
                 time.sleep(10)
             else:
-                print(json.dumps(result), flush=True)
+                # Keep publication identifiers out of the persistent service journal.
+                summary = {k: result[k] for k in ("parse_id", "profile_id", "units") if k in result}
+                print(json.dumps(summary), flush=True)
 
 
 def main(argv=None) -> int:
@@ -622,7 +656,9 @@ def main(argv=None) -> int:
     ingest = sub["import"]
     target = ingest.add_mutually_exclusive_group()
     target.add_argument("job", type=Path, nargs="?", help="Defaults to the only pending Zotero job")
-    target.add_argument("--batch", type=Path, help="Import only the jobs in a Zotero batch manifest")
+    target.add_argument(
+        "--batch", type=Path, help="Import only the jobs in a Zotero batch manifest"
+    )
     ingest.add_argument(
         "--dry-run", action="store_true", help="Check a batch locally without parsing or uploading"
     )

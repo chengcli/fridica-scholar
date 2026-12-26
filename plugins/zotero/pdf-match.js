@@ -1,5 +1,15 @@
 "use strict";
 
+// Validate the entire Zotero field as in knowledge/ingest.rs. Scholar stores
+// 10.48550/arXiv.* as a preprint ID, leaving the publication DOI empty.
+function publicationDOI(value) {
+    if (typeof value !== "string") return "";
+    const doi = value.trim().replace(/^(?:https?:\/\/(?:dx\.)?doi\.org\/|doi:)/i, "").trim();
+    if (!/^10\.\d{4,9}\/[^\s\p{Cc}]+$/u.test(doi) || /^10\.48550\/arxiv\./i.test(doi)
+        || new TextEncoder().encode(doi).length > 2048) return "";
+    return doi.replace(/[A-Z]/g, c => c.toLowerCase()); // matches Rust's to_ascii_lowercase
+}
+
 // Only inspect the paper's first page. Never use a filename, the attachment
 // label, or a reference elsewhere in the PDF as evidence of identity.
 function pdfDOI(value) {

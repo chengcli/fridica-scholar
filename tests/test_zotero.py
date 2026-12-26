@@ -64,6 +64,25 @@ class ZoteroVersionTests(unittest.TestCase):
     def records(self):
         self.response.read.side_effect = [json.dumps(r).encode() for r in (self.parent, self.pdf)]
 
+    def test_indexing_uses_publication_doi_from_live_parent(self):
+        for doi in (None, "", "10.12/bad", "10.1234/a b", "doi:10.48550/arXiv.2501.12345"):
+            with self.subTest(doi=doi), patch.dict(self.parent["data"], DOI=doi):
+                self.records()
+                with self.assertRaises(zotero.MissingDOI):
+                    self.client.upload(EXAMPLE, self.source, pdf=PDF, require_doi=True)
+        self.request.assert_not_called()
+        self.parent["data"]["DOI"] = " HTTPS://doi.org/10.1234/Paper "
+        self.records()
+        source = dict(self.source, doi="10.1234/other")
+        with self.assertRaisesRegex(ValueError, "DOI changed"):
+            self.client.upload(EXAMPLE, source, pdf=PDF, require_doi=True)
+        self.request.assert_not_called()
+        self.records()
+        source.update(doi="10.1234/paper")
+        self.client.upload(EXAMPLE, source, pdf=PDF, require_doi=True)
+        self.request.assert_called_once()
+        self.assertEqual(self.request.call_args.args[2]["source"]["doi"], source["doi"])
+
     def test_only_synced_version_reaches_scholar(self):
         for synced, local in [(20931, 11011), (4, 4), (0, 0), (0, 18)]:
             with self.subTest(synced=synced, local=local):
@@ -184,6 +203,22 @@ class ZoteroCleanupTests(unittest.TestCase):
         for path, original in self.original.items():
             self.assertEqual(path.read_bytes(), original)
 
+    def test_wrong_paper_uuid_prevents_cleanup_and_tagging(self):
+        source = dict(SOURCE, client_version=11011, paper_id=str(uuid4()), doi="10.1234/x")
+        (self.job / "source.json").write_text(json.dumps(source))
+        self.status.update(paper_id=str(uuid4()), doi="10.1234/x")
+        with self.assertRaisesRegex(ValueError, "Unexpected Scholar"):
+            self.client.cleanup(self.job, self.parse_id)
+        self.assertTrue(self.pdf.is_file())
+        self.assertFalse(self.job.with_suffix(".indexed.json").exists())
+        self.assertFalse((self.job / "indexed.json").exists())
+        self.status.update(paper_id=source["paper_id"], doi="10.1234/y")
+        with self.assertRaisesRegex(ValueError, "Unexpected Scholar"):
+            self.client.cleanup(self.job, self.parse_id)
+        self.status.update(doi=source["doi"])
+        result = self.client.cleanup(self.job, self.parse_id)
+        self.assertEqual((result["paper_id"], result["doi"]), (source["paper_id"], "10.1234/x"))
+
     def test_pending_keeps_all_files(self):
         self.status["embedding_ready"] = False
         result = self.client.cleanup(self.job, self.parse_id)
@@ -201,6 +236,7 @@ class ZoteroCleanupTests(unittest.TestCase):
             None,
             {},
             dict(self.status, embedding_ready=1),
+            dict(self.status, embedding_eligible=0),
             dict(self.status, parse_id=str(uuid4())),
             dict(self.status, library="groups/42"),
             dict(self.status, key="OTHER123"),
@@ -524,6 +560,8 @@ class ZoteroImportTests(unittest.TestCase):
             {"source": dict(second["source"], key=self.source["key"])},
             {"source": dict(second["source"], key="invalid\nkey")},
             {"source": dict(second["source"], library="users/..")},
+            {"source": dict(second["source"], doi="10.48550/arxiv.1234.56789")},
+            {"source": dict(second["source"], paper_id="invalid")},
             {"source": "source.json"},
             {"sha256": "bad"},
         ):
@@ -576,7 +614,8 @@ class ZoteroImportTests(unittest.TestCase):
         self.write_batch(self.entries[:1])
         self.parser.side_effect = article.parse_pdf
 
-        def replace_pdf(source, pdf, *, expected_sha256):
+        def replace_pdf(source, pdf, *, expected_sha256, require_doi):
+            self.assertTrue(require_doi)
             self.assertEqual(expected_sha256, self.entries[0]["sha256"])
             pdf.write_bytes(PDF.read_bytes() + b"\n")
 
@@ -688,6 +727,33 @@ class ZoteroImportTests(unittest.TestCase):
         for job, parse_id in zip((self.job, other), ids):
             self.assertEqual(json.loads((job / "indexed.json").read_bytes())["parse_id"], parse_id)
             self.assertFalse((job / "input.pdf").exists())
+
+    def test_batch_skips_missing_dois_before_parse_and_at_server_without_waiting(self):
+        other = self.make_batch()
+        article.validate_bundle(EXAMPLE, source=other / "input.pdf", destination=other / "bundle")
+        zotero.check_source.side_effect = [zotero.MissingDOI(), None]
+        parse_id, paper_id = str(uuid4()), str(uuid4())
+        status = dict(
+            self.entries[1]["source"],
+            parse_id=parse_id,
+            paper_id=paper_id,
+            doi=None,
+            embedding_ready=False,
+            embedding_eligible=False,
+        )
+        self.request.side_effect = [{"ready": True, "id": parse_id}, status]
+        result = self.run_batch("--allow-provider", wait=10)
+        self.assertEqual((result["skipped"], result["pending"], result["failed"]), (2, 0, 0))
+        self.assertEqual([r["reason"] for r in result["jobs"]], ["missing_publication_doi"] * 2)
+        self.assertEqual(result["jobs"][1]["paper_id"], paper_id)
+        self.assertIsNone(result["jobs"][1]["doi"])
+        self.assertEqual(self.request.call_count, 2)
+        self.assertTrue(all(c.kwargs["require_doi"] for c in zotero.check_source.call_args_list))
+        self.parser.assert_not_called()
+        for job in (self.job, other):
+            self.assertTrue((job / "input.pdf").is_file())
+            self.assertFalse((job / "indexed.json").exists())
+            self.assertFalse(job.with_suffix(".indexed.json").exists())
 
     def test_batch_status_failure_does_not_discard_failed_or_pending_jobs(self):
         other = self.make_batch()

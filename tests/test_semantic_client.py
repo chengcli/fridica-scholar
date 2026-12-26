@@ -61,7 +61,13 @@ class SemanticClientTests(unittest.TestCase):
             patch.object(
                 semantic.SemanticLibrary,
                 "work_once",
-                side_effect=[None, first, None, second, KeyboardInterrupt()],
+                side_effect=[
+                    None,
+                    dict(first, doi="10.1000/private", paper_id=str(uuid4())),
+                    None,
+                    second,
+                    KeyboardInterrupt(),
+                ],
             ) as work,
             redirect_stdout(io.StringIO()) as output,
         ):

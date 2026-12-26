@@ -123,11 +123,12 @@ async function localPDF(parentID, attachmentID, library) {
     if (stat.type !== "regular" || !stat.size) return null;
     const source = pdfSource(parent, attachment, library);
     const identity = pdfIdentity(parent);
+    const doi = publicationDOI(parent.getField("DOI"));
     return {
-        parent, attachmentID, source, path, identity,
+        parent, attachmentID, source, path, identity, doi,
         label: [parent.getField("title"), attachment.getField("title"), attachment.attachmentFilename,
             "application/pdf", attachment.key].filter(Boolean).join(" · "),
-        revision: JSON.stringify([source, identity, parent.version, parent.clientVersion,
+        revision: JSON.stringify([source, identity, doi, parent.version, parent.clientVersion,
             parent.dateModified, attachment.dateModified,
             path, stat.size, stat.lastModified]),
     };
@@ -140,8 +141,9 @@ async function pdfChoices(items, library, signal, onSkipped, onProgress) {
         if (signal?.aborted) break;
         if (seen.has(item.id)) continue;
         seen.add(item.id);
-        let reason = "No local stored PDF";
-        for (const id of item.getAttachments()) {
+        const doi = publicationDOI(item.getField("DOI"));
+        let reason = doi ? "No local stored PDF" : "Missing or invalid publication DOI";
+        for (const id of doi ? item.getAttachments() : []) {
             if (signal?.aborted) return [];
             const pdf = await localPDF(item.id, id, library).catch(() => null);
             if (!pdf) continue;
@@ -186,10 +188,20 @@ function pdfJobsFolder() {
 
 async function checkedPDFParent(pdf, signal) {
     const current = await localPDF(pdf.parent.id, pdf.attachmentID, pdf.source.library).catch(() => null);
-    if (signal.aborted || current?.revision !== pdf.revision) {
+    if (signal.aborted || !current?.doi || current.revision !== pdf.revision) {
         throw new Error("PDF export stopped. Review the latest Zotero items again.");
     }
     return current.parent;
+}
+
+function bindPDFPaper(pdf, paper) {
+    const { manager, library, key } = pdf.source;
+    if (!pdfJobUUID(paper.id) || !pdf.doi || publicationDOI(paper.doi) !== pdf.doi
+        || !Array.isArray(paper.external_items) || !paper.external_items.some(copy =>
+            copy?.manager === manager && copy.library === library && copy.key === key)) {
+        throw new Error("Scholar did not confirm the paper ID, DOI and Zotero item for " + key + ".");
+    }
+    return { ...pdf, source: { ...pdf.source, paper_id: paper.id } };
 }
 
 async function exportPDFs(choices, folder, signal, batch = false, onProgress) {
@@ -209,10 +221,11 @@ async function exportPDFs(choices, folder, signal, batch = false, onProgress) {
             if (await IOUtils.computeHexDigest(input, "sha256") !== pdf.sha256) throw new Error();
             await checkedPDFParent(pdf, signal);
             const binding = PathUtils.join(job, "source.json");
-            await IOUtils.writeUTF8(binding, JSON.stringify(pdf.source), { mode: "create" });
+            const source = { ...pdf.source, doi: pdf.doi };
+            await IOUtils.writeUTF8(binding, JSON.stringify(source), { mode: "create" });
             await IOUtils.setPermissions(binding, 0o600);
             await checkedPDFParent(pdf, signal);
-            entries.push({ job: name, source: pdf.source, sha256: pdf.sha256 });
+            entries.push({ job: name, source, sha256: pdf.sha256 });
             onProgress?.(entries.length);
         }
         if (batch) {
@@ -263,6 +276,8 @@ function validPDFBatch(data) {
         if (typeof entry?.job !== "string" || !entry.job.startsWith("scholar-")
             || !pdfJobUUID(entry.job.slice(8)) || typeof entry.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(entry.sha256)
             || source?.manager !== "zotero" || !Number.isSafeInteger(source.version) || source.version < 0
+            || ("paper_id" in source && !pdfJobUUID(source.paper_id))
+            || ("doi" in source && (!source.doi || source.doi !== publicationDOI(source.doi)))
             || ("client_version" in source && (!Number.isSafeInteger(source.client_version) || source.client_version < 0))
             || typeof source.library !== "string" || !/^(?:(?:users|groups)\/[1-9][0-9]*|local\/[A-Za-z0-9]+)$/.test(source.library)
             || ![source.key, source.attachment_key].every(k => typeof k === "string" && /^[A-Z0-9]{8}$/.test(k))) {
@@ -315,13 +330,18 @@ async function latestBatchProgress(signal) {
     return null;
 }
 
-function matchesLivePDF(source, current) {
+function matchesLivePDF(source, current, currentDOI) {
     if (!current || !Number.isSafeInteger(source.version) || source.version < 0) return false;
+    // The notice and source.json must agree on paper_id. Zotero itself has no Scholar ID.
+    const { paper_id, doi, ...zotero } = source;
+    if (paper_id !== undefined && !pdfJobUUID(paper_id)) return false;
+    // Legacy jobs only captured the Zotero attachment, without the parent's DOI.
+    if (doi !== undefined && (!doi || doi !== currentDOI)) return false;
     // Zotero Sync can advance the server version during parsing without a local edit.
     if (source.client_version != null && current.version > source.version) {
-        return samePDFSource({ ...source, version: current.version }, current);
+        zotero.version = current.version;
     }
-    return samePDFSource(source, current);
+    return samePDFSource(zotero, current);
 }
 
 async function tagPDFJob(job, path, signal) {
@@ -338,7 +358,7 @@ async function tagPDFJob(job, path, signal) {
     const attachment = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, source.attachment_key);
     if (!isPaper(paper) || !attachment || !paper.isEditable() || paper.hasChanged()) return;
     const pdf = await localPDF(paper.id, attachment.id, source.library);
-    if (!matchesLivePDF(source, pdf?.source)) return;
+    if (!matchesLivePDF(source, pdf?.source, pdf?.doi)) return;
     if (await IOUtils.computeHexDigest(pdf.path, "sha256") !== notice.source_sha256) return;
     const current = await localPDF(paper.id, attachment.id, source.library);
     if (signal?.aborted || current?.revision !== pdf.revision
@@ -404,7 +424,7 @@ function itemPayload(item) {
     };
 }
 
-async function syncSelection(request, items, confirmMembership, onProgress) {
+async function syncSelection(request, items, confirmMembership, onSynced) {
     // Validate the entire selection before the first network write.
     const payloads = items.map(itemPayload);
     const papers = new Map();
@@ -421,8 +441,8 @@ async function syncSelection(request, items, confirmMembership, onProgress) {
             });
         }
         if (!paper?.id) throw new Error("Scholar did not return a paper ID for " + payload.external.key + ".");
-        papers.set(paper.id, paper); // multiple Zotero copies may resolve to one paper
-        onProgress?.(index + 1);
+        onSynced?.(index + 1, paper); // report each Zotero copy before deduplicating
+        papers.set(paper.id, paper);
     }
     return Array.from(papers.values());
 }

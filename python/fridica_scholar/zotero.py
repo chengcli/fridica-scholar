@@ -9,9 +9,14 @@ import tempfile
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 
+from . import _native
 from .article import _MAX_BYTES, _read
 
 JOBS = "fridica-scholar-jobs"
+
+
+class MissingDOI(ValueError):
+    """The live Zotero parent is ineligible for indexing."""
 
 
 def pending_job():
@@ -99,7 +104,7 @@ def validate_identity(source, *, allow_local=False):
         raise ValueError("Invalid Zotero item key")
 
 
-def check_source(source, pdf, *, expected_sha256=None):
+def check_source(source, pdf, *, expected_sha256=None, require_doi=False):
     """Verify identity and file contents without changing the exported sync version."""
     validate_identity(source)
     library = source["library"]
@@ -131,6 +136,14 @@ def check_source(source, pdf, *, expected_sha256=None):
     # substitute, even if it happens to equal the local response's version.
     if "client_version" in source and source["client_version"] != local:
         raise ValueError("Zotero client version changed. Review and export the PDF again.")
+    if require_doi or "doi" in source:
+        doi = _native.publication_doi(parent.get("DOI") or "")
+        if not doi:
+            raise MissingDOI(
+                "Add a publication DOI to the Zotero parent and sync it before indexing."
+            )
+        if "doi" in source and source["doi"] != doi:
+            raise ValueError("Zotero DOI changed. Review and export the PDF again.")
     return {
         "synced_version": source["version"],
         "local_api_version": local,

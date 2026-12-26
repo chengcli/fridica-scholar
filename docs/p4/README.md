@@ -5,6 +5,13 @@ supplies a PDF, a parser produces a versioned article, and a separate
 local worker builds the index. You can replace the encoder without parsing
 again or retrieving the original PDF. Existing metadata clients keep working.
 
+New embeddings require a publication DOI on the Scholar paper. Zotero skips
+items without one before examining the PDFs. Scholar records
+`10.48550/arXiv.*` as an arXiv identifier. An arXiv ID alone does not qualify.
+Independent parsing, uploads and lexical search still work without a DOI.
+Adding the DOI to an existing record makes its current parse eligible on
+the next worker poll. Previously committed embeddings are preserved.
+
 ```mermaid
 flowchart LR
     Z["Zotero export or another manager"] --> P["Codex CLI with local tools"]
@@ -65,6 +72,9 @@ reuse the bundle. Once indexing is confirmed, the companion signals Zotero
 to add **Indexed**, removes the verified parse and deletes the job's exported
 `input.pdf` copy. The original Zotero attachment, binding and indexing receipt
 remain intact. Pending or failed imports keep the local files for retry.
+If a paper has lost its DOI since export, the companion reports
+`missing_publication_doi` and keeps the files. Correct the DOI and sync
+the parent before retrying. The local dry run checks files only.
 
 ### Check and review each step
 
@@ -92,8 +102,12 @@ fridica-scholar upload "$JOB/bundle" --source "$JOB/source.json" --pdf "$JOB/inp
 
 Keep the returned parse `id` for deletion. The client sends the manifest,
 receipt, verified page PNGs and source binding. The original PDF stays local.
-An optional `paper_id` in the binding checks the parent mapping. Another
-manager can provide the same fields after importing the parent external item.
+Connected Zotero exports bind the job to a `paper_id` and canonical `doi`.
+The companion rechecks the DOI in Zotero and the server checks both fields
+against the parent before accepting a new upload. Update the server and
+companion before installing the new plugin. Other managers and older jobs
+can omit either field. The server always resolves the parent and uses its
+stored DOI for indexing.
 
 ```json
 {"manager":"zotero","library":"groups/42","key":"ABC12345","attachment_key":"ATTACH01","version":2}
@@ -227,7 +241,7 @@ from fridica_scholar.semantic import SemanticLibrary
 library = SemanticLibrary()
 result = library.search("cloud fraction", encoder="baseline", limit=5)
 for hit in result["results"]:
-    print(hit["paper_id"], hit["title"], hit["evidence"])
+    print(hit["paper_id"], hit["doi"], hit["title"], hit["evidence"])
 ```
 
 - The server applies the grant and paper filters before ranking. Confirmed

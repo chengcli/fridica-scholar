@@ -58,14 +58,17 @@ pub(super) async fn claim(
             "enable pgvector in the Scholar database before indexing".into(),
         ));
     }
+    // Ingest stores only canonical publication DOIs under scheme='doi'.
+    // Check the current paper so a later DOI makes an existing parse eligible.
     // Serialize with retirement and other claims. Each new attempt replaces
     // the previous lease and discards its uncommitted generation atomically.
     let row: Option<(Uuid, String)> = sqlx::query_as(
         "SELECT p.id, p.receipt->>'manifest_sha256' FROM scholar_parses p
+         JOIN scholar_paper_ids d ON d.paper_id=p.paper_id AND d.scheme='doi'
          WHERE p.scope=$1 AND p.status='current' AND NOT EXISTS (
            SELECT FROM scholar_generations g WHERE g.scope=p.scope AND g.parse_id=p.id
            AND g.profile_id=$2 AND (g.ready OR g.expires_at>clock_timestamp()))
-         ORDER BY p.created_at,p.id LIMIT 1 FOR UPDATE OF p SKIP LOCKED",
+         ORDER BY p.created_at,p.id LIMIT 1 FOR UPDATE OF p SKIP LOCKED FOR SHARE OF d SKIP LOCKED",
     )
     .bind(&grant.scope)
     .bind(&profile)
@@ -108,6 +111,8 @@ pub(super) async fn claim(
 
 struct Job {
     id: Uuid,
+    paper_id: Uuid,
+    doi: String,
     profile_id: String,
     profile: Value,
 }
@@ -115,10 +120,11 @@ struct Job {
 async fn lock(tx: &mut Tx<'_>, grant: &Grant, lease: Uuid) -> Result<Job> {
     grant.require(Role::Worker)?;
     let row = sqlx::query(
-        "SELECT g.parse_id,g.profile_id,g.profile FROM scholar_parses p
+        "SELECT g.parse_id,p.paper_id,d.value AS doi,g.profile_id,g.profile FROM scholar_parses p
+        JOIN scholar_paper_ids d ON d.paper_id=p.paper_id AND d.scheme='doi'
         JOIN scholar_generations g ON p.scope=g.scope AND p.id=g.parse_id
         WHERE g.scope=$1 AND g.lease=$2 AND g.worker=$3 AND p.status='current'
-        AND NOT g.ready AND g.expires_at>clock_timestamp() FOR SHARE OF p FOR UPDATE OF g",
+        AND NOT g.ready AND g.expires_at>clock_timestamp() FOR SHARE OF p,d FOR UPDATE OF g",
     )
     .bind(&grant.scope)
     .bind(lease)
@@ -136,6 +142,8 @@ async fn lock(tx: &mut Tx<'_>, grant: &Grant, lease: Uuid) -> Result<Job> {
     .await?;
     Ok(Job {
         id: row.get("parse_id"),
+        paper_id: row.get("paper_id"),
+        doi: row.get("doi"),
         profile_id: row.get("profile_id"),
         profile: row.get("profile"),
     })
@@ -232,9 +240,10 @@ pub(super) async fn finish(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(Json(
-        json!({"parse_id":job.id,"profile_id":job.profile_id,"units":actual}),
-    ))
+    Ok(Json(json!({
+        "parse_id": job.id, "paper_id": job.paper_id, "doi": job.doi,
+        "profile_id": job.profile_id, "units": actual
+    })))
 }
 
 #[cfg(test)]
