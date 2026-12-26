@@ -5,13 +5,14 @@ import io
 import json
 import os
 import shutil
+import signal
 import sys
 import tempfile
 import unittest
-from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
 from copy import deepcopy
 from pathlib import Path
-from threading import Event, current_thread, main_thread
+from threading import Barrier, Event, current_thread, main_thread
 from unittest.mock import Mock, call, patch
 from uuid import uuid4
 
@@ -546,26 +547,46 @@ class ZoteroImportTests(unittest.TestCase):
         self.receipt = self.job / "indexed.json"
         stack.enter_context(patch.object(zotero, "check_source"))
         self.parser = stack.enter_context(patch.object(semantic, "parse_pdf"))
+        self.provider = stack.enter_context(
+            patch.object(article, "_run_codex", side_effect=self.extract)
+        )
         self.request = stack.enter_context(patch.object(semantic.SemanticLibrary, "_request"))
+
+        # The exports contain the same sample PDF. Identify their isolated
+        # workspaces on the main thread instead of assuming thread start order.
+        self.parents = {}
+        stage_pdf = article._stage_pdf
+
+        @contextmanager
+        def stage(source, output, **kwargs):
+            with stage_pdf(source, output, **kwargs) as staged:
+                self.parents[staged.job] = source.parent
+                yield staged
+
+        stack.enter_context(patch.object(article, "_stage_pdf", stage))
+
+    def extract(self, job, timeout, *, cancel=None):
+        self.assertEqual((job / "input.pdf").read_bytes(), PDF.read_bytes())
+        shutil.copytree(EXAMPLE / "out", job / "out", dirs_exist_ok=True)
+        shutil.copyfile(EXAMPLE / "receipt.json", job / "receipt.json")
 
     def run_import(self, *args):
         with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()) as output:
             semantic.main(["import", "--wait", "0", *args])
         return json.loads(output.getvalue())
 
-    def make_batch(self):
+    def make_batch(self, count=2):
         self.batch = self.job.with_name(f"batch-{uuid4()}.json")
-        other = self.job.with_name(f"scholar-{uuid4()}")
-        shutil.copytree(self.job, other)
-        source = dict(self.source, key="PARENT24", attachment_key="ATTACH24")
-        (other / "source.json").write_text(json.dumps(source))
         digest = hashlib.sha256(PDF.read_bytes()).hexdigest()
-        self.entries = [
-            {"job": self.job.name, "source": self.source, "sha256": digest},
-            {"job": other.name, "source": source, "sha256": digest},
-        ]
+        self.entries = [{"job": self.job.name, "source": self.source, "sha256": digest}]
+        for number in range(24, 23 + count):
+            other = self.job.with_name(f"scholar-{uuid4()}")
+            shutil.copytree(self.job, other)
+            source = dict(self.source, key=f"PARENT{number}", attachment_key=f"ATTACH{number}")
+            (other / "source.json").write_text(json.dumps(source))
+            self.entries.append({"job": other.name, "source": source, "sha256": digest})
         self.write_batch(self.entries)
-        return other
+        return self.job.parent / self.entries[1]["job"]
 
     def write_batch(self, entries):
         self.batch.write_text(json.dumps({"format": "scholar.zotero-batch/1", "jobs": entries}))
@@ -588,7 +609,7 @@ class ZoteroImportTests(unittest.TestCase):
         result = self.run_batch("--dry-run", exit_code=1)
         self.assertEqual((result["failed"], result["ready"]), (1, 1))
         zotero.check_source.assert_not_called()
-        self.parser.assert_not_called()
+        self.provider.assert_not_called()
         self.request.assert_not_called()
         self.assert_no_completion()
 
@@ -619,7 +640,7 @@ class ZoteroImportTests(unittest.TestCase):
         self.batch.symlink_to(original)
         with self.assertRaises(SystemExit):
             self.run_batch("--allow-provider")
-        self.parser.assert_not_called()
+        self.provider.assert_not_called()
         self.request.assert_not_called()
 
     def test_batch_refuses_missing_consent_changed_bindings_and_linked_pdfs(self):
@@ -631,7 +652,7 @@ class ZoteroImportTests(unittest.TestCase):
         (other / "input.pdf").unlink()
         (other / "input.pdf").symlink_to(PDF)
         self.assertEqual(self.run_batch("--allow-provider", exit_code=1)["failed"], 2)
-        self.parser.assert_not_called()
+        self.provider.assert_not_called()
         self.request.assert_not_called()
 
     def test_local_batch_dry_run_checks_receipts_and_rejects_job_symlinks(self):
@@ -648,13 +669,12 @@ class ZoteroImportTests(unittest.TestCase):
         other.symlink_to(saved, target_is_directory=True)
         with self.assertRaises(SystemExit):
             self.run_batch("--allow-provider")
-        self.parser.assert_not_called()
+        self.provider.assert_not_called()
         self.request.assert_not_called()
 
     def test_batch_rechecks_pdf_bytes_after_desktop_check_before_codex(self):
         self.make_batch()
         self.write_batch(self.entries[:1])
-        self.parser.side_effect = article.parse_pdf
 
         def replace_pdf(source, pdf, *, expected_sha256, require_doi):
             self.assertTrue(require_doi)
@@ -662,12 +682,28 @@ class ZoteroImportTests(unittest.TestCase):
             pdf.write_bytes(PDF.read_bytes() + b"\n")
 
         zotero.check_source.side_effect = replace_pdf
-        with patch.object(article, "_run_codex") as provider:
-            self.assertEqual(self.run_batch("--allow-provider", exit_code=1)["failed"], 1)
-            provider.assert_not_called()
-        self.parser.assert_called_once()
+        result = self.run_batch("--allow-provider", exit_code=1)
+        self.assertEqual(result["failed"], 1)
+        self.assertIn("approved batch", result["jobs"][0]["error"])
+        self.provider.assert_not_called()
         self.request.assert_not_called()
         self.assertFalse(self.bundle.exists())
+
+    def test_batch_rechecks_a_changed_binding_after_background_extraction(self):
+        self.make_batch()
+        self.write_batch(self.entries[:1])
+
+        def change_source(job, timeout, *, cancel):
+            self.extract(job, timeout)
+            (self.job / "source.json").write_text(json.dumps(dict(self.source, key="OTHER123")))
+
+        self.provider.side_effect = change_source
+        result = self.run_batch("--allow-provider", exit_code=1)
+        self.assertEqual(result["failed"], 1)
+        self.assertIn("changed", result["jobs"][0]["error"])
+        self.request.assert_not_called()
+        self.assert_no_completion()
+        self.assertEqual((self.job / "input.pdf").read_bytes(), PDF.read_bytes())
 
     def test_batch_rechecks_reused_bundle_digest_before_upload(self):
         self.make_batch()
@@ -681,7 +717,7 @@ class ZoteroImportTests(unittest.TestCase):
         with patch.object(semantic, "validate_bundle", side_effect=changed_bundle) as validate:
             self.assertEqual(self.run_batch(exit_code=1)["failed"], 1)
             validate.assert_called_once()
-        self.parser.assert_not_called()
+        self.provider.assert_not_called()
         self.request.assert_not_called()
         self.assertTrue(self.bundle.exists())
 
@@ -711,8 +747,95 @@ class ZoteroImportTests(unittest.TestCase):
         self.assertEqual(
             self.request.call_args_list, [call("GET", f"content/articles/{parse_id}/status")] * 2
         )
-        self.parser.assert_not_called()
+        self.provider.assert_not_called()
         self.assertFalse(self.indexed.exists())
+
+    def test_two_parsers_refill_the_free_slot_before_the_slow_first_job_finishes(self):
+        other = self.make_batch(count=3)
+        pair = Barrier(2, timeout=5)
+        second_done, third_started = Event(), Event()
+        workers = set()
+
+        def parse(job, timeout, *, cancel):
+            self.assertIsNot(current_thread(), main_thread())
+            workers.add(current_thread())
+            parent = self.parents[job]
+            if parent in (self.job, other):
+                pair.wait()
+            if parent == self.job:
+                self.assertTrue(third_started.wait(timeout=5))
+                raise article.ArticleError("failed extraction")
+            if parent == other:
+                self.extract(job, timeout)
+                second_done.set()
+            else:
+                self.assertTrue(second_done.is_set())
+                third_started.set()
+                self.extract(job, timeout)
+
+        ids = {entry["source"]["key"]: str(uuid4()) for entry in self.entries}
+        sources = {ids[e["source"]["key"]]: e["source"] for e in self.entries}
+
+        def request(method, endpoint, data=None):
+            if method == "POST":
+                self.assertIs(current_thread(), main_thread())
+                return {"ready": True, "id": ids[data["source"]["key"]]}
+            parse_id = endpoint.split("/")[-2]
+            return dict(sources[parse_id], parse_id=parse_id, embedding_ready=False)
+
+        self.provider.side_effect = parse
+        self.request.side_effect = request
+        result = self.run_batch("--allow-provider", exit_code=1)
+        self.assertEqual(len(workers), 2)
+        self.assertEqual(len(self.parents), 3)
+        self.assertTrue(all(not job.exists() for job in self.parents))
+        self.assertEqual([row["key"] for row in result["jobs"]], list(ids))
+        self.assertEqual(
+            [row["status"] for row in result["jobs"]], ["failed", "pending", "pending"]
+        )
+        self.assertIn("failed extraction", result["jobs"][0]["error"])
+        self.assertEqual([r["parse_id"] for r in result["jobs"][1:]], list(ids.values())[1:])
+        self.assert_no_completion()
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX signals")
+    def test_batch_restores_termination_handlers_and_respects_ignored_signals(self):
+        handlers = {signal.SIGTERM: signal.SIG_DFL, signal.SIGHUP: signal.SIG_IGN}
+        with (
+            patch.object(signal, "getsignal", side_effect=handlers.get),
+            patch.object(signal, "signal", side_effect=handlers.__setitem__),
+            self.assertRaises(SystemExit) as stopped,
+            semantic._batch_signals(),
+        ):
+            self.assertEqual(handlers[signal.SIGHUP], signal.SIG_IGN)
+            handlers[signal.SIGTERM](signal.SIGTERM, None)
+        self.assertEqual(stopped.exception.code, 128 + signal.SIGTERM)
+        self.assertEqual(handlers[signal.SIGTERM], signal.SIG_DFL)
+
+    def test_batch_interrupt_stops_other_parser_before_releasing_its_workspace(self):
+        self.make_batch(count=3)
+        other_running, stopped = Event(), Event()
+
+        def parse(job, timeout, *, cancel):
+            if self.parents[job] == self.job:
+                self.assertTrue(other_running.wait(timeout=5))
+                raise KeyboardInterrupt
+            other_running.set()
+            if cancel.wait(timeout=5) and (job / "input.pdf").exists():
+                stopped.set()
+
+        self.provider.side_effect = parse
+        with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()) as output:
+            code = semantic.main(["import", "--batch", str(self.batch), "--allow-provider"])
+        self.assertEqual(code, 130)
+        self.assertEqual(output.getvalue(), "")
+        self.assertTrue(stopped.is_set())
+        self.assertEqual(self.provider.call_count, 2)
+        self.assertTrue(all(not job.exists() for job in self.parents))
+        self.request.assert_not_called()
+        for entry in self.entries:
+            source = self.job.parent / entry["job"]
+            self.assertEqual((source / "input.pdf").read_bytes(), PDF.read_bytes())
+            self.assertFalse((source / "bundle").exists())
 
     def test_batch_parses_during_embedding_and_reports_jobs_in_manifest_order(self):
         other = self.make_batch()
@@ -727,11 +850,11 @@ class ZoteroImportTests(unittest.TestCase):
             self.assertIs(current_thread(), main_thread())
             return inspect_pdf(data)
 
-        def parse(pdf, bundle, **kwargs):
-            if pdf.parent == other:
+        def parse(job, timeout, *, cancel=None):
+            if self.parents[job] == other:
                 self.assertTrue(first_waiting.wait(timeout=5))
                 self.assert_no_completion()
-            return article.validate_bundle(EXAMPLE, source=pdf, destination=bundle)
+            self.extract(job, timeout)
 
         def request(method, endpoint, data=None):
             if method == "POST":
@@ -756,7 +879,7 @@ class ZoteroImportTests(unittest.TestCase):
             if job == other:
                 second_finished.set()
 
-        self.parser.side_effect = parse
+        self.provider.side_effect = parse
         self.request.side_effect = request
         with (
             patch.object(semantic, "_cleanup_indexed", finish),
@@ -791,7 +914,7 @@ class ZoteroImportTests(unittest.TestCase):
         self.assertIsNone(result["jobs"][1]["doi"])
         self.assertEqual(self.request.call_count, 2)
         self.assertTrue(all(c.kwargs["require_doi"] for c in zotero.check_source.call_args_list))
-        self.parser.assert_not_called()
+        self.provider.assert_not_called()
         for job in (self.job, other):
             self.assertTrue((job / "input.pdf").is_file())
             self.assertFalse((job / "indexed.json").exists())
@@ -811,9 +934,6 @@ class ZoteroImportTests(unittest.TestCase):
             return dict(self.entries[1]["source"], parse_id=ids[1], embedding_ready=False)
 
         self.request.side_effect = request
-        self.parser.side_effect = lambda pdf, bundle, **kwargs: article.validate_bundle(
-            EXAMPLE, source=pdf, destination=bundle
-        )
         result = self.run_batch("--allow-provider", exit_code=1)
         self.assertEqual([row["status"] for row in result["jobs"]], ["failed", "pending"])
         self.assertIn("status unavailable", result["jobs"][0]["error"])
@@ -829,14 +949,12 @@ class ZoteroImportTests(unittest.TestCase):
         digest = self.entries[0]["sha256"]
         manifest = json.loads((EXAMPLE / "receipt.json").read_bytes())["manifest_sha256"]
 
-        def parse(pdf, bundle, *, allow_provider, expected_sha256):
-            self.assertTrue(allow_provider)
-            self.assertEqual(expected_sha256, digest)
-            if pdf.parent == self.job:
+        def parse(job, timeout, *, cancel=None):
+            if self.parents[job] == self.job:
                 raise ValueError("failed extraction")
-            return article.validate_bundle(EXAMPLE, source=pdf, destination=bundle)
+            self.extract(job, timeout)
 
-        self.parser.side_effect = parse
+        self.provider.side_effect = parse
         parse_id = str(uuid4())
         upload = {"ready": True, "id": parse_id}
         status = dict(
@@ -861,7 +979,7 @@ class ZoteroImportTests(unittest.TestCase):
         receipt.write_text(json.dumps({"parse_id": parse_id, "source_sha256": "0" * 64}))
         result = self.run_batch("--dry-run", exit_code=1)
         self.assertEqual((result["failed"], result["skipped"]), (1, 0))
-        self.assertEqual(self.parser.call_count, 2)
+        self.assertEqual(self.provider.call_count, 2)
         self.assertTrue((self.job / "input.pdf").is_file())
         self.assert_no_completion()
 

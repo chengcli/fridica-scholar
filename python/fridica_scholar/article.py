@@ -5,12 +5,17 @@ import io
 import json
 import math
 import os
+import signal
 import stat
 import subprocess
 import tempfile
+import time
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
 
+_PARSE_TIMEOUT = 1800
 _MAX_FILE = 16 * 1024 * 1024
 _MAX_BYTES = 512 * 1024 * 1024
 _MAX_PAGES = 1000
@@ -337,35 +342,66 @@ def _remaining_parse_files(bundle, status):
     return remaining + files
 
 
-def _run_codex(job, timeout):
+def _run_codex(job, timeout, *, cancel=None):
+    command = [
+        "codex",
+        "exec",
+        "--ephemeral",
+        "--skip-git-repo-check",
+        "--sandbox",
+        "workspace-write",
+        "--web-search",
+        "disabled",
+        "--no-read-memories",
+        "--no-subagents",
+        "--ignore-user-config",
+        "--output-schema",
+        "receipt.schema.json",
+        "--output-last-message",
+        "receipt.json",
+        "-",
+    ]
+    options = {
+        "cwd": job,
+        "env": {k: os.environ[k] for k in ("HOME", "PATH", "CODEX_HOME") if k in os.environ},
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
     try:
-        subprocess.run(
-            [
-                "codex",
-                "exec",
-                "--ephemeral",
-                "--skip-git-repo-check",
-                "--sandbox",
-                "workspace-write",
-                "--web-search",
-                "disabled",
-                "--no-read-memories",
-                "--no-subagents",
-                "--ignore-user-config",
-                "--output-schema",
-                "receipt.schema.json",
-                "--output-last-message",
-                "receipt.json",
-                "-",
-            ],
-            cwd=job,
-            input=_resource("parse-pdf.md"),
-            env={k: os.environ[k] for k in ("HOME", "PATH", "CODEX_HOME") if k in os.environ},
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=timeout,
-            check=True,
-        )
+        if cancel is None:
+            subprocess.run(
+                command,
+                input=_resource("parse-pdf.md"),
+                timeout=timeout,
+                check=True,
+                **options,
+            )
+            return
+
+        # A batch interrupt reaches the coordinator, not the worker threads.
+        # Read the staged prompt directly so a blocked stdin write cannot delay cancellation.
+        _require(not cancel.is_set(), "Codex PDF extraction cancelled")
+        with (
+            (job / "parse-pdf.md").open("rb") as prompt,
+            subprocess.Popen(
+                command, stdin=prompt, start_new_session=os.name == "posix", **options
+            ) as process,
+        ):
+            deadline = time.monotonic() + timeout
+            try:
+                while process.poll() is None:
+                    remaining = deadline - time.monotonic()
+                    _require(remaining > 0, "Codex PDF extraction timed out")
+                    if cancel.wait(min(remaining, 0.2)):
+                        raise ArticleError("Codex PDF extraction cancelled")
+                _require(process.returncode == 0, "Codex PDF extraction failed")
+            finally:
+                # Stop tool descendants before the coordinator releases the staging directory.
+                if os.name == "posix":
+                    with suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGKILL)
+                elif process.returncode is None:
+                    process.kill()
     except subprocess.TimeoutExpired:
         raise ArticleError("Codex PDF extraction timed out") from None
     except subprocess.CalledProcessError:
@@ -374,9 +410,42 @@ def _run_codex(job, timeout):
         raise ArticleError("Could not start the Codex CLI") from None
 
 
-def parse_pdf(source, output, *, allow_provider=False, timeout=1800, expected_sha256=None) -> dict:
-    """Run Codex in a fresh job on an isolated runner. Preserve partial results for review."""
-    _require(allow_provider is True, "Explicit permission is required to send PDF content to Codex")
+@dataclass(frozen=True)
+class _StagedPDF:
+    source: Path
+    output: Path
+    job: Path
+    revision: os.stat_result
+    digest: bytes
+
+    def publish(self):
+        _require(
+            hashlib.sha256(_read(self.job / "input.pdf", _MAX_BYTES)).digest() == self.digest,
+            "Staged PDF changed during extraction",
+        )
+        with tempfile.TemporaryDirectory(dir=self.output.parent) as clean:
+            # Publish only the bytes that passed validation, never the producer tree.
+            doc, partial = _validate(self.job, self.source, Path(clean))
+            current = self.source.lstat()
+            _require(
+                os.path.samestat(self.revision, current)
+                and current.st_mtime_ns == self.revision.st_mtime_ns
+                and doc["source_sha256"] == self.digest.hex(),
+                "Source PDF changed during extraction",
+            )
+            _require(not os.path.lexists(self.output), "Choose a new bundle directory")
+            Path(clean).rename(self.output)
+        _require(not partial, "Partial article saved for review")
+        return doc
+
+
+@contextmanager
+def _stage_pdf(source, output, *, allow_provider, expected_sha256):
+    """Keep PDF inspection and publication on the caller's thread around extraction."""
+    _require(
+        allow_provider is True,
+        "Explicit permission is required to send PDF content to Codex",
+    )
     source, output = Path(source), Path(output)
     _require(output.parent.is_dir(), "Bundle parent directory does not exist")
     _require(not os.path.lexists(output), "Choose a new bundle directory")
@@ -404,26 +473,19 @@ def parse_pdf(source, output, *, allow_provider=False, timeout=1800, expected_sh
                     hashlib.sha256(_read(staged, _MAX_BYTES)).hexdigest() == expected_sha256,
                     "Staged PDF does not match the approved batch",
                 )
-            _run_codex(job, timeout)
-            _require(
-                hashlib.sha256(_read(staged, _MAX_BYTES)).digest() == digest,
-                "Staged PDF changed during extraction",
-            )
-            with tempfile.TemporaryDirectory(dir=output.parent) as clean:
-                # Publish only the bytes that passed validation, never the producer tree.
-                doc, partial = _validate(job, source, Path(clean))
-                current = source.lstat()
-                _require(
-                    os.path.samestat(revision, current)
-                    and current.st_mtime_ns == revision.st_mtime_ns
-                    and doc["source_sha256"] == digest.hex(),
-                    "Source PDF changed during extraction",
-                )
-                _require(not os.path.lexists(output), "Choose a new bundle directory")
-                Path(clean).rename(output)
+            yield _StagedPDF(source, output, job, revision, digest)
     except ImportError:
         raise ArticleError("Install fridica-scholar[pdf] to parse PDFs") from None
     except OSError:
         raise ArticleError("Could not read the PDF or prepare the bundle directory") from None
-    _require(not partial, "Partial article saved for review")
-    return doc
+
+
+def parse_pdf(
+    source, output, *, allow_provider=False, timeout=_PARSE_TIMEOUT, expected_sha256=None
+) -> dict:
+    """Run Codex in a fresh job on an isolated runner. Preserve partial results for review."""
+    with _stage_pdf(
+        source, output, allow_provider=allow_provider, expected_sha256=expected_sha256
+    ) as staged:
+        _run_codex(staged.job, timeout)
+        return staged.publish()
