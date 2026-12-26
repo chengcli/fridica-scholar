@@ -101,8 +101,10 @@ class ServiceFixture(unittest.TestCase):
                     Users: { getCurrentUserID: () => 42 },
                     Collections: { get: () => ({ key: "C1" }) },
                 };
-                const plugin = vm.createContext({ Zotero, fetch, URL });
-                vm.runInContext(fs.readFileSync("scholar.js", "utf8"), plugin);
+                const plugin = vm.createContext({ Zotero, fetch, URL, TextEncoder });
+                for (const script of ["pdf-match.js", "scholar.js"]) {
+                    vm.runInContext(fs.readFileSync(script, "utf8"), plugin);
+                }
                 const { SERVER, TOKEN, AUTHOR } = process.env;
                 const { request } = plugin.connectScholar(SERVER, TOKEN);
                 const item = {
