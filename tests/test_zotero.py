@@ -597,6 +597,188 @@ class ZoteroImportTests(unittest.TestCase):
         self.assertEqual(code, exit_code)
         return json.loads(output.getvalue())
 
+    def partial(self, bundle, timeout=None, *, cancel=None):
+        shutil.copytree(EXAMPLE / "out", bundle / "out", dirs_exist_ok=True)
+        manifest = bundle / "out/document.json"
+        doc = json.loads(manifest.read_bytes())
+        page = doc["pages"][0]
+        page.update(state="partial", issues=["math"])
+        page["blocks"][3]["issues"] = ["math"]
+        page["blocks"][1]["content"]["text"] = "<script>Cloud & ice</script>"
+        data = json.dumps(doc).encode()
+        manifest.write_bytes(data)
+        receipt = dict(
+            status="partial",
+            page_count=1,
+            errors=["page"],
+            manifest_sha256=hashlib.sha256(data).hexdigest(),
+        )
+        (bundle / "receipt.json").write_text(json.dumps(receipt))
+
+    def test_review_list_combines_partial_batches_and_survives_retry(self):
+        self.source["doi"] = "10.1234/clouds"
+        (self.job / "source.json").write_text(json.dumps(self.source))
+        other = self.make_batch()
+        self.provider.side_effect = self.partial
+        report = self.job.parent / "review.html"
+        for entry in self.entries:
+            self.batch = self.job.with_name(f"batch-{uuid4()}.json")
+            self.write_batch([entry])
+            self.run_batch("--allow-provider", exit_code=1)
+            self.assertIn(entry["job"], report.read_text())
+        self.run_batch(exit_code=1)
+        html = report.read_text()
+        for job in (self.job, other):
+            self.assertIn(f"{job.name}/bundle/out/pages/0001.png", html)
+            self.assertIn(f"{job.name}/bundle/out/document.json", html)
+            self.assertIn(f"{job.name}/input.pdf", html)
+            self.assertFalse((job / "indexed.json").exists())
+        self.assertIn("zotero://select/library/items/PARENT23", html)
+        self.assertIn("10.1234/clouds", html)
+        self.assertIn("p1b4", html)
+        self.assertIn("math", html)
+        self.assertIn("&lt;script&gt;Cloud &amp; ice&lt;/script&gt;", html)
+        self.assertNotIn("<script>", html)
+        self.assertEqual(self.provider.call_count, 2)
+        self.request.assert_not_called()
+        self.assertFalse(list(report.parent.glob("*.indexed.json")))
+        if os.name == "posix":
+            self.assertEqual(report.stat().st_mode & 0o077, 0)
+        report.unlink()
+        self.run_batch("--dry-run", exit_code=1)
+        self.assertFalse(report.exists())
+
+    def test_single_partial_clears_only_after_matching_reexport_is_indexed(self):
+        self.partial(self.bundle)
+        report = self.job.parent / "review.html"
+        with self.assertRaises(SystemExit):
+            self.run_import(str(self.job))
+        self.assertIn(self.job.name, report.read_text())
+        self.request.assert_not_called()
+        self.assert_no_completion()
+        new = self.job.with_name(f"scholar-{uuid4()}")
+        new.mkdir()
+        shutil.copyfile(self.job / "source.json", new / "source.json")
+        receipt = dict(parse_id=str(uuid4()), source_sha256="0" * 64)
+        (new / "indexed.json").write_text(json.dumps(receipt))
+        with self.assertRaises(SystemExit):
+            self.run_import(str(self.job))
+        self.assertIn(self.job.name, report.read_text())
+        (new / "indexed.json").unlink()
+        shutil.copyfile(PDF, new / "input.pdf")
+        article.validate_bundle(EXAMPLE, source=PDF, destination=new / "bundle")
+        self.request.return_value = dict(
+            self.source,
+            parse_id=receipt["parse_id"],
+            embedding_ready=True,
+            source_sha256=hashlib.sha256(PDF.read_bytes()).hexdigest(),
+            manifest_sha256=json.loads((EXAMPLE / "receipt.json").read_bytes())["manifest_sha256"],
+        )
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertEqual(
+                semantic.main(["cleanup", str(new), "--parse-id", receipt["parse_id"]]), 0
+            )
+        self.assertNotIn(self.job.name, report.read_text())
+        self.assertTrue((self.bundle / "out/document.json").is_file())
+        self.assertTrue((self.job / "input.pdf").is_file())
+
+    def test_review_rebuild_is_offline_and_ignores_damaged_exports_and_stale_metadata(self):
+        other = self.make_batch()
+        self.partial(self.bundle)
+        self.partial(other / "bundle")
+        (other / "input.pdf").unlink()
+        (other / "input.pdf").symlink_to(PDF)
+        del os.environ["SCHOLAR_CONTENT_TOKEN"]
+        info = dict(
+            source=self.source,
+            title="Verified title",
+            doi="10.1234/clouds",
+            source_sha256=self.entries[0]["sha256"],
+        )
+        report = self.job.parent / "review.html"
+        with patch.object(zotero, "_record") as desktop:
+            for args, matches in [([], True), ([str(report.parent)], False)]:
+                (self.job / "review-metadata.json").write_text(json.dumps(info))
+                with redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(semantic.main(["review", *args]), 0)
+                result = json.loads(output.getvalue())
+                self.assertEqual((result["papers"], result["pages"], result["invalid"]), (1, 1, 1))
+                html = report.read_text()
+                self.assertNotIn(other.name, html)
+                self.assertEqual("Verified title" in html, matches)
+                self.assertEqual("10.1234/clouds" in html, matches)
+                info["source_sha256"] = "0" * 64
+            desktop.assert_not_called()
+        self.provider.assert_not_called()
+        self.request.assert_not_called()
+
+    def test_review_uses_latest_partial_and_preserves_report_without_pdf_support(self):
+        self.source["library"] = "groups/123"
+        (self.job / "source.json").write_text(json.dumps(self.source))
+        self.partial(self.bundle)
+        new = self.job.with_name(f"scholar-{uuid4()}")
+        shutil.copytree(self.job, new)
+        os.utime(self.bundle / "receipt.json", (1, 1))
+        report = self.job.parent / "review.html"
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(semantic.main(["review"]), 0)
+        saved = report.read_bytes()
+        self.assertIn(b"zotero://select/groups/123/items/PARENT23", saved)
+        self.assertIn(new.name.encode(), saved)
+        self.assertNotIn(self.job.name.encode(), saved)
+        with (
+            patch.dict(sys.modules, {"jsonschema": None}),
+            redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit) as error,
+        ):
+            semantic.main(["review"])
+        self.assertEqual(error.exception.code, 1)
+        self.assertEqual(report.read_bytes(), saved)
+
+    def test_review_write_failure_preserves_original_file_and_batch_result(self):
+        report = self.job.parent / "review.html"
+        report.write_text("Personal notes")
+        self.make_batch()
+        self.provider.side_effect = self.partial
+        result = self.run_batch("--allow-provider", exit_code=1)
+        self.assertEqual(result["failed"], 2)
+        self.assertIn("saved for review", result["jobs"][0]["error"])
+        self.assertEqual(report.read_text(), "Personal notes")
+        self.request.assert_not_called()
+
+    def test_review_links_failed_page_to_pdf_without_missing_raster(self):
+        import pymupdf
+
+        self.partial(self.bundle)
+        pdf = self.job / "input.pdf"
+        with pymupdf.open(PDF) as original:
+            original.fullcopy_page(0)
+            original.save(pdf)
+        manifest = self.bundle / "out/document.json"
+        doc = json.loads(manifest.read_bytes())
+        doc.update(page_count=2, source_sha256=hashlib.sha256(pdf.read_bytes()).hexdigest())
+        doc["pages"].append(
+            dict(
+                number=2,
+                state="failed",
+                width_pt=None,
+                height_pt=None,
+                raster=None,
+                blocks=[],
+                issues=["tool"],
+            )
+        )
+        manifest.write_text(json.dumps(doc))
+        receipt = self.bundle / "receipt.json"
+        info = json.loads(receipt.read_bytes())
+        info.update(page_count=2, manifest_sha256=hashlib.sha256(manifest.read_bytes()).hexdigest())
+        receipt.write_text(json.dumps(info))
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(semantic.main(["review"]), 0)
+        html = (self.job.parent / "review.html").read_text()
+        self.assertIn("input.pdf#page=2", html)
+        self.assertNotIn("0002.png", html)
+
     def test_dry_run_checks_only_manifest_jobs_without_credentials_or_provider(self):
         self.make_batch()
         unrelated = self.job.with_name(f"scholar-{uuid4()}")

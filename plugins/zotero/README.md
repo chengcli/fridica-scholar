@@ -104,7 +104,8 @@ busy, run `fridica-scholar import` again to reuse the validated parse.
 After indexing, the companion removes the verified parse, page images and
 exported `input.pdf` copy. Your original Zotero attachment is unchanged.
 The binding and indexing receipt stay in the private job folder. Keep that
-folder until Zotero adds **Indexed**.
+folder until Zotero adds **Indexed**. If the parser flags a page, check the
+[review list](../../docs/p4/README.md#review-partial-parses).
 
 ### How the plugin matches PDFs
 
@@ -185,8 +186,14 @@ It measures completed papers, so it can stay still while a long paper parses.
 The final JSON reports each job in batch order and includes totals. A failed
 paper leaves the others free to continue and sets a nonzero exit code. Repeat
 the same command to skip completed jobs and reuse valid parses. A pending
-job has already uploaded and may still be waiting for the worker. Review
-partial parses before retrying. Keep the batch file and job folders together.
+job has already uploaded and may still be waiting for the worker. Keep the
+batch file and job folders together.
+
+For partial parses, open `review.html` beside the batch file. This private
+list combines unresolved papers across batches in the same Zotero profile.
+Use the page links to inspect each issue before retrying. The companion
+[refreshes the list automatically](../../docs/p4/README.md#review-partial-parses).
+Run `fridica-scholar review` to rebuild it offline.
 
 ## Discover and review publications
 

@@ -84,6 +84,28 @@ If a required DOI is missing at import, the companion reports
 `missing_publication_doi` and keeps the files. Connect to Scholar, rescan
 the parent and confirm the new export. The local dry run checks files only.
 
+### Review partial parses
+
+Open `fridica-scholar-jobs/review.html` in your Zotero profile. The companion
+refreshes the list after cleanup and after each single or batch import,
+even when an extraction is incomplete. Dry runs leave it unchanged. Keep
+this file private. It contains paper metadata and local file links for
+unresolved partial parses across the profile.
+
+Each entry shows the title and DOI when available. Compare flagged blocks
+with the saved page images or the exported PDF. A failed page may have no
+image. The list also links to the Zotero item and the local JSON manifest.
+Scholar keeps partial results on disk and skips upload and **Indexed** tagging.
+If you export and index the same Zotero attachment with identical PDF bytes,
+the older partial job drops off the list. Its files remain in its job folder.
+
+Run `fridica-scholar review` to rebuild the list offline without credentials.
+For multiple or custom profiles, specify the jobs folder.
+
+```sh
+fridica-scholar review /path/to/fridica-scholar-jobs
+```
+
 ### Check and review each step
 
 Set `JOB` to the path displayed by the plugin. For a personal account or

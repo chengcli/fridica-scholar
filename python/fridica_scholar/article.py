@@ -27,6 +27,10 @@ class ArticleError(ValueError):
     """The producer or bundle failed admission."""
 
 
+class MissingPDFSupport(ArticleError):
+    """The local runtime cannot validate article bundles."""
+
+
 def _require(test, message):
     if not test:
         raise ArticleError(message)
@@ -262,7 +266,7 @@ def validate_bundle(root, *, source=None, allow_partial=False, destination=None)
             Path(destination) if destination is not None else None,
         )
     except ImportError:
-        raise ArticleError("Install fridica-scholar[pdf] to validate articles") from None
+        raise MissingPDFSupport("Install fridica-scholar[pdf] to validate articles") from None
     except OSError:
         raise ArticleError("Missing or unreadable bundle file or source PDF") from None
     _require(allow_partial or not partial, "Partial article requires review")

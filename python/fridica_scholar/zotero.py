@@ -19,17 +19,27 @@ class MissingDOI(ValueError):
     """The live Zotero parent is ineligible for indexing."""
 
 
-def pending_job():
-    """Never pick an arbitrary PDF when more than one job is pending."""
+def job_folders():
+    """Find the Scholar jobs directory in each standard Zotero profile."""
     if sys.platform == "darwin":
         profiles = Path.home() / "Library/Application Support/Zotero/Profiles"
     elif os.name == "nt":
         profiles = Path(os.environ["APPDATA"]) / "Zotero/Zotero/Profiles"
     else:
         profiles = Path.home() / ".zotero/zotero"
+    return [
+        p
+        for p in profiles.glob(f"*/{JOBS}")
+        if p.is_dir() and not p.is_symlink() and not p.parent.is_symlink()
+    ]
+
+
+def pending_job():
+    """Never pick an arbitrary PDF when more than one job is pending."""
     pending = [
         p
-        for p in profiles.glob(f"*/{JOBS}/scholar-*")
+        for folder in job_folders()
+        for p in folder.glob("scholar-*")
         if p.is_dir() and (p / "source.json").is_file() and not (p / "indexed.json").exists()
     ]
     if len(pending) != 1:
@@ -37,15 +47,21 @@ def pending_job():
     return pending[0]
 
 
-def _write_json(path, data):
-    # The plugin may be polling while the companion writes a completion notice.
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
-        tmp = Path(f.name)
-        f.write(json.dumps(data).encode())
+def write_private(path, data):
+    """Atomically publish owner-only files while the plugin or a reader is polling."""
+    tmp = None
     try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+            tmp = Path(f.name)
+            f.write(data)
         os.replace(tmp, path)
     finally:
-        tmp.unlink(missing_ok=True)
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
+
+
+def _write_json(path, data):
+    write_private(path, json.dumps(data).encode())
 
 
 def notify_indexed(job, source, sha256, *, parse_id):

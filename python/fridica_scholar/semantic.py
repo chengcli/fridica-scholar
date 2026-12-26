@@ -18,7 +18,7 @@ from pathlib import Path
 from threading import Event, current_thread, main_thread
 from uuid import UUID
 
-from . import _native, article, zotero
+from . import _native, article, review, zotero
 from .article import (
     _MAX_BYTES,
     _object,
@@ -40,6 +40,7 @@ from .library import Library, LibraryError
 
 COMMANDS = {
     "import": "Parse, upload and track a Zotero job or an exported batch",
+    "review": "Rebuild the private list of partial Zotero parses offline",
     "check-zotero": "Check a local Zotero export without uploading",
     "parse": "Use Codex CLI on a local PDF",
     "validate": "Check a local article bundle",
@@ -519,20 +520,31 @@ def _upload_job(client, args, job):
     return _upload_bundle(client, job, source, None)
 
 
+def _indexed_receipt(job):
+    receipt = job / "indexed.json"
+    if not os.path.lexists(receipt):
+        return None
+    saved = json.loads(_read(receipt, 16 * 1024))
+    if (
+        not isinstance(saved, dict)
+        or not isinstance(saved.get("parse_id"), str)
+        or str(UUID(saved["parse_id"])) != saved["parse_id"]
+        or not isinstance(saved.get("source_sha256"), str)
+        or not re.fullmatch("[a-f0-9]{64}", saved["source_sha256"])
+    ):
+        raise ValueError("Invalid indexing receipt")
+    return saved
+
+
 def _batch_item(args, job, entry):
     # Earlier jobs may take hours. Recheck the snapshot immediately before use.
     _managed_job(job)
     if _source(job / "source.json") != entry["source"]:
         raise ValueError("Zotero source changed since batch export")
-    receipt, pdf, bundle = job / "indexed.json", job / "input.pdf", job / "bundle"
-    if os.path.lexists(receipt):
-        saved = json.loads(_read(receipt, 16 * 1024))
-        if (
-            not isinstance(saved, dict)
-            or not isinstance(saved.get("parse_id"), str)
-            or str(UUID(saved["parse_id"])) != saved["parse_id"]
-            or saved.get("source_sha256") != entry["sha256"]
-        ):
+    pdf, bundle = job / "input.pdf", job / "bundle"
+    saved = _indexed_receipt(job)
+    if saved:
+        if saved["source_sha256"] != entry["sha256"]:
             raise ValueError("Invalid indexing receipt for this batch")
         if args.dry_run or not (os.path.lexists(pdf) or os.path.lexists(bundle)):
             return {"status": "skipped", "parse_id": saved["parse_id"]}
@@ -550,6 +562,28 @@ def _batch_item(args, job, entry):
 _BATCH_ERRORS = (OSError, HTTPException, RuntimeError, ValueError, KeyError, TypeError)
 _PARSER_SLOTS = 4
 _INDEXING_SLOTS = 2
+
+
+def _review_job(job):
+    source = _source(_managed_job(job) / "source.json")
+    zotero.validate_identity(source, allow_local=True)
+    return source, _indexed_receipt(job)
+
+
+@contextmanager
+def _refresh_review(folder):
+    # Partial bundles are published before extraction raises. Refresh even on
+    # that exit path, once all parser and indexing threads have stopped.
+    try:
+        yield
+    finally:
+        try:
+            report = review.write(folder, _review_job, automatic=True)
+            if report:
+                print(f"Review list ({report['papers']} papers) {report['path']}", file=sys.stderr)
+        except _BATCH_ERRORS:
+            # A reporting failure must preserve the import result or exception.
+            print("Could not refresh review.html. Run fridica-scholar review.", file=sys.stderr)
 
 
 @contextmanager
@@ -624,6 +658,7 @@ def _import_batch(args):
     # inspection, publication and upload validation stay on the calling thread.
     # On interruption both pools must exit before their workspaces disappear.
     with (
+        nullcontext() if args.dry_run else _refresh_review(args.batch.parent),
         _batch_signals(),
         ExitStack() as workspaces,
         ThreadPoolExecutor(max_workers=_PARSER_SLOTS, thread_name_prefix="parse") as parsers,
@@ -677,6 +712,8 @@ def _import_batch(args):
 
 
 def _run(args):
+    if args.command == "review":
+        return review.write(args.folder, _review_job)
     if args.command == "check-zotero":
         return zotero.check_source(_source(args.source), args.pdf)
     if args.command in ("parse", "validate"):
@@ -690,10 +727,11 @@ def _run(args):
         return _import_batch(args)
     client = SemanticLibrary(worker=args.command == "worker")
     if args.command == "import":
-        job = args.job or zotero.pending_job()
-        result = _upload_job(client, args, job)
-        result.update(client.cleanup(job, result["id"], wait=args.wait))
-        return result
+        job = _managed_job(args.job or zotero.pending_job())
+        with _refresh_review(job.parent):
+            result = _upload_job(client, args, job)
+            result.update(client.cleanup(job, result["id"], wait=args.wait))
+            return result
     if args.command == "upload":
         if args.cleanup_after_embedding:
             job = _managed_job(args.bundle.parent)
@@ -704,18 +742,20 @@ def _run(args):
                 or args.pdf.absolute() != job / "input.pdf"
             ):
                 raise ValueError("Use the same job's bundle, source.json and input.pdf for cleanup")
-        result = client.upload(
-            args.bundle, args.source, pdf=args.pdf, check_zotero=args.check_zotero
-        )
-        if args.cleanup_after_embedding:
-            print(
-                f"Uploaded parse {result['id']}. Waiting for embedding completion.",
-                file=sys.stderr,
+        with _refresh_review(job.parent) if args.cleanup_after_embedding else nullcontext():
+            result = client.upload(
+                args.bundle, args.source, pdf=args.pdf, check_zotero=args.check_zotero
             )
-            result.update(client.cleanup(job, result["id"], wait=900))
-        return result
+            if args.cleanup_after_embedding:
+                print(
+                    f"Uploaded parse {result['id']}. Waiting for embedding completion.",
+                    file=sys.stderr,
+                )
+                result.update(client.cleanup(job, result["id"], wait=900))
+            return result
     if args.command == "cleanup":
-        return client.cleanup(args.job, args.parse_id)
+        with _refresh_review(_managed_job(args.job).parent):
+            return client.cleanup(args.job, args.parse_id)
     if args.command == "delete":
         return client.delete(args.parse_id)
     options = {
@@ -753,6 +793,9 @@ def main(argv=None) -> int:
         name: commands.add_parser(name, help=help_text, description=help_text)
         for name, help_text in COMMANDS.items()
     }
+    sub["review"].add_argument(
+        "folder", type=Path, nargs="?", help="Zotero profile's fridica-scholar-jobs directory"
+    )
     ingest = sub["import"]
     target = ingest.add_mutually_exclusive_group()
     target.add_argument("job", type=Path, nargs="?", help="Defaults to the only pending Zotero job")
