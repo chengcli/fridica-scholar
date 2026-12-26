@@ -278,10 +278,14 @@ function openPanel(window) {
         if (!parents.length) return "No papers in this collection.";
         const skipped = field("skipped");
         let skippedCount = 0;
+        const scans = [];
         const choices = await pdfChoices(parents, library, controller.signal, (item, reason) => {
             skippedCount++;
             skipped.append(element("li", (item.getField("title") || item.key) + " — " + reason));
-        }, workProgress("Checking PDFs", parents.length), session ? request : null);
+        }, workProgress("Checking PDFs", parents.length), session ? request : null,
+        (item, warnings) => scans.push({ item, warnings }));
+        if (controller.signal.aborted) return;
+        const scan = await savePDFScan(library, scans, controller.signal).catch(() => ({ saved: false }));
         if (controller.signal.aborted) return;
         collectionBatch = wholeCollection;
         skipped.hidden = !skippedCount;
@@ -305,7 +309,9 @@ function openPanel(window) {
         field("pdf-export").hidden = false;
         const scope = collectionBatch ? collection.name : "Selection";
         return scope + " — " + choices.length + " matched, " + skippedCount + " skipped."
-            + (collectionBatch ? " Indexed papers start unchecked." : "");
+            + (collectionBatch ? " Indexed papers start unchecked." : "")
+            + (scan.updated ? " Run fridica-scholar review to see the updated warnings." : "")
+            + (scan.saved ? "" : " Some PDF review findings could not be saved.");
     }
 
     async function exportSelection(localOnly = false) {

@@ -6,10 +6,11 @@ import os
 import re
 import sys
 import tempfile
+from contextlib import contextmanager
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 
-from . import _native
+from . import _native, article
 from .article import _MAX_BYTES, _read
 
 JOBS = "fridica-scholar-jobs"
@@ -17,6 +18,36 @@ JOBS = "fridica-scholar-jobs"
 
 class MissingDOI(ValueError):
     """The live Zotero parent is ineligible for indexing."""
+
+
+class IncompletePDF(ValueError):
+    """A verified attachment is much shorter than its publication page range."""
+
+    def __init__(self, warning):
+        self.warning = warning
+        super().__init__(
+            f"Likely incomplete PDF ({warning['actual']} of {warning['expected']} pages). "
+            "Replace the PDF or correct the page range in Zotero, then export again."
+        )
+
+
+def page_shortfall(pages, content):
+    """Mirror the plugin's conservative test using the exported PDF's actual length."""
+    if not isinstance(pages, str):
+        return None
+    match = re.fullmatch(r"([a-z]?)([0-9]{1,6})\s*[-–—]\s*\1([0-9]{1,6})", pages.strip(), re.I)
+    if not match or not int(match[2]):
+        return None
+    expected = int(match[3]) - int(match[2]) + 1
+    if expected < 4:
+        return None
+    try:
+        actual = len(article._pdf(content))
+    except ImportError:
+        raise article.MissingPDFSupport("Install fridica-scholar[pdf] to inspect PDFs") from None
+    if actual * 2 <= expected and expected - actual >= 3:
+        return actual, expected
+    return None
 
 
 def job_folders():
@@ -64,6 +95,25 @@ def _write_json(path, data):
     write_private(path, json.dumps(data).encode())
 
 
+@contextmanager
+def record_pdf_warning(job):
+    """Persist a failed source check only inside a validated managed job."""
+    try:
+        yield
+    except IncompletePDF as exc:
+        if not job.is_symlink() and not job.parent.is_symlink():
+            path = job / "pdf-warning.json"
+            if os.path.lexists(path):
+                try:
+                    old = json.loads(_read(path, 64 * 1024))
+                    if not isinstance(old, dict) or old.keys() != exc.warning.keys():
+                        raise ValueError
+                except (ValueError, OSError, RecursionError):
+                    raise exc from None
+            _write_json(path, exc.warning)
+        raise
+
+
 def notify_indexed(job, source, sha256, *, parse_id):
     notice = {"source": source, "source_sha256": sha256}
     _write_json(job.parent / f"{job.name}.indexed.json", notice)
@@ -108,15 +158,22 @@ def _record(library, key):
     return data
 
 
-def validate_identity(source, *, allow_local=False):
-    """Check the library and keys without contacting the desktop API."""
-    library = source["library"]
-    if source["manager"] != "zotero" or not (
+def validate_parent(library, key, *, allow_local=False):
+    if not (
         re.fullmatch(r"(users|groups)/[1-9][0-9]*", library)
         or (allow_local and re.fullmatch(r"local/[A-Za-z0-9]+", library))
     ):
         raise ValueError("Invalid Zotero library for this operation")
-    if not all(re.fullmatch(r"[A-Z0-9]{8}", source[k]) for k in ("key", "attachment_key")):
+    if not re.fullmatch(r"[A-Z0-9]{8}", key):
+        raise ValueError("Invalid Zotero item key")
+
+
+def validate_identity(source, *, allow_local=False):
+    """Check the library and keys without contacting the desktop API."""
+    if source["manager"] != "zotero":
+        raise ValueError("Invalid Zotero library for this operation")
+    validate_parent(source["library"], source["key"], allow_local=allow_local)
+    if not re.fullmatch(r"[A-Z0-9]{8}", source["attachment_key"]):
         raise ValueError("Invalid Zotero item key")
 
 
@@ -158,6 +215,19 @@ def check_source(source, pdf, *, expected_sha256=None, require_doi=False):
             raise MissingDOI("Connect to Scholar and rescan the paper to resolve its DOI.")
         if doi and "doi" in source and doi != source.get("arxiv_doi", source["doi"]):
             raise ValueError("Zotero DOI changed. Review and export the PDF again.")
+    if require_doi and (counts := page_shortfall(parent.get("pages"), content)):
+        actual, expected = counts
+        title = parent.get("title")
+        raise IncompletePDF(
+            {
+                "source": source,
+                "source_sha256": expected_sha256 or hashlib.sha256(content).hexdigest(),
+                "title": title.strip()[:1000] if isinstance(title, str) else "",
+                "pages": "".join(parent["pages"].split()),
+                "actual": actual,
+                "expected": expected,
+            }
+        )
     return {
         "synced_version": source["version"],
         "local_api_version": local,

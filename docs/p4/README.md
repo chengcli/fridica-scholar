@@ -20,7 +20,9 @@ the next worker poll. Previously committed embeddings are preserved.
 
 ```mermaid
 flowchart LR
-    Z["Zotero export or another manager"] --> P["Codex CLI with local tools"]
+    Z["Zotero export or another manager"] --> E["Local identity and PDF checks"]
+    E --> L["Extract and retry unresolved blocks"]
+    L --> P["Independent Codex integrity audit"]
     P --> B["Validated article and page PNGs"]
     B --> A["Private Scholar API"]
     A <--> D[("PostgreSQL with pgvector")]
@@ -84,13 +86,54 @@ If a required DOI is missing at import, the companion reports
 `missing_publication_doi` and keeps the files. Connect to Scholar, rescan
 the parent and confirm the new export. The local dry run checks files only.
 
+### How the parser handles difficult pages
+
+Each approved PDF occupies one parser slot. Its passes run in order. Each
+Codex call gets a fresh workspace and a separate 30-minute timeout. A clean
+parse takes two calls. Difficult pages can bring the total to four. This
+can increase provider usage. All calls use the same provider permission.
+
+1. [Extract](../../python/fridica_scholar/p4/parse-pdf.md) every physical
+   page with its raster, reading order, text, equations, figures and tables.
+   Scholar checks the receipt, document structure and page images.
+2. [Recover text](../../python/fridica_scholar/p4/recover-text.md) only
+   for doubtful blocks. Compare positioned glyphs, original scans and local
+   OCR where available. Keep signs, units and printed errors.
+3. [Inspect visually](../../python/fridica_scholar/p4/recover-visual.md)
+   only where problems remain. Separate panels, rotate labels and examine
+   enlarged crops of the original PDF. The two recovery passes can change
+   content in flagged blocks. They cannot change page images, block IDs,
+   boxes, reading order or table structure. Page-only failures, missing
+   renders and layout issues need review or a fresh extraction.
+4. [Audit independently](../../python/fridica_scholar/p4/audit-pdf.md)
+   even if the first pass was clean. A fresh agent compares the candidate
+   with the PDF and page images and checks each proposed repair. Scholar
+   requires matching file hashes, coverage of every page and edit, an
+   explicit pass and no unresolved issues. A disputed page reverts to
+   its earlier transcription with the auditor's findings added. A missing
+   or invalid audit discards proposed edits and leaves a temporary tool
+   flag on page one. Recheck the source before relying on scientific
+   details. An agent can miss errors.
+
+The local validator checks the final bundle against the source PDF before
+publication. Only complete bundles can enter the upload queue. The portable
+article format stays the same for other producers and embedding workers.
+
 ### Review partial parses
 
 Open `fridica-scholar-jobs/review.html` in your Zotero profile. The companion
 refreshes the list after cleanup and after each single or batch import,
 even when an extraction is incomplete. Dry runs leave it unchanged. Keep
 this file private. It contains paper metadata and local file links for
-unresolved partial parses across the profile.
+unresolved parses and PDF warnings across the profile.
+
+**PDF scan warnings** include first-page failures, mismatches, shorter
+copies and multiple local attachments, including skipped or already
+indexed papers. An attachment count alone cannot establish duplication.
+Run `fridica-scholar review` after a preview without an import. A successful
+clean rescan clears the item's scan warnings. **Likely incomplete PDFs**
+shows blocked managed jobs whose source hash and page count still match
+the warning. A newer indexed export of the parent clears that notice.
 
 Each entry shows the title and DOI when available. Compare flagged blocks
 with the saved page images or the exported PDF. A failed page may have no
@@ -98,6 +141,22 @@ image. The list also links to the Zotero item and the local JSON manifest.
 Scholar keeps partial results on disk and skips upload and **Indexed** tagging.
 If you export and index the same Zotero attachment with identical PDF bytes,
 the older partial job drops off the list. Its files remain in its job folder.
+
+To retry a saved partial without repeating the full extraction, export
+the same PDF again into a fresh job. Set `OLD` and `NEW` to the two job
+paths. An edited or replacement PDF needs a fresh import instead.
+
+```sh
+fridica-scholar repair "$NEW/input.pdf" "$OLD/bundle" "$NEW/bundle" --allow-provider
+fridica-scholar review
+```
+
+Repair writes only to a new output directory and never uploads. For a
+complete repair run `fridica-scholar import "$NEW"` to check the binding
+again and submit the result for embedding. If it remains partial, the
+list shows the latest validated attempt for that attachment and source
+hash. For a standalone PDF, supply its path, a partial bundle path and a
+new output path in the same order.
 
 Run `fridica-scholar review` to rebuild the list offline without credentials.
 For multiple or custom profiles, specify the jobs folder.

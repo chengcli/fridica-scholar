@@ -1,0 +1,310 @@
+"""Bounded, independent Codex passes over a verified local article bundle."""
+
+import hashlib
+import json
+import tempfile
+from copy import deepcopy
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import article
+from .article import (
+    ArticleError,
+    _MAX_BYTES,
+    _MAX_FILE,
+    _document,
+    _read,
+    _require,
+    _resource,
+)
+
+_RECOVERABLE = {"unreadable", "math", "table", "visual"}
+_RECOVERY = ("recover-text.md", "recover-visual.md")
+_FAILURES = (ValueError, OSError, OverflowError, RecursionError)
+_PENDING = "fridica-scholar/audit-pending"
+
+
+def _digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _encode(value):
+    return json.dumps(
+        value, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+    ).encode()
+
+
+@dataclass(frozen=True)
+class Revision:
+    """Bind the result to the initial manifest, including every original page digest."""
+
+    original: str
+    document: bytes
+    partial: bool
+
+    def apply(self, clean):
+        path = clean / "out/document.json"
+        _require(
+            _digest(_read(path, _MAX_FILE)) == self.original,
+            "Parse changed during audit",
+        )
+        if _digest(self.document) == self.original:
+            return False
+        receipt = {
+            "status": "partial" if self.partial else "complete",
+            "page_count": len(json.loads(self.document)["pages"]),
+            "manifest_sha256": _digest(self.document),
+            "errors": ["page"] if self.partial else [],
+        }
+        path.write_bytes(self.document)
+        (clean / "receipt.json").write_bytes(_encode(receipt))
+        return True
+
+
+def _pass(job, doc, data, prompt, context, timeout, cancel):
+    """Each process sees fresh evidence, never a previous agent's scratch files."""
+    audit = prompt == "audit-pdf.md"
+    result = "audit" if audit else "repair"
+    with tempfile.TemporaryDirectory(prefix="scholar-layer-") as tmp:
+        root = Path(tmp)
+        (root / "scratch").mkdir()
+        evidence = {}
+
+        def stage(name, value):
+            path = root / name
+            path.write_bytes(value)
+            path.chmod(0o400)
+            evidence[path] = (len(value), _digest(value))
+
+        pdf = _read(job / "input.pdf", _MAX_BYTES)
+        _require(_digest(pdf) == doc["source_sha256"], "Source PDF digest mismatch")
+        stage("input.pdf", pdf)
+        del pdf
+        stage("document.json", data)
+        stage("changes.json" if audit else "targets.json", _encode(context))
+        for name in (prompt, "document.schema.json", result + ".schema.json"):
+            stage(name, _resource(name))
+        if audit:
+            (root / "pages").mkdir()
+            for page in doc["pages"]:
+                if raster := page["raster"]:
+                    # Paths have already passed the ordered page and file checks.
+                    image = _read(job / "out" / raster["path"], _MAX_FILE)
+                    _require(
+                        _digest(image) == raster["sha256"], "Page changed during audit"
+                    )
+                    stage(raster["path"], image)
+        article._execute(
+            root, timeout, cancel=cancel, prompt_name=prompt, result=result
+        )
+        _require(not (root / "pages").is_symlink(), "Changed audit evidence directory")
+        for path, (size, digest) in evidence.items():
+            _require(_digest(_read(path, size)) == digest, "Layer changed the evidence")
+        report = _document(_read(root / (result + ".json"), _MAX_FILE), result)
+        _require(
+            report["manifest_sha256"] == _digest(data),
+            "Layer checked a different manifest",
+        )
+        return report
+
+
+def _targets(doc):
+    return [
+        block["id"]
+        for page in doc["pages"]
+        for block in page["blocks"]
+        if block["issues"] and set(block["issues"]) <= _RECOVERABLE
+    ]
+
+
+def _has_placeholder(content):
+    if isinstance(content, dict):
+        return any(_has_placeholder(v) for v in content.values())
+    if isinstance(content, list):
+        return any(_has_placeholder(v) for v in content)
+    return isinstance(content, str) and "[unreadable]" in content.lower()
+
+
+def _flag(page, issue, block=None):
+    if page["state"] != "failed":
+        page["state"] = "partial"
+    for item in (page, block):
+        if item is not None and issue not in item["issues"]:
+            item["issues"].append(issue)
+
+
+def _preserves_content(old, new):
+    if old["kind"] != new["kind"]:
+        return False
+    if old["kind"] == "text":
+        return old["role"] == new["role"]
+    if old["kind"] == "equation":
+        return not old["label"] or bool((new["label"] or "").strip())
+    if old["caption"] and not (new["caption"] or "").strip():
+        return False
+    if old["kind"] == "figure":
+        return len(new["labels"]) >= len(old["labels"])
+
+    def grid(table):
+        return {
+            (
+                c["row"],
+                c["column"],
+                c.get("row_span", 1),
+                c.get("column_span", 1),
+                c["role"],
+            ): c["text"]
+            for c in table["cells"]
+        }
+
+    before, after = grid(old), grid(new)
+    return (
+        old["rows"] == new["rows"]
+        and old["columns"] == new["columns"]
+        and before.keys() == after.keys()
+        and all(
+            not value or (after[key] or "").strip() for key, value in before.items()
+        )
+    )
+
+
+def _propose(doc, repairs, targets):
+    """Accept only complete content replacements for explicitly flagged blocks."""
+    proposed = deepcopy(doc)
+    changes = {}
+    edits = {r["block_id"]: r for r in repairs}
+    _require(
+        len(edits) == len(repairs) and edits.keys() <= set(targets),
+        "Invalid repair targets",
+    )
+    previous = {}
+    for page in proposed["pages"]:
+        covered = {issue for b in page["blocks"] for issue in b["issues"]}
+        for block in page["blocks"]:
+            ident = block["id"]
+            if ident not in edits:
+                continue
+            edit = edits[ident]
+            old = block["content"]
+            content = json.loads(
+                edit["content_json"], object_pairs_hook=article._object
+            )
+            _require(
+                isinstance(content, dict)
+                and content.get("kind") == old["kind"]
+                and not _has_placeholder(content)
+                and edit["evidence"].strip(),
+                "Unsupported repair",
+            )
+            changes[ident] = {"original": old, "evidence": edit["evidence"]}
+            block.update(content=content, issues=[], method="mixed")
+        if covered:
+            remaining = {issue for b in page["blocks"] for issue in b["issues"]}
+            page["issues"] = [i for i in page["issues"] if i not in covered - remaining]
+            if not page["issues"]:
+                page["state"] = "ok"
+    data = _encode(proposed)
+    _require(len(data) <= _MAX_FILE, "Repair exceeds manifest size limit")
+    _document(data, "document")
+    for page in proposed["pages"]:
+        article._blocks(page, previous)
+        for block in page["blocks"]:
+            if change := changes.get(block["id"]):
+                _require(
+                    _preserves_content(change["original"], block["content"]),
+                    "Repair removed evidence or changed structure",
+                )
+    return proposed, data, changes
+
+
+def _audit(report, doc, changes, baseline):
+    pages = doc["pages"]
+    _require(
+        report["source_sha256"] == doc["source_sha256"]
+        and sorted(report["checked_pages"]) == list(range(1, len(pages) + 1))
+        and sorted(report["checked_repairs"]) == sorted(changes),
+        "Auditor did not verify all pages and repairs",
+    )
+    passed = report["verdict"] == "pass"
+    _require(passed == (not report["findings"]), "Inconsistent auditor verdict")
+    restored = set()
+    for finding in report["findings"]:
+        number, ident = finding["page"], finding["block_id"]
+        _require(
+            type(number) is int and 1 <= number <= len(pages), "Unknown audit page"
+        )
+        if number not in restored:
+            # Never retain an unverified transcription on a disputed page.
+            pages[number - 1] = deepcopy(baseline["pages"][number - 1])
+            restored.add(number)
+        page = pages[number - 1]
+        block = next((b for b in page["blocks"] if b["id"] == ident), None)
+        _require(ident is None or block is not None, "Unknown audit block")
+        _flag(page, finding["issue"], block)
+    _require(
+        not passed or not any(p["issues"] for p in pages), "Unresolved audit issues"
+    )
+
+
+def _retry_audit(doc):
+    # Only remove the tool issue we added ourselves for an unavailable auditor.
+    # An extraction failure or an auditor's explicit finding stays on the page.
+    first = doc["pages"][0]
+    tools = doc["producer"]["tools"]
+    if (
+        _PENDING in tools
+        and first["state"] == "partial"
+        and "tool" in first["issues"]
+        and not any("tool" in b["issues"] for b in first["blocks"])
+    ):
+        tools.remove(_PENDING)
+        first["issues"].remove("tool")
+        if not first["issues"]:
+            first["state"] = "ok" if first["blocks"] else "blank"
+
+
+def process(job, timeout, cancel, *, resume):
+    """Run recovery in order and require an independent audit even on first-pass success."""
+    original, _ = article._validate(job, None)
+    raw = data = _read(job / "out/document.json", _MAX_FILE)
+    initial = _digest(data)
+    _require(json.loads(data) == original, "Parse changed before audit")
+    doc = deepcopy(original)
+    if resume:
+        _retry_audit(doc)
+    for page in doc["pages"]:
+        for block in page["blocks"]:
+            if _has_placeholder(block["content"]):
+                _flag(page, "unreadable", block)
+    if doc != original:
+        data = _encode(doc)
+    baseline = deepcopy(doc)
+    changes = {}
+    for prompt in _RECOVERY:
+        targets = _targets(doc)
+        if not targets:
+            break
+        try:
+            reply = _pass(job, doc, data, prompt, targets, timeout, cancel)
+            if reply["repairs"]:
+                doc, data, new = _propose(doc, reply["repairs"], targets)
+                changes.update(new)
+        except _FAILURES:
+            # No edit from a failed attempt is retained. Try the next independent method.
+            if cancel is not None and cancel.is_set():
+                raise ArticleError("Codex PDF extraction cancelled") from None
+
+    try:
+        report = _pass(job, doc, data, "audit-pdf.md", changes, timeout, cancel)
+        _audit(report, doc, changes, baseline)
+    except _FAILURES:
+        # No unverifiable repair may survive a failed auditor. Keep the original
+        # evidence for retry and mark the document-level failure on page one.
+        doc = baseline
+        tools = doc["producer"]["tools"]
+        if "tool" not in doc["pages"][0]["issues"] and _PENDING not in tools:
+            tools.append(_PENDING)
+        _flag(doc["pages"][0], "tool")
+    _require(cancel is None or not cancel.is_set(), "Codex PDF extraction cancelled")
+    partial = any(p["issues"] for p in doc["pages"])
+    return Revision(initial, raw if doc == original else _encode(doc), partial)

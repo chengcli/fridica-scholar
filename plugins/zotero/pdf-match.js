@@ -34,9 +34,23 @@ function pdfIdentity(item, doi = publicationDOI(item.getField("DOI"))) {
     const archive = /^arxiv$/i.test(item.getField("repository")) ? item.getField("archiveID") : "";
     return {
         title: item.getField("title", false, true).trim(),
+        pages: item.getField("pages"),
         doi: preprint ? "" : doi,
         arxiv: preprint || pdfArxiv(archive || extraArxiv(item)),
     };
+}
+
+// Only a simple, inclusive page range gives a reliable expected length.
+// Record smaller differences for review without blocking a usable manuscript.
+function pdfPageShortfall(pages, totalPages, onWarning) {
+    if (typeof pages !== "string" || !Number.isSafeInteger(totalPages) || totalPages < 1) return 0;
+    const range = pages.trim().match(/^([a-z]?)(\d{1,6})\s*[-–—]\s*\1(\d{1,6})$/i);
+    if (!range || Number(range[2]) < 1) return 0;
+    const expected = Number(range[3]) - Number(range[2]) + 1;
+    if (totalPages >= expected) return 0;
+    const severe = expected - totalPages >= 3 && totalPages * 2 <= expected;
+    onWarning?.({ kind: severe ? "incomplete" : "short", actual: totalPages, expected });
+    return severe ? expected : 0;
 }
 
 function pdfWords(text) {
@@ -49,16 +63,26 @@ function matchPDF(identity, text, printedDOIs) {
     if (!identity.title || typeof text !== "string") return null;
     // Stop before prose and references. Publisher headers sometimes print
     // the DOI twice, once in a URL and again in a recommended citation.
-    const header = text.split("\f", 1)[0].slice(0, 3000).normalize("NFKC")
+    const page = text.split("\f", 1)[0];
+    const header = page.slice(0, 3000).normalize("NFKC")
         .replace(/[\u00ad\u200b]/g, "")
         .replace(/-\s*\n\s*(?=\d)/g, "-")
         .split(/\b(?:abstract|references|bibliography|introduction)\b/i, 1)[0];
     const heading = header.slice(0, 500).replace(/\s+/g, " ");
     if (/\b(?:supplement(?:ary|al)?|supporting) (?:materials?|information|data|figures?|tables?|appendix|to|for)\b/i.test(heading)
         || /\b(?:(?:erratum|corrigendum|correction) (?:to|for)|comment on|reply to)\b/i.test(heading)) return null;
+    const title = pdfWords(identity.title);
+    // Some publishers place a standalone DOI just above the copyright line.
+    // Only trust that footer when the full title appears on its own near the top.
+    const footer = page.trimEnd().match(/\n[ \t]*doi:[ \t]*(10\.\d{4,9}\/[^\s"<>]+)[ \t]*(?:\r?\n[ \t]*(?:©|Ó|copyright|\(c\))[ \t]*\d{4}[^\r\n]*)?$/iu);
+    let identifiers = header;
+    if (footer && title && !/\b(?:references|bibliography)\b/i.test(page)
+        && header.slice(0, 500).split("\n").some(line => pdfWords(line) === title)) {
+        identifiers += "\n" + footer[1];
+    }
     const dois = new Set();
     const arxivs = new Set();
-    for (const [raw] of header.matchAll(/\b10\.\d{4,9}\/[^\s"<>]+/gu)) {
+    for (const [raw] of identifiers.matchAll(/\b10\.\d{4,9}\/[^\s"<>]+/gu)) {
         const doi = pdfDOI(raw);
         if (doi.startsWith("10.48550/arxiv.")) arxivs.add(pdfArxiv(doi));
         else dois.add(doi);
@@ -75,7 +99,6 @@ function matchPDF(identity, text, printedDOIs) {
     if (identity.doi && dois.has(identity.doi)) return "DOI";
     if (identity.arxiv && arxivs.has(identity.arxiv)) return "arXiv ID";
 
-    const title = pdfWords(identity.title);
     const letters = title.replaceAll(" ", "");
     if (letters.length < 15 || (title.split(" ").length < 3 && letters.length < 24)) return null;
     const front = pdfWords(header);

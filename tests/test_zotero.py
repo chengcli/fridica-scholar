@@ -97,6 +97,22 @@ class ZoteroVersionTests(unittest.TestCase):
                 self.assertEqual(self.request.call_args.args[2]["source"], portable)
                 self.assertEqual(binding, dict(portable, client_version=local))
 
+    def test_shortfall_requires_a_clear_page_range_and_blocks_reservation(self):
+        pdf = self.path.with_name("input.pdf")
+        shutil.copyfile(PDF, pdf)
+        self.parent["data"].update(DOI="10.1234/clouds", pages="S1633 – S1656")
+        self.records()
+        with self.assertRaisesRegex(zotero.IncompletePDF, "1 of 24 pages"):
+            self.client.upload(EXAMPLE, self.source, pdf=pdf, require_doi=True)
+        self.request.assert_not_called()
+        self.assertFalse(pdf.with_name("pdf-warning.json").exists())
+        for pages in (None, "", "1633", "1633–56", "1-24, 29", "1–3", "A1-B24"):
+            with self.subTest(pages=pages), patch.dict(self.parent["data"], pages=pages):
+                self.records()
+                self.assertTrue(
+                    zotero.check_source(self.source, pdf, require_doi=True)["pdf_matches"]
+                )
+
     def test_arxiv_doi_qualifies_with_or_without_a_linked_journal_doi(self):
         arxiv = "10.48550/arxiv.2501.12345"
         self.parent["data"]["DOI"] = "https://doi.org/10.48550/arXiv.2501.12345v2"
@@ -545,6 +561,7 @@ class ZoteroImportTests(unittest.TestCase):
         self.parsed = self.job.with_suffix(".parsed.json")
         self.indexed = self.job.with_suffix(".indexed.json")
         self.receipt = self.job / "indexed.json"
+        self.live_check = zotero.check_source
         stack.enter_context(patch.object(zotero, "check_source"))
         self.parser = stack.enter_context(patch.object(semantic, "parse_pdf"))
         self.provider = stack.enter_context(
@@ -647,6 +664,242 @@ class ZoteroImportTests(unittest.TestCase):
         report.unlink()
         self.run_batch("--dry-run", exit_code=1)
         self.assertFalse(report.exists())
+
+    def test_shortfall_before_parsing_or_reusing_a_bundle_persists_for_offline_review(self):
+        other = self.make_batch()
+        article.validate_bundle(EXAMPLE, source=other / "input.pdf", destination=other / "bundle")
+        parent = dict(
+            itemType="journalArticle", title="Clouds <&>", DOI="10.1234/x", pages="1633–1656"
+        )
+        attachment = dict(
+            itemType="attachment",
+            version=11011,
+            linkMode="imported_file",
+            contentType="application/pdf",
+            md5=hashlib.md5(PDF.read_bytes(), usedforsecurity=False).hexdigest(),
+        )
+        records = []
+        for entry in self.entries:
+            records.extend([parent, dict(attachment, parentItem=entry["source"]["key"])])
+        zotero.check_source.side_effect = self.live_check
+        with patch.object(zotero, "_record", side_effect=records):
+            result = self.run_batch("--allow-provider", exit_code=1)
+        self.assertEqual(result["failed"], 2)
+        self.provider.assert_not_called()
+        self.request.assert_not_called()
+        self.assert_no_completion()
+        report = self.job.parent / "review.html"
+        html = report.read_text()
+        self.assertIn("Likely incomplete PDFs (2)", html)
+        self.assertIn("Clouds &lt;&amp;&gt;", html)
+        self.assertIn("Replace the PDF or correct the page range", html)
+        for entry in self.entries:
+            warning = self.job.parent / entry["job"] / "pdf-warning.json"
+            data = json.loads(warning.read_bytes())
+            self.assertEqual(data["source"], entry["source"])
+            self.assertEqual(data["source_sha256"], entry["sha256"])
+            self.assertIn(f"zotero://select/library/items/{entry['source']['key']}", html)
+            self.assertIn(f"{entry['job']}/input.pdf", html)
+            if os.name == "posix":
+                self.assertEqual(warning.stat().st_mode & 0o077, 0)
+        del os.environ["SCHOLAR_CONTENT_TOKEN"]
+        with patch.object(zotero, "_record") as desktop, redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(semantic.main(["review"]), 0)
+            desktop.assert_not_called()
+        rebuilt = json.loads(output.getvalue())
+        self.assertEqual((rebuilt["papers"], rebuilt["pages"], rebuilt["incomplete"]), (2, 0, 2))
+        self.assertEqual(report.read_text(), html)
+
+    def test_reused_managed_bundle_rechecks_desktop_without_client_version(self):
+        pdf = self.job / "input.pdf"
+        article.validate_bundle(EXAMPLE, source=pdf, destination=self.bundle)
+        digest = hashlib.sha256(pdf.read_bytes()).hexdigest()
+        zotero.check_source.side_effect = ValueError("Zotero PDF changed")
+        for library in ("users/42", "groups/123"):
+            with self.subTest(library=library):
+                zotero.check_source.reset_mock()
+                source = dict(SOURCE, library=library)
+                (self.job / "source.json").write_text(json.dumps(source))
+                with self.assertRaises(SystemExit):
+                    self.run_import(str(self.job))
+                zotero.check_source.assert_called_once_with(
+                    source, pdf, expected_sha256=digest, require_doi=True
+                )
+                self.assert_no_completion()
+        self.parser.assert_not_called()
+        self.request.assert_not_called()
+
+    def test_new_partial_parse_supersedes_an_old_pdf_shortfall_in_the_same_job(self):
+        self.partial(self.bundle)
+        receipt = self.bundle / "receipt.json"
+        warning = self.job / "pdf-warning.json"
+        info = dict(
+            source=self.source,
+            source_sha256=hashlib.sha256(PDF.read_bytes()).hexdigest(),
+            title="Older shortfall",
+            pages="1-24",
+            actual=1,
+            expected=24,
+        )
+        warning.write_text(json.dumps(info))
+        os.utime(warning, (10, 10))
+        report = self.job.parent / "review.html"
+        for timestamp, newer in ((5, False), (15, True)):
+            os.utime(receipt, (timestamp, timestamp))
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(semantic.main(["review"]), 0)
+            result = json.loads(output.getvalue())
+            self.assertEqual((result["papers"], result["invalid"]), (1, 0))
+            self.assertEqual(result["pages"], int(newer))
+            self.assertEqual("Older shortfall" in report.read_text(), not newer)
+            self.assertEqual("p1b4" in report.read_text(), newer)
+        self.assertEqual(json.loads(warning.read_bytes()), info)
+
+    def test_report_rechecks_warning_binding_and_only_newer_indexing_clears_it(self):
+        other = self.make_batch()
+        self.partial(other / "bundle")
+        report = self.job.parent / "review.html"
+        warning = self.job / "pdf-warning.json"
+        data = dict(
+            source=self.source,
+            source_sha256=self.entries[0]["sha256"],
+            title="Clouds",
+            pages="1-24",
+            actual=1,
+            expected=24,
+        )
+
+        def rebuild():
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(semantic.main(["review"]), 0)
+            self.assertIn(other.name, report.read_text())
+            return json.loads(output.getvalue())
+
+        for changed in (
+            {"source": dict(self.source, attachment_key="OTHER123")},
+            {"source_sha256": "0" * 64},
+            {"actual": 2},
+            {"expected": 25},
+            {"actual": True},
+        ):
+            with self.subTest(changed=changed):
+                warning.write_text(json.dumps(dict(data, **changed)))
+                self.assertEqual(rebuild()["invalid"], 1)
+                self.assertNotIn(self.job.name, report.read_text())
+        warning.write_text(json.dumps(data))
+        os.utime(warning, (10, 10))
+        new = self.job.with_name(f"scholar-{uuid4()}")
+        new.mkdir()
+        source = dict(self.source, attachment_key="OTHER123")
+        (new / "source.json").write_text(json.dumps(source))
+        receipt = new / "indexed.json"
+        receipt.write_text(json.dumps(dict(parse_id=str(uuid4()), source_sha256="0" * 64)))
+        os.utime(receipt, (5, 5))
+        self.assertEqual(rebuild()["incomplete"], 1)
+        self.assertIn("1 of 24 pages", report.read_text())
+        os.utime(receipt, (15, 15))
+        self.assertEqual(rebuild()["papers"], 1)
+        self.assertNotIn(self.job.name, report.read_text())
+        self.assertTrue((self.job / "input.pdf").exists())
+
+    def test_saved_pdf_scans_survive_import_and_clear_per_item_on_rescan(self):
+        folder = self.job.parent
+        report = folder / "review.html"
+        group = folder / "pdf-scan-groups-123-PARENT24.json"
+        scan = dict(
+            format="scholar.pdf-scan/1",
+            library="groups/123",
+            key="PARENT24",
+            title="<script>Haze & wind</script>",
+            warnings=[dict(kind="short", actual=20, expected=21), dict(kind="multiple", actual=2)],
+        )
+        group.write_text(json.dumps(scan))
+        with redirect_stderr(io.StringIO()), semantic._refresh_review(folder):
+            pass
+        self.assertIn("PDF scan warnings (1 paper)", report.read_text())
+
+        # Another preview and an unrelated import must keep the skipped group's findings.
+        personal = folder / "pdf-scan-users-42-PARENT25.json"
+        second = dict(
+            scan,
+            library="users/42",
+            key="PARENT25",
+            title="Unmatched paper",
+            warnings=[
+                dict(kind="incomplete", actual=2, expected=24),
+                dict(kind="mismatch"),
+                dict(kind="no-text"),
+                dict(kind="unreadable"),
+            ],
+        )
+        personal.write_text(json.dumps(second))
+        self.partial(self.bundle)
+        with self.assertRaises(SystemExit):
+            self.run_import(str(self.job))
+        html = report.read_text()
+        self.assertIn("PDF scan warnings (2 papers)", html)
+        self.assertIn("zotero://select/groups/123/items/PARENT24", html)
+        self.assertIn("zotero://select/library/items/PARENT25", html)
+        self.assertIn("&lt;script&gt;Haze &amp; wind&lt;/script&gt;", html)
+        self.assertNotIn("<script>", html)
+        self.assertIn("20 pages. Zotero suggests 21", html)
+        self.assertIn("2 local PDF attachments", html)
+        self.assertIn("2 pages. Zotero suggests 24", html)
+        self.assertIn("likely incomplete", html)
+        self.assertIn("did not match", html)
+        self.assertIn("no first-page text", html)
+        self.assertIn("could not read", html)
+        self.assertIn("Partial parses", html)
+        self.assertIn(f"{self.job.name}/bundle/out/pages/0001.png", html)
+
+        del os.environ["SCHOLAR_CONTENT_TOKEN"]
+        for path, info, remaining in ((group, scan, 1), (personal, second, 0)):
+            path.write_text(json.dumps(dict(info, warnings=[])))
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(semantic.main(["review"]), 0)
+            result = json.loads(output.getvalue())
+            self.assertEqual(result.get("scan_warnings", 0), remaining)
+            self.assertEqual((result["papers"], result["pages"], result["invalid"]), (1, 1, 0))
+            self.assertNotIn(info["key"], report.read_text())
+            self.assertEqual("Unmatched paper" in report.read_text(), bool(remaining))
+        self.assertNotIn("PDF scan warnings", report.read_text())
+        self.request.assert_not_called()
+        self.provider.assert_not_called()
+        self.assert_no_completion()
+
+    def test_scan_report_skips_unsafe_records_and_preserves_user_files(self):
+        folder = self.job.parent
+        report = folder / "review.html"
+        report.write_text("My review notes")
+        notes = folder / "pdf-scan-users-42-PARENT23.json"
+        notes.write_text("Personal notes")
+        info = dict(
+            format="scholar.pdf-scan/1",
+            library="users/42",
+            key="PARENT24",
+            title="Untrusted scan",
+            warnings=[dict(kind="mismatch")],
+        )
+        external = folder.parent / "external.json"
+        external.write_text(json.dumps(info))
+        (folder / "pdf-scan-users-42-PARENT24.json").symlink_to(external)
+        (folder / "pdf-scan-users-42-PARENT25.json").write_text(json.dumps(info))
+        bad_count = dict(info, key="PARENT26", warnings=[dict(kind="multiple", actual=True)])
+        (folder / "pdf-scan-users-42-PARENT26.json").write_text(json.dumps(bad_count))
+        good = dict(info, key="PARENT27", title="Valid warning")
+        (folder / "pdf-scan-users-42-PARENT27.json").write_text(json.dumps(good))
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            semantic.main(["review"])
+        self.assertEqual(report.read_text(), "My review notes")
+        report.rename(folder / "notes.html")
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(semantic.main(["review"]), 0)
+        result = json.loads(output.getvalue())
+        self.assertEqual((result["invalid"], result["scan_warnings"]), (4, 1))
+        self.assertIn("Valid warning", report.read_text())
+        self.assertNotIn("Untrusted scan", report.read_text())
+        self.assertEqual(notes.read_text(), "Personal notes")
+        self.assertEqual(json.loads(external.read_bytes()), info)
 
     def test_single_partial_clears_only_after_matching_reexport_is_indexed(self):
         self.partial(self.bundle)

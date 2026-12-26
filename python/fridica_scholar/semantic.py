@@ -40,9 +40,10 @@ from .library import Library, LibraryError
 
 COMMANDS = {
     "import": "Parse, upload and track a Zotero job or an exported batch",
-    "review": "Rebuild the private list of partial Zotero parses offline",
+    "review": "Rebuild the private list of Zotero PDF and parsing issues offline",
     "check-zotero": "Check a local Zotero export without uploading",
-    "parse": "Use Codex CLI on a local PDF",
+    "parse": "Extract, repair and independently audit a local PDF with Codex CLI",
+    "repair": "Retry unresolved blocks and audit a partial bundle in a new directory",
     "validate": "Check a local article bundle",
     "upload": "Send a validated article to Scholar",
     "cleanup": "Remove an indexed Zotero job's local parse and exported PDF copy",
@@ -220,8 +221,9 @@ class SemanticLibrary(Library):
         """Check desktop revisions when present. Only send the portable source binding."""
         binding = _source(source)
         if check_zotero is None:
-            check_zotero = "client_version" in binding and not binding["library"].startswith(
-                "local/"
+            check_zotero = (
+                ("client_version" in binding or require_doi)
+                and not binding["library"].startswith("local/")
             )
         with tempfile.TemporaryDirectory(prefix="scholar-upload-") as tmp:
             root = Path(tmp)
@@ -486,7 +488,8 @@ def _check_parse_source(args, job, source, digest):
     if not args.allow_provider:
         raise ValueError("Use --allow-provider to permit Codex to process the PDF")
     if not source["library"].startswith("local/"):
-        zotero.check_source(source, job / "input.pdf", expected_sha256=digest, require_doi=True)
+        with zotero.record_pdf_warning(_managed_job(job)):
+            zotero.check_source(source, job / "input.pdf", expected_sha256=digest, require_doi=True)
 
 
 def _upload_bundle(client, job, source, digest):
@@ -495,9 +498,10 @@ def _upload_bundle(client, job, source, digest):
     _managed_job(job)
     if (job / "indexed.json").exists() or source != _source(job / "source.json"):
         raise ValueError("Zotero job changed during parsing")
-    result = client.upload(
-        job / "bundle", source, pdf=job / "input.pdf", expected_sha256=digest, require_doi=True
-    )
+    with zotero.record_pdf_warning(job):
+        result = client.upload(
+            job / "bundle", source, pdf=job / "input.pdf", expected_sha256=digest, require_doi=True
+        )
     print(f"Uploaded parse {result['id']}. Checking indexing status.", file=sys.stderr, flush=True)
     return result
 
@@ -580,7 +584,11 @@ def _refresh_review(folder):
         try:
             report = review.write(folder, _review_job, automatic=True)
             if report:
-                print(f"Review list ({report['papers']} papers) {report['path']}", file=sys.stderr)
+                print(
+                    f"Review list ({report['papers']} pending, "
+                    f"{report.get('scan_warnings', 0)} with PDF warnings) {report['path']}",
+                    file=sys.stderr,
+                )
         except _BATCH_ERRORS:
             # A reporting failure must preserve the import result or exception.
             print("Could not refresh review.html. Run fridica-scholar review.", file=sys.stderr)
@@ -648,13 +656,12 @@ def _import_batch(args):
             job, entry, row, stage, workspace = parsing.pop(future)
             with _batch_errors(row):
                 try:
-                    future.result()
-                    stage.publish()
+                    stage.publish(future.result())
                 finally:
                     workspace.close()
                 submit_indexing(job, entry, row)
 
-    # Only the Codex subprocess waits run in parser threads. All PyMuPDF
+    # Parser threads run Codex and check its JSON and PNG evidence. All PyMuPDF
     # inspection, publication and upload validation stay on the calling thread.
     # On interruption both pools must exit before their workspaces disappear.
     with (
@@ -716,9 +723,13 @@ def _run(args):
         return review.write(args.folder, _review_job)
     if args.command == "check-zotero":
         return zotero.check_source(_source(args.source), args.pdf)
-    if args.command in ("parse", "validate"):
+    if args.command in ("parse", "repair", "validate"):
         if args.command == "parse":
             doc = parse_pdf(args.pdf, args.bundle, allow_provider=args.allow_provider)
+        elif args.command == "repair":
+            doc = article.repair_pdf(
+                args.pdf, args.bundle, args.output, allow_provider=args.allow_provider
+            )
         else:
             doc = validate_bundle(args.bundle, source=args.pdf)
         return {key: doc[key] for key in ("format", "source_sha256", "page_count")}
@@ -813,10 +824,11 @@ def main(argv=None) -> int:
         default=900,
         help="Seconds to await embedding before leaving the bundle for retry",
     )
-    parse = sub["parse"]
-    parse.add_argument("pdf", type=Path)
-    parse.add_argument("bundle", type=Path, help="New output directory")
-    for command in (parse, ingest):
+    for command in (sub["parse"], sub["repair"]):
+        command.add_argument("pdf", type=Path)
+        command.add_argument("bundle", type=Path)
+    sub["repair"].add_argument("output", type=Path, help="New output directory")
+    for command in (sub["parse"], sub["repair"], ingest):
         command.add_argument(
             "--allow-provider",
             action="store_true",

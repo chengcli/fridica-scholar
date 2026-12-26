@@ -1,10 +1,11 @@
 """Build a local, script-free review list from saved Zotero jobs."""
 
+import hashlib
 import json
 import os
 from html import escape
 
-from . import _native, article, zotero
+from . import _native, article, layers, zotero
 
 
 def _metadata(job, source, doc):
@@ -35,12 +36,95 @@ def _metadata(job, source, doc):
     return title, doi
 
 
+def _zotero_link(source):
+    library = source["library"] if source["library"].startswith("groups/") else "library"
+    return f"zotero://select/{library}/items/{source['key']}"
+
+
+def _scan_message(warning):
+    kind = warning["kind"]
+    if kind in ("multiple", "short", "incomplete"):
+        actual = warning["actual"]
+        if type(actual) is not int or not 1 <= actual <= 1_000_000:
+            raise ValueError("Invalid PDF count")
+        if kind == "multiple":
+            if actual < 2:
+                raise ValueError("Expected multiple local attachments")
+            return f"{actual} local PDF attachments. Check for redundant copies or supplements."
+        expected = warning["expected"]
+        if type(expected) is not int or not actual < expected <= 1_000_000:
+            raise ValueError("Invalid expected page count")
+        action = (
+            "This copy was excluded as likely incomplete."
+            if kind == "incomplete"
+            else "Check the printed page range. A different edition may be complete."
+        )
+        return f"PDF has {actual} pages. Zotero suggests {expected}. {action}"
+    return {
+        "mismatch": "A PDF did not match the article title or identifiers.",
+        "unreadable": "Zotero could not read the first page of a PDF.",
+        "no-text": "A PDF has no first-page text for matching. Check for a scanned page.",
+    }[kind]
+
+
+def _scan_card(path):
+    # A scan can include skipped papers with no export. Treat these as display
+    # data only. Never use a scan to authorize an import, tag or cleanup.
+    info = json.loads(article._read(path, 64 * 1024), object_pairs_hook=article._object)
+    library, key = info["library"], info["key"]
+    zotero.validate_parent(library, key, allow_local=True)
+    if (
+        info["format"] != "scholar.pdf-scan/1"
+        or path.name != f"pdf-scan-{library.replace('/', '-')}-{key}.json"
+        or not isinstance(info["title"], str)
+        or not isinstance(info["warnings"], list)
+        or len(info["warnings"]) > 6
+    ):
+        raise ValueError("Invalid Zotero PDF scan")
+    if not info["warnings"]:
+        return None
+    title = info["title"].strip() or key
+    title.encode("utf-8")
+    messages = "".join(f"<li>{_scan_message(w)}</li>" for w in info["warnings"])
+    return (
+        f'<article><h3>{escape(title)}</h3><ul>{messages}</ul>'
+        f'<nav><a href="{_zotero_link(info)}">Show in Zotero</a></nav></article>'
+    )
+
+
+def _warning_card(job, source, path):
+    info = json.loads(article._read(path, 64 * 1024))
+    pdf = article._read(job / "input.pdf", article._MAX_BYTES)
+    if (
+        info["source"] != source
+        or info["source_sha256"] != hashlib.sha256(pdf).hexdigest()
+        or not isinstance(info["title"], str)
+        or type(info["actual"]) is not int
+        or type(info["expected"]) is not int
+        or zotero.page_shortfall(info["pages"], pdf) != (info["actual"], info["expected"])
+    ):
+        raise ValueError("Unverified PDF warning")
+    title = info["title"].strip() or source["key"]
+    title.encode("utf-8")
+    return f"""<article>
+<h3>{escape(title)}</h3><div>{escape(source.get("doi", ""))}</div>
+<p>{info["actual"]} of {info["expected"]} pages. Replace the PDF or correct the page range
+in Zotero, then export again.</p>
+<nav><a href="{_zotero_link(source)}">Show in Zotero</a>
+<a href="{job.name}/input.pdf">Exported PDF</a></nav></article>"""
+
+
 def _card(job, source, doc):
     title, doi = _metadata(job, source, doc)
-    library = source["library"] if source["library"].startswith("groups/") else "library"
-    item = f"zotero://select/{library}/items/{source['key']}"
+    item = _zotero_link(source)
     pdf = f"{job.name}/input.pdf"
     out = f"{job.name}/bundle/out"
+    audit = (
+        "<p>Integrity audit incomplete. The first page carries a temporary tool flag. "
+        "Retry the audit before indexing.</p>"
+        if layers._PENDING in doc["producer"]["tools"]
+        else ""
+    )
     rows = []
     for page in doc["pages"]:
         if page["state"] not in ("partial", "failed"):
@@ -60,7 +144,7 @@ def _card(job, source, doc):
     return (
         len(rows),
         f"""<article>
-<h2>{escape(title)}</h2><div>{escape(doi or "DOI unavailable")}</div>
+<h2>{escape(title)}</h2><div>{escape(doi or "DOI unavailable")}</div>{audit}
 <nav><a href="{item}">Show in Zotero</a> <a href="{pdf}">Exported PDF</a>
 <a href="{out}/document.json">Partial parse</a></nav>
 <table><thead><tr><th>Page</th><th>Flagged blocks</th><th>Issue</th></tr></thead>
@@ -110,6 +194,8 @@ def write(folder, read_job, *, automatic=False):
                 raise ValueError("Move the existing non-Scholar review.html before rebuilding")
 
     indexed = set()
+    indexed_parents = {}
+    warnings = {}
     partials = {}
     invalid = 0
     for job in folder.glob("scholar-*"):
@@ -118,12 +204,26 @@ def write(folder, read_job, *, automatic=False):
         try:
             source, indexed_receipt = read_job(job)
             key = (source["library"], source["key"], source["attachment_key"])
+            parent = key[:2]
             if indexed_receipt:
                 indexed.add((*key, indexed_receipt["source_sha256"]))
+                # Replacing an incomplete PDF can change both attachment and digest.
+                stamp = (job / "indexed.json").stat().st_mtime_ns
+                indexed_parents[parent] = max(indexed_parents.get(parent, 0), stamp)
                 continue
+            warning = job / "pdf-warning.json"
             bundle = job / "bundle"
             receipt = bundle / "receipt.json"
-            if bundle.is_symlink() or not os.path.lexists(receipt):
+            has_receipt = not bundle.is_symlink() and os.path.lexists(receipt)
+            if os.path.lexists(warning) and (
+                not has_receipt or warning.lstat().st_mtime_ns >= receipt.lstat().st_mtime_ns
+            ):
+                revision = (warning.lstat().st_mtime_ns, job.name)
+                card = _warning_card(job, source, warning)
+                if parent not in warnings or revision > warnings[parent][0]:
+                    warnings[parent] = revision, card
+                continue
+            if not has_receipt:
                 continue
             info = json.loads(article._read(receipt, 64 * 1024))
             if info["status"] != "partial":
@@ -139,19 +239,60 @@ def write(folder, read_job, *, automatic=False):
             # A damaged export must not hide other papers or introduce unverified links.
             invalid += 1
 
+    scans = []
+    for scan in sorted(folder.glob("pdf-scan-*.json")):
+        try:
+            if card := _scan_card(scan):
+                scans.append(card)
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            invalid += 1
+
     cards = [card for key, (_, card) in sorted(partials.items()) if key not in indexed]
-    if automatic and not cards and not invalid and not path.exists():
+    incomplete = [
+        card
+        for parent, ((stamp, _), card) in sorted(warnings.items())
+        if stamp > indexed_parents.get(parent, 0)
+    ]
+    papers = len(cards) + len(incomplete)
+    if automatic and not papers and not scans and not invalid and not path.exists():
         return None
     pages = sum(count for count, _ in cards)
     warning = f"<p>Omitted {invalid} unverified jobs.</p>" if invalid else ""
-    paper_count = "1 paper" if len(cards) == 1 else f"{len(cards)} papers"
+    paper_count = "1 paper" if papers == 1 else f"{papers} papers"
     page_count = "1 flagged page" if pages == 1 else f"{pages} flagged pages"
+    section = ""
+    if scans:
+        count = "1 paper" if len(scans) == 1 else f"{len(scans)} papers"
+        section = (
+            f"<section><h2>PDF scan warnings ({count})</h2>"
+            "<p>These notices include skipped and already indexed papers. "
+            "Rescan the affected items in Zotero after checking the attachments.</p>"
+            + "".join(scans)
+            + "</section>"
+        )
+    if incomplete:
+        section += (
+            f"<section><h2>Likely incomplete PDFs ({len(incomplete)})</h2>"
+            + "".join(incomplete)
+            + "</section>"
+        )
+    if section and cards:
+        section += "<h2>Partial parses</h2>"
+    summary = f"{paper_count} pending · {page_count}"
+    if scans:
+        summary += f" · {len(scans)} with PDF warnings"
     html = (
         _HEADER
-        + f"<p>{paper_count} · {page_count}</p>"
+        + f"<p>{summary}</p>"
         + warning
+        + section
         + "".join(card for _, card in cards)
         + "</main></html>\n"
     )
     zotero.write_private(path, html.encode())
-    return {"path": str(path), "papers": len(cards), "pages": pages, "invalid": invalid}
+    report = {"path": str(path), "papers": papers, "pages": pages, "invalid": invalid}
+    if incomplete:
+        report["incomplete"] = len(incomplete)
+    if scans:
+        report["scan_warnings"] = len(scans)
+    return report

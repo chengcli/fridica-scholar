@@ -27,7 +27,9 @@ need local OCR. A production runner must apply the isolation policy below.
   umask 077
   job=$(mktemp -d)
   printf 'Job directory %s\n' "$job"
-  cp example/input.pdf ../../python/fridica_scholar/p4/* "$job/"
+  spec=../../python/fridica_scholar/p4
+  cp example/input.pdf "$spec/document.schema.json" "$spec/receipt.schema.json" \
+    "$spec/parse-pdf.md" "$job/"
   cd "$job"
   mkdir out scratch
   chmod 400 input.pdf document.schema.json receipt.schema.json parse-pdf.md
@@ -37,6 +39,9 @@ need local OCR. A production runner must apply the isolation policy below.
     - < parse-pdf.md
 )
 ```
+
+The example runs the extraction pass alone. Use the packaged CLI for
+[targeted recovery and the final integrity audit](README.md#how-the-parser-handles-difficult-pages).
 
 The flags are based on local Codex CLI 0.180.0. Check `codex exec --help`
 on the runner. [Codex non-interactive mode](https://developers.openai.com/codex/noninteractive/)
