@@ -411,9 +411,11 @@ class ZoteroCleanupTests(unittest.TestCase):
             self.assertFalse((self.bundle / "out").exists())
 
     def test_failed_indexed_receipt_preserves_parse_for_retry(self):
-        with patch.object(zotero, "_write_json", side_effect=[None, OSError("disk full")]):
-            with self.assertRaisesRegex(OSError, "disk full"):
-                self.client.cleanup(self.job, self.parse_id)
+        with (
+            patch.object(zotero, "_write_json", side_effect=[None, OSError("disk full")]),
+            self.assertRaisesRegex(OSError, "disk full"),
+        ):
+            self.client.cleanup(self.job, self.parse_id)
         self.assert_retained()
         self.assertFalse((self.job / "indexed.json").exists())
         result = self.client.cleanup(self.job, self.parse_id)

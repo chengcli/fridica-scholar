@@ -101,6 +101,7 @@ class ScholarTests(unittest.TestCase):
             with self.subTest(command=command):
                 result = subprocess.run(
                     [sys.executable, "-m", "fridica_scholar", command, "--help"],
+                    check=False,
                     capture_output=True,
                     text=True,
                     timeout=15,
