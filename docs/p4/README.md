@@ -22,7 +22,8 @@ the next worker poll. Previously committed embeddings are preserved.
 flowchart LR
     Z["Zotero export or another manager"] --> E["Local identity and PDF checks"]
     E --> L["Extract and retry unresolved blocks"]
-    L --> P["Independent Codex integrity audit"]
+    L --> U["Assess uncertain figures and equations"]
+    U --> P["Independent Codex integrity audit"]
     P --> B["Validated article and page PNGs"]
     B --> A["Private Scholar API"]
     A <--> D[("PostgreSQL with pgvector")]
@@ -74,6 +75,12 @@ finishes, the main thread validates and uploads its bundle. The server
 queues it for embedding while parsing continues. Up to two uploads can
 await confirmation at once. The companion reports results in batch order
 even when a later paper finishes first. A dry run starts no parsers.
+
+Open the [live batch dashboard](progress.md) at `progress.html` next to the
+batch file. Every import writes it automatically, alongside a private
+`progress.json` snapshot. Active work appears first. Check **Indexed** for
+confirmed indexing, and the review list for papers that need attention.
+
 For a single job in a custom profile or among multiple pending jobs, pass
 one quoted job path after `import`. The companion validates the parse, uploads it
 and waits up to 900 seconds for a committed embedding. Use `--wait 0` to
@@ -90,8 +97,8 @@ the parent and confirm the new export. The local dry run checks files only.
 
 Each approved PDF occupies one parser slot. Its passes run in order. Each
 Codex call gets a fresh workspace and a separate 30-minute timeout. A clean
-parse takes two calls. Difficult pages can bring the total to five. This
-can increase provider usage. All calls use the same provider permission.
+parse takes two calls. Difficult pages incur extra calls for recovery,
+assessment and sometimes a second audit. All use the same provider permission.
 
 1. [Extract](../../python/fridica_scholar/p4/parse-pdf.md) every physical
    page with its raster, reading order, text, equations, figures and tables.
@@ -112,7 +119,13 @@ can increase provider usage. All calls use the same provider permission.
    Reading order, continuation links, table structure and page images stay
    fixed. Missing renders, page-only failures and incorrect reading order
    require review or a fresh extraction.
-5. [Audit independently](../../python/fridica_scholar/p4/audit-pdf.md)
+5. [Assess uncertainty](../../python/fridica_scholar/p4/understand.md)
+   when a figure or equation is still unclear. Inspect high resolution
+   and native pixels, then check the surrounding paper for evidence.
+   Record each detail as observed, contextual, inferred or unknown with
+   its own sources and reason. The agent can assess up to eight regions
+   per call and 64 per article per run. Unassessed issues stay flagged.
+6. [Audit independently](../../python/fridica_scholar/p4/audit-pdf.md)
    even if the first pass was clean. A fresh agent compares the candidate
    with the PDF and page images and checks each proposed repair. Scholar
    requires matching file hashes, coverage of every page and edit, an
@@ -121,6 +134,15 @@ can increase provider usage. All calls use the same provider permission.
    or invalid audit discards proposed edits and leaves a temporary tool
    flag on page one. Recheck the source before relying on scientific
    details. An agent can miss errors.
+   If the audit identifies a new uncertain figure or equation, Scholar
+   allows one follow-up assessment and audits any changes again.
+
+An [audited unknown](contract.md#attribute-evidence) can be indexed. A
+figure may have an unreadable scale, a clearly visible shape and a physical
+interpretation supported by the text. A disputed equation keeps its pixels
+and any plausible reconstruction stays separate from the transcription.
+Missing pages, missing regions, bad geometry and incomplete tables still
+block indexing.
 
 Bibliography damage alone can pass the audit when the original reference
 entry had only an unreadable-text flag. The screenshot pass may replace
@@ -130,8 +152,10 @@ damage. This exception excludes in-text citations, captions and scientific
 content.
 
 The local validator checks the final bundle against the source PDF before
-publication. Only complete bundles can enter the upload queue. The portable
-article format stays the same for other producers and embedding workers.
+publication. Only complete bundles can enter the upload queue. Existing
+`scholar.article/1` bundles remain readable. Upgrade the server, workers
+and query clients before enabling the updated parser. Older strict
+validators reject the optional `attributes` field.
 
 ### Review partial parses
 
@@ -157,6 +181,8 @@ When a newer, complete local bundle passes validation for the same
 attachment and identical PDF bytes, **Repaired · awaiting indexing**
 replaces the old flags. The entry links to the new job and notes any
 explicitly marked bibliography damage.
+Expand **uncertain attributes** to see the block IDs and which details
+remain inferred or unknown. These details do not add to the flagged-page count.
 If you export and index the same Zotero attachment with identical PDF bytes,
 the older partial job drops off the list. Its files remain in its job folder.
 
@@ -177,7 +203,8 @@ hash. For a standalone PDF, supply its path, a partial bundle path and a
 new output path in the same order.
 
 If text and visual recovery have already run, add `--sections-only` to
-`repair` to go straight to screenshots and another whole-paper audit.
+`repair` to go straight to screenshots, uncertainty assessment where needed
+and another whole-paper audit.
 The CLI removes temporary screenshots when that pass finishes.
 
 Run `fridica-scholar review` to rebuild the list offline without credentials.
@@ -272,6 +299,11 @@ page vector. The worker encodes equations with transcriptions and LaTeX,
 figures with labels and captions, and tables with cells, spans and coordinates.
 A visual model additionally sees their crops and the full page. Style includes
 fonts, positions, alignment and text roles. Blank pages remain in the manifest.
+Even a completely unreadable figure keeps its image vector with a multimodal
+model. A text-only encoder receives a generic figure label if nothing else
+is known. Only observed and contextual figure attributes contribute to
+search text, with provenance. Inferred values, unknowns and explanations
+remain in the returned evidence and stay out of quotations and model input.
 
 For a split paragraph or abstract, search and embedding use up to 512
 characters from each adjacent fragment. Explicit `continues` links take

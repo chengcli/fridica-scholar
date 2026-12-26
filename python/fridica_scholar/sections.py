@@ -52,6 +52,31 @@ def _render():
     Path("result.json").write_text(json.dumps(sections))
 
 
+def _run(script, work, cancel):
+    from .article import _require
+
+    with subprocess.Popen(
+        [sys.executable, "-I", str(script)],
+        cwd=work,
+        env={"SystemRoot": os.environ["SystemRoot"]} if os.name == "nt" else {},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ) as child:
+        deadline = time.monotonic() + 120
+        try:
+            while child.poll() is None:
+                _require(time.monotonic() < deadline, "Section rendering timed out")
+                if cancel is None:
+                    time.sleep(0.1)
+                else:
+                    _require(not cancel.wait(0.1), "Section rendering cancelled")
+            _require(child.returncode == 0, "Section rendering failed")
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
 def capture(root, doc, targets, stage, *, cancel=None):
     """Stage detail and context PNGs with their locations on displayed PDF pages."""
     from .article import _MAX_FILE, _read, _require
@@ -80,26 +105,7 @@ def capture(root, doc, targets, stage, *, cancel=None):
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         work = Path(tmp)
         (work / "request.json").write_text(json.dumps(sections))
-        with subprocess.Popen(
-            [sys.executable, "-I", str(Path(__file__).resolve())],
-            cwd=work,
-            env={"SystemRoot": os.environ["SystemRoot"]} if os.name == "nt" else {},
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        ) as child:
-            deadline = time.monotonic() + 120
-            try:
-                while child.poll() is None:
-                    _require(time.monotonic() < deadline, "Section rendering timed out")
-                    if cancel is None:
-                        time.sleep(0.1)
-                    else:
-                        _require(not cancel.wait(0.1), "Section rendering cancelled")
-                _require(child.returncode == 0, "Section rendering failed")
-            finally:
-                if child.poll() is None:
-                    child.kill()
+        _run(Path(__file__).resolve(), work, cancel)
 
         images = json.loads(_read(work / "result.json", _MAX_FILE))
         for section, rendered in zip(sections, images, strict=True):

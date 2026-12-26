@@ -19,8 +19,30 @@ evidence. Check the page location and edges of each corrected box against
 the displayed page. Compare the original coordinates in changes.json with
 the new detail and context crops. Check the new box covers the correct
 section in full and does not capture a neighboring paragraph or label.
-Reject missing labels, guesses, altered legible details,
-unresolved issues and literal [unreadable] placeholders.
+Reject missing regions, guesses presented as facts, altered legible details,
+unresolved issues and literal [unreadable] placeholders. For a damaged
+figure or equation identify the actual block in findings so it can be
+assessed separately. Report uncertain geometry or coverage explicitly.
+
+Independently check each attribute, including those in a resumed parse.
+Inspect the original pixels at 300–600 dpi as needed. Compare the old
+content in changes.json to what remains. Verify that each omitted figure
+label (label.N counts from 1 in the old list), caption or description was
+actually in doubt. Check observed details against the image and contextual
+claims against the exact cited paragraph or printed caption. Reject missing
+citations, unsupported interpretations or loss of legible information.
+On a retry also inspect original_attributes if present. Count label.N in
+the original order, including the gaps left by previously removed labels.
+For disputed equations check every symbol, both null transcription fields,
+the visible fragments and the grounds for each candidate. A likely minus
+sign remains inferred even if the derivation requires it. Never promote a
+reconstruction. Reject any candidate leaked into a primary field.
+
+An accurately recorded unknown or inference is acceptable even if no
+interpretation is possible. Require intact image evidence and boundaries,
+explicit accounting for all doubtful parts and no structural omissions.
+Report any failed check as a finding. Never treat absent pages, unread
+paragraphs or unknown table cells as acceptable uncertainty.
 
 Allow [damaged reference] only inside a genuine bibliography entry with
 kind text and role reference. Verify the damage against the source and
@@ -31,7 +53,7 @@ Verified damage marked this way alone need not trigger a review.
 
 List the physical page numbers actually checked in checked_pages and the
 changed block IDs actually checked in checked_repairs. Return verdict pass
-only with complete coverage, no doubt, no outstanding issues and empty
+only with complete coverage, verified attribution, no outstanding issues and empty
 findings. Otherwise return review. For each discrepancy give its page
 number, existing block_id (null for a page problem) and the corresponding
 issue code. Include existing unresolved issues. Use tool or limit for any

@@ -203,6 +203,12 @@ PDFs. The **Latest batch** bar counts indexing receipts and refreshes every
 five seconds. You can close the panel and reopen it to see the current count.
 It measures completed papers, so it can stay still while a long paper parses.
 
+For a live view of parsing, upload and indexing, open
+[`progress.html`](../../docs/p4/progress.md) beside the batch file. The
+companion creates it automatically and prints a separate link for this
+batch. It refreshes every five seconds while active. A paper can have
+unknown or inferred attributes and still pass the integrity audit.
+
 The final JSON reports each job in batch order and includes totals. A failed
 paper leaves the others free to continue and sets a nonzero exit code. Repeat
 the same command to skip completed jobs and reuse valid parses. A pending

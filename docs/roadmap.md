@@ -82,6 +82,16 @@ to connected Zotero scans. Scholar checks saved records first, then uses
 Codex web research and independent Crossref or DataCite verification for
 eligible citations. A confirmed export saves the DOI in PostgreSQL.
 
+The parser now records [attribute-level uncertainty](p4/contract.md#attribute-evidence)
+for difficult figures and equations. Evaluate it against reviewed pages
+with illegible scales and ambiguous signs. Check for false transcriptions
+and verify that image-only figures remain retrievable.
+
+Each collection import has a [live local dashboard](p4/progress.md).
+Once the AWS database is online, connect an authenticated view to the
+versioned snapshots and reconcile indexing with PostgreSQL. Keep local
+HTML and file paths out of the dashboard feed.
+
 | Phase | Available now | Rollout checks |
 | --- | --- | --- |
 | P4.1 · Parse | Match one PDF per paper from a Zotero selection or [collection batch](../plugins/zotero/README.md#batch-export-a-collection). Give Codex CLI [tool-selection instructions](../python/fridica_scholar/p4/parse-pdf.md) and validate the [article format](p4/contract.md). | Two different producers supply the same worker interface. Every page, equation, figure and table is accounted for or flagged for review. |

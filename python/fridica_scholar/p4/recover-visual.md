@@ -8,7 +8,9 @@ For each listed ID render the ORIGINAL page with annotations off. Inspect
 the whole page for context, then visually compare overlapping crops at
 300 and 600 dpi when useful. Use displayed coordinates after rotation.
 Split multi-panel figures, axes, legends and captions. Rotate vertical
-labels. Check every digit, degree sign and scale independently. For
+labels. Extract native-resolution images when available. Compare brightness,
+contrast, individual color channels and adaptive thresholding for OCR with
+the original. Check every digit, degree sign and scale independently. For
 equations isolate rows, indices, overbars and operators. Compare tables
 cell by cell. Separate handwriting from printed ink. If pixels are clipped,
 obscured, missing or ambiguous, leave the block unresolved. Do not infer

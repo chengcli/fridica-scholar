@@ -92,6 +92,63 @@ producer, a trusted adapter can build the same receipt. The server assigns
 paper identity, access scope, parse ID and trusted job provenance separately.
 Document text cannot direct a write to a different paper.
 
+## Attribute evidence
+
+An intact figure or equation can have an optional `attributes` array.
+The original page, box and literal transcription anchor each assessment.
+The [assessment pass](../../python/fridica_scholar/p4/understand.md)
+provides only attributes for named targets. It cannot insert a candidate
+into the transcription. Each assessment is checked against the document
+schema, cross-block rules and the original PDF in an independent audit.
+
+For example, suppose the text in `p6b2` describes Figure 6, but the printed
+color scale is too faint to read. The following three attributes could
+belong to figure block `p6b4`.
+
+```json
+[
+  {
+    "name": "panel_a.variable", "status": "contextual",
+    "value": "potential temperature", "sources": ["p6b2"],
+    "reason": "The paragraph identifies the field shown at convection onset."
+  },
+  {
+    "name": "panel_a.arrows", "status": "observed",
+    "value": "arrows over a shaded field", "sources": ["p6b4"],
+    "reason": "Visible in the original panel and the high resolution crop."
+  },
+  {
+    "name": "colorbar.ticks", "status": "unknown",
+    "value": null, "sources": ["p6b4"],
+    "reason": "The tick labels remain illegible in the native image."
+  }
+]
+```
+
+Each name is unique within its block. A non-null value requires source
+block IDs in the same article. An observation must cite the target itself.
+Contextual claims require an identifiable passage or printed caption.
+Use `inferred` for a reconstruction, with the grounding and limitations
+in `reason`. An unknown has a null value and can have an empty source list.
+One area can remain unknown while another is readable. If the entire
+figure is uninterpretable, keep the block and record `interpretation` as
+unknown. Disputed `caption`, `description` or one-based `label.N` entries
+leave the primary fields. The other labels retain their order.
+
+A disputed equation has null `content.text` and `content.latex` and separate
+`text` and `latex` attributes, each inferred or unknown. For example, if the
+derivation suggests a minus sign, record `symbol.minus` as inferred with
+value `"-"`, citing the supporting derivation. Record legible parts as
+observed `fragment.*` or `symbol.*` attributes. A new verified transcription
+requires a new validated revision. Consistency checks alone never promote it.
+
+PostgreSQL preserves all attributes in the original manifest and the
+region's JSON evidence. A result's `excerpt` stays a source quotation.
+Only observed and contextual figure attributes contribute additional
+text to lexical search, embedding and reranking. The multimodal worker
+still gets the original crop, even if no text is available. Enhanced
+images, OCR experiments and context packets remain temporary.
+
 ## Checks beyond JSON Schema
 
 On a nonzero producer exit, invalid receipt or `failed` status, do not
@@ -127,8 +184,9 @@ following checks to complete and partial bundles.
    Round the start down and the end up. Use the half-open pixel rectangle
    on the stored raster. A crop is a deterministic view of those bytes.
 4. **Fidelity.** Validate table spans as a complete, non-overlapping grid
-   with missing spans taken as 1. An equation with missing math transcription
-   requires a math issue. Preserve absent labels and captions as null. A
+   with missing spans taken as 1. A missing equation transcription requires
+   a math issue until both representations have valid attribute evidence.
+   Preserve absent labels and captions as null. A
    figure description is generated interpretation and is never a quotation.
    Sample the rendered pages for reading order and transcription errors,
    especially small signs, legends and merged headers. A digest checks

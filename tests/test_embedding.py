@@ -20,6 +20,32 @@ from fridica_scholar.models import normalized_mean
 EXAMPLE = Path(__file__).resolve().parents[1] / "docs/p4/example/out"
 
 
+def uncertain_attributes():
+    """Synthetic equation and figure evidence for the example article."""
+
+    def fact(name, status, value, sources, reason):
+        return {
+            "name": name,
+            "status": status,
+            "value": value,
+            "sources": sources,
+            "reason": reason,
+        }
+
+    equation = [
+        fact("text", "unknown", None, [], "Sign missing"),
+        fact("latex", "inferred", "-rho", ["p1b3"], "Dimensions"),
+        fact("symbol.rho", "observed", "rho", ["p1b4"], "Visible"),
+    ]
+    figure = [
+        fact("scale", "unknown", None, [], "Blurred"),
+        fact("peak", "inferred", "Hypothesis", ["p1b3"], "Trend"),
+        fact("axis", "observed", "N", ["p1b5"], "Visible"),
+        fact("panel_a.variable", "contextual", "Cloudiness", ["p1b3", "p1b7"], "Paragraphs"),
+    ]
+    return equation, figure
+
+
 class EmbeddingTests(unittest.TestCase):
     def setUp(self):
         self.manifest = json.loads((EXAMPLE / "document.json").read_bytes())
@@ -57,6 +83,36 @@ class EmbeddingTests(unittest.TestCase):
             reranker.score("Equator", "unrelated passage"),
         )
         reranker.close()
+
+    def test_unreadable_regions_keep_their_pixels_and_exclude_hypotheses(self):
+        equation, figure = self.blocks[3:5]
+        equation["content"].update(label=None, text=None, latex=None)
+        figure["content"].update(caption=None, description=None, labels=[])
+        equation["attributes"], figure_attrs = uncertain_attributes()
+        figure["attributes"] = figure_attrs[:2]
+        encoder = load_encoder("baseline", dimensions=128)
+        self.addCleanup(encoder.close)
+        vectors = dict(embed_article(self.manifest, {1: self.png}.__getitem__, encoder))
+        for block, text in [(equation, "Equation"), (figure, "Figure")]:
+            self.assertEqual(block_text(block), text)
+            image = crop_block(self.png, self.page, block)
+            self.assertEqual(vectors[block["id"]], encoder.document(text, image))
+            self.assertNotEqual(vectors[block["id"]], encoder.document(text))
+        equation["attributes"][1]["value"] = "+rho"
+        figure["attributes"][0]["reason"] = "Obscured"
+        self.assertEqual(
+            vectors, dict(embed_article(self.manifest, {1: self.png}.__getitem__, encoder))
+        )
+
+    def test_figure_attributes_include_only_observations_and_sourced_context(self):
+        figure = self.blocks[4]
+        original = block_text(figure)
+        _, figure["attributes"] = uncertain_attributes()
+        self.assertEqual(
+            block_text(figure),
+            original + "\nObserved axis (p1b5) — N\nContextual panel_a.variable "
+            "(p1b3, p1b7) — Cloudiness",
+        )
 
     def test_split_paragraph_uses_context_but_keeps_each_block(self):
         left, figure, right = (self.blocks[i] for i in (2, 4, 6))

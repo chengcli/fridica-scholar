@@ -19,9 +19,11 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 mod article;
+mod attributes;
 mod jobs;
 mod search;
 mod upload;
+pub use article::validate_attributes;
 use jobs::{profile_id, validate_vector, vector_enabled};
 
 type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;

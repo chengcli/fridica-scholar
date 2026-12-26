@@ -231,6 +231,13 @@ class ArticleTests(unittest.TestCase):
                 findings=findings,
             )
             reply.update(self.audit)
+        elif prompt.name == "understand.md":
+            self.assertEqual(result, "understanding.json")
+            self.assessment_targets = json.loads((cwd / "targets.json").read_bytes())
+            self.staged_evidence = json.loads((cwd / "evidence.json").read_bytes())
+            self.assertTrue((cwd / "enhance.py").is_file())
+            self.assertEqual(self.staged_evidence["source_sha256"], self.doc["source_sha256"])
+            reply.update(assessments=self.repairs.get(prompt.name, []))
         else:
             if prompt.name == "recover-sections.md":
                 self.assertEqual(result, "section-repair.json")
@@ -505,7 +512,252 @@ class ArticleTests(unittest.TestCase):
             article.repair_pdf(
                 self.source, self.job, self.output, allow_provider=True, sections_only=True
             )
-        self.assertEqual(self.passes, ["recover-sections.md", "audit-pdf.md"])
+        self.assertEqual(self.passes, ["recover-sections.md", "understand.md", "audit-pdf.md"])
+        self.assertEqual(self.changes, {})
+        self.assertEqual(validate_bundle(self.output, allow_partial=True), self.doc)
+
+    @staticmethod
+    def attribute(name, status="unknown", value=None, *sources):
+        return {
+            "name": name,
+            "status": status,
+            "value": value,
+            "sources": list(sources),
+            "reason": "Checked against the original PDF.",
+        }
+
+    def test_audited_figure_attributes_preserve_the_crop_and_evidence(self):
+        block = self.blocks[4]
+        self.page.update(state="partial", issues=["visual"])
+        block["issues"] = ["visual"]
+        block["content"]["labels"][1] = "[unreadable]"
+        self.save("partial")
+        attrs = [
+            self.attribute("panel_a.axis", "observed", "North", "p1b5"),
+            self.attribute("variable", "contextual", "cloud fraction", "p1b3"),
+            self.attribute("label.2"),
+        ]
+        self.repairs["understand.md"] = [{"block_id": "p1b5", "attributes": attrs}]
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            doc = parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertEqual(self.passes[-3:], ["recover-sections.md", "understand.md", "audit-pdf.md"])
+        self.assertEqual(self.assessment_targets, ["p1b5"])
+        (section,) = self.staged_evidence["sections"]
+        self.assertIn("p1b3", [r["block_id"] for r in section["context"]])
+        self.assertEqual(section["assets"][0]["dpi"], 600)
+        self.assertEqual(self.changes["p1b5"]["original"], block["content"])
+        page = doc["pages"][0]
+        self.assertEqual(page["raster"], self.page["raster"])
+        audited = page["blocks"][4]
+        self.assertEqual(audited["attributes"], attrs)
+        self.assertEqual(audited["bbox_pt"], block["bbox_pt"])
+        self.assertEqual(audited["content"]["labels"], ["North", "Equator", "65%", "South", "45%"])
+        self.assertEqual(audited["content"]["caption"], block["content"]["caption"])
+        self.assertEqual(validate_bundle(self.output), doc)
+
+    def test_auditor_can_request_an_unknown_only_figure_then_verify_it(self):
+        self.blocks[4]["content"].update(caption=None, labels=[], description=None)
+        self.save()
+        attrs = [self.attribute("interpretation")]
+        self.repairs["understand.md"] = [{"block_id": "p1b5", "attributes": attrs}]
+        self.audit = {
+            "verdict": "review",
+            "findings": [{"page": 1, "block_id": "p1b5", "issue": "visual"}],
+        }
+
+        def inspect(*args, **kwargs):
+            self.codex(*args, **kwargs)
+            if self.passes[-1] == "audit-pdf.md":
+                self.audit = {}
+
+        with patch.object(subprocess, "run", side_effect=inspect):
+            doc = parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertEqual(
+            self.passes,
+            ["parse-pdf.md", "audit-pdf.md", "understand.md", "audit-pdf.md"],
+        )
+        self.assertEqual(self.changes["p1b5"]["attributes"], attrs)
+        self.assertEqual(doc["pages"][0]["blocks"][4]["attributes"], attrs)
+        self.assertEqual(validate_bundle(self.output), doc)
+
+    def test_inferred_sign_never_becomes_a_transcription(self):
+        self.damaged_equation()
+        attrs = [
+            self.attribute("text", "inferred", "f = -a/b", "p1b4", "p1b3"),
+            self.attribute("latex"),
+            self.attribute("symbol.minus", "inferred", "-", "p1b3"),
+            self.attribute("fragment.lhs", "observed", "f", "p1b4"),
+        ]
+        self.repairs["understand.md"] = [{"block_id": "p1b4", "attributes": attrs}]
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            doc = article.repair_pdf(self.source, self.job, self.output, allow_provider=True)
+        self.assertEqual(validate_bundle(self.output), doc)
+        equation = doc["pages"][0]["blocks"][3]
+        self.assertEqual(
+            equation["content"], dict(self.blocks[3]["content"], text=None, latex=None)
+        )
+        self.assertEqual(equation["attributes"], attrs)
+        self.assertEqual(self.changes["p1b4"]["original"], self.blocks[3]["content"])
+        self.assertEqual(validate_bundle(self.job, allow_partial=True), self.doc)
+
+    def test_assessment_does_not_override_audit_or_structural_issues(self):
+        self.damaged_equation()
+        attrs = [self.attribute("text"), self.attribute("latex")]
+        self.repairs["understand.md"] = [{"block_id": "p1b4", "attributes": attrs}]
+        self.audit = {
+            "verdict": "review",
+            "findings": [{"page": 1, "block_id": "p1b4", "issue": "math"}],
+        }
+        with (
+            patch.object(subprocess, "run", side_effect=self.codex),
+            self.assertRaisesRegex(ArticleError, "saved for review"),
+        ):
+            article.repair_pdf(
+                self.source,
+                self.job,
+                self.output,
+                allow_provider=True,
+                sections_only=True,
+            )
+        self.assertEqual(self.passes.count("understand.md"), 1)
+        self.assertEqual(self.changes["p1b4"]["attributes"], attrs)
+        self.assertEqual(validate_bundle(self.output, allow_partial=True), self.doc)
+        for issue in ("geometry", "order", "tool", "table", "limit"):
+            self.blocks[3]["issues"] = ["math", issue]
+            self.assertFalse(layers.uncertainty.targets(self.doc))
+
+    def test_forged_attribute_citations_and_ambiguous_values_are_rejected(self):
+        block = self.blocks[4]
+        for attrs in (
+            [self.attribute("axis", "observed", "N", "p1b3")],
+            [self.attribute("axis", "contextual", "N", "p2b2")],
+            [self.attribute("axis", "contextual", "N", "p1b1")],
+            [self.attribute("axis", "unknown", "N")],
+            [self.attribute("axis", "inferred", "N")],
+            [self.attribute("axis"), self.attribute("axis")],
+            [self.attribute("axis", "observed", "[unreadable]", "p1b5")],
+            [self.attribute("axis", "inferred", "North", "p1b3")],
+        ):
+            with self.subTest(attrs=attrs), self.assertRaises(ArticleError):
+                block["attributes"] = attrs
+                self.save()
+                validate_bundle(self.job)
+        block["attributes"] = [self.attribute("axis")]
+        self.save()
+        with (
+            patch.object(subprocess, "run", side_effect=self.codex),
+            self.assertRaisesRegex(ArticleError, "first-pass assessment"),
+        ):
+            parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertEqual(self.passes, ["parse-pdf.md"])
+
+    def test_disputed_assessment_can_be_retried_without_losing_a_second_label(self):
+        block = self.blocks[4]
+        block["content"]["labels"].pop(1)
+        old = [self.attribute("label.2"), self.attribute("scale")]
+        block.update(attributes=old, issues=["visual"], method="manual")
+        self.page.update(state="partial", issues=["visual"])
+        self.save("partial")
+        attrs = [self.attribute("label.2"), self.attribute("scale", "inferred", "linear", "p1b3")]
+        self.repairs["understand.md"] = [{"block_id": "p1b5", "attributes": attrs}]
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            doc = article.repair_pdf(self.source, self.job, self.output, allow_provider=True)
+        self.assertEqual(self.passes, ["understand.md", "audit-pdf.md"])
+        self.assertEqual(self.changes["p1b5"]["original_attributes"], old)
+        audited = doc["pages"][0]["blocks"][4]
+        self.assertEqual(audited["content"], block["content"])
+        self.assertEqual(audited["attributes"], attrs)
+        self.assertEqual(validate_bundle(self.job, allow_partial=True), self.doc)
+
+    def test_unsafe_assessments_do_not_replace_damaged_equation(self):
+        self.damaged_equation()
+        for attrs in (
+            [self.attribute("latex")],
+            [
+                self.attribute("text"),
+                self.attribute("latex"),
+                self.attribute("symbol.minus", "inferred", "-", "p9b6"),
+            ],
+            [self.attribute("text"), self.attribute("latex", "observed", "a", "p1b4")],
+            [
+                self.attribute("text"),
+                self.attribute("latex"),
+                self.attribute("symbol.plus", "contextual", "+", "p1b3"),
+            ],
+        ):
+            with (
+                self.subTest(attrs=attrs),
+                patch.object(
+                    layers,
+                    "_pass",
+                    return_value={"assessments": [{"block_id": "p1b4", "attributes": attrs}]},
+                ),
+            ):
+                doc, _, changes = layers._understand(
+                    self.job, self.doc, self.manifest.read_bytes(), ["p1b4"], 10, None
+                )
+                self.assertEqual(changes, {})
+                self.assertEqual(doc, self.doc)
+
+    def test_audit_cannot_keep_a_contextual_claim_after_disputing_its_source(self):
+        # A valid assessment on page one cites a paragraph on page two.
+        second = json.loads(json.dumps(self.page))
+        second.update(number=2, blocks=second["blocks"][2:4])
+        second["raster"]["path"] = "pages/0002.png"
+        second["blocks"][0]["id"] = "p2b1"
+        second["blocks"][1]["id"] = "p2b2"
+        self.doc["pages"].append(second)
+        self.doc["page_count"] = 2
+        self.page.update(state="partial", issues=["visual"])
+        self.blocks[4]["issues"] = ["visual"]
+        self.save("partial")
+        shutil.copyfile(self.png, self.png.with_name("0002.png"))
+        attrs = [
+            self.attribute("colorbar"),
+            self.attribute("variable", "contextual", "cloud fraction", "p2b1"),
+        ]
+        self.repairs["understand.md"] = [{"block_id": "p1b5", "attributes": attrs}]
+        self.audit = {
+            "verdict": "review",
+            "checked_pages": [1, 2],
+            "findings": [
+                {"page": 2, "block_id": "p2b1", "issue": "unreadable"},
+                {"page": 2, "block_id": "p2b2", "issue": "math"},
+            ],
+        }
+        # Exercise the layer boundary with a synthetic two-page manifest.
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            result = layers.process(self.job, 10, None, resume=True, sections_only=True)
+        self.assertTrue(result.partial)
+        self.assertEqual(self.passes.count("understand.md"), 1)
+        self.assertIn("p1b5", self.changes)
+        reverted = json.loads(result.document)
+        self.assertNotIn("attributes", reverted["pages"][0]["blocks"][4])
+        self.assertIn("tool", reverted["pages"][0]["issues"])
+
+    def test_tampering_with_context_packet_fails_closed(self):
+        self.damaged_equation()
+        attrs = [self.attribute("text"), self.attribute("latex")]
+        self.repairs["understand.md"] = [{"block_id": "p1b4", "attributes": attrs}]
+
+        def tamper(*args, **kwargs):
+            self.codex(*args, **kwargs)
+            if self.passes[-1] == "understand.md":
+                path = kwargs["cwd"] / "evidence.json"
+                path.chmod(0o600)
+                path.write_bytes(b"{}")
+
+        with (
+            patch.object(subprocess, "run", side_effect=tamper),
+            self.assertRaisesRegex(ArticleError, "saved for review"),
+        ):
+            article.repair_pdf(
+                self.source,
+                self.job,
+                self.output,
+                allow_provider=True,
+                sections_only=True,
+            )
         self.assertEqual(self.changes, {})
         self.assertEqual(validate_bundle(self.output, allow_partial=True), self.doc)
 

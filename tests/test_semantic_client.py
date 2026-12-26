@@ -13,6 +13,11 @@ from uuid import uuid4
 from fridica_scholar import semantic
 from fridica_scholar.library import LibraryError
 
+if __package__:
+    from .test_embedding import uncertain_attributes
+else:
+    from test_embedding import uncertain_attributes
+
 EXAMPLE = Path(__file__).resolve().parents[1] / "docs/p4/example"
 SOURCE = {
     "manager": "zotero",
@@ -186,6 +191,32 @@ class SemanticClientTests(unittest.TestCase):
             reranker.score.call_args.args[1],
             "Internal waves travel through the fluid. […] Their speeds depend on buoyancy.",
         )
+
+    def test_rerank_keeps_unreadable_regions_and_sourced_context_separate_from_quotes(self):
+        region = {k: PAGE[k] for k in ("raster", "width_pt", "height_pt")}
+        region.update(page=1, parse_id=self.id, excerpt="", bbox_pt=[10, 20, 40, 60])
+        equation, figure = uncertain_attributes()
+        evidence = [
+            dict(region, kind="figure", attributes=figure),
+            dict(region, kind="equation", attributes=equation),
+        ]
+        original = json.dumps(evidence)
+        hit = {"pinned": False, "evidence": evidence}
+        self.request.side_effect = [{"results": [hit]}, data(PNG)]
+        reranker = Mock()
+        reranker.score.return_value = 0.9
+        response = self.client.search("cloudiness", reranker=reranker)
+        self.assertTrue(response["reranked"])
+        self.assertEqual(json.dumps(response["results"][0]["evidence"]), original)
+        fig, eq = [call.args for call in reranker.score.call_args_list]
+        self.assertEqual(
+            fig[1],
+            "Figure\nObserved axis (p1b5) — N\n"
+            "Contextual panel_a.variable (p1b3, p1b7) — Cloudiness",
+        )
+        self.assertEqual(eq[1], "Equation")
+        self.assertEqual(fig[2].size, (60, 80))
+        self.assertEqual(eq[2].size, (60, 80))
 
     def test_rerank_preserves_pinned_and_metadata_slots_and_fails_atomically(self):
         region = {k: PAGE[k] for k in ("raster", "width_pt", "height_pt")}

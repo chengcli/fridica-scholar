@@ -18,7 +18,7 @@ from pathlib import Path
 from threading import Event, current_thread, main_thread
 from uuid import UUID
 
-from . import _native, article, review, zotero
+from . import _native, article, progress, review, zotero
 from .article import (
     _MAX_BYTES,
     _object,
@@ -29,6 +29,7 @@ from .article import (
     validate_bundle,
 )
 from .embedding import (
+    _figure_attributes,
     _with_context,
     crop_block,
     embed_article,
@@ -354,6 +355,10 @@ class SemanticLibrary(Library):
                 text = region["excerpt"]
                 if tail := region.get("excerpt_tail"):
                     text += f" […] {tail}"
+                if region.get("attributes"):
+                    text = text or region["kind"].capitalize()
+                    if region["kind"] == "figure":
+                        text = "\n".join([text, *_figure_attributes(region)])
                 text = _with_context(text, region.get("context"))
                 score = model.score(query, text, image)
                 if not math.isfinite(score):
@@ -632,40 +637,53 @@ def _import_batch(args):
     def collect_indexed():
         done, _ = wait(pending, return_when=FIRST_COMPLETED)
         for future in done:
-            row = pending.pop(future)
+            job, row = pending.pop(future)
             with _batch_errors(row):
                 result = future.result()
                 row.update({k: result[k] for k in ("paper_id", "doi", "reason") if k in result})
                 row["status"] = result.get(
                     "status", "indexed" if result["local_parse_removed"] else "pending"
                 )
+            dashboard.result(job, row)
 
-    def submit_indexing(job, entry, row):
+    def submit_indexing(job, entry, row, doc=None):
         if len(pending) == _INDEXING_SLOTS:
+            if doc is not None:
+                dashboard.update(job, "parsed", doc)
             collect_indexed()
         if row["status"] != "queued":
+            dashboard.update(job, "uploading", doc)
             upload = _upload_bundle(client, job, entry["source"], entry["sha256"])
             row.update(status="queued", parse_id=upload["id"])
+        dashboard.update(job, "indexing")
         future = indexing.submit(
             client.cleanup, job, row["parse_id"], wait=args.wait, cancel=cancel
         )
-        pending[future] = row
+        pending[future] = job, row
 
     def collect_parsed():
-        done, _ = wait(parsing, return_when=FIRST_COMPLETED)
-        for future in done:
+        # Retire completed indexing checks even while a long parse is running.
+        while True:
+            done, _ = wait((*parsing, *pending), return_when=FIRST_COMPLETED)
+            if done & pending.keys():
+                collect_indexed()
+            if done & parsing.keys():
+                break
+        for future in done & parsing.keys():
             job, entry, row, stage, workspace = parsing.pop(future)
             with _batch_errors(row):
                 try:
-                    stage.publish(future.result())
+                    doc = stage.publish(future.result())
                 finally:
                     workspace.close()
-                submit_indexing(job, entry, row)
+                submit_indexing(job, entry, row, doc)
+            dashboard.result(job, row)
 
     # Parser threads run Codex and check its JSON and PNG evidence. All PyMuPDF
     # inspection, publication and upload validation stay on the calling thread.
     # On interruption both pools must exit before their workspaces disappear.
     with (
+        progress.track(args.batch, jobs, enabled=not args.dry_run) as dashboard,
         nullcontext() if args.dry_run else _refresh_review(args.batch.parent),
         _batch_signals(),
         ExitStack() as workspaces,
@@ -682,6 +700,7 @@ def _import_batch(args):
                 with _batch_errors(row):
                     row.update(_batch_item(args, job, entry))
                     if row["status"] == "parse":
+                        dashboard.update(job, "parsing")
                         _check_parse_source(args, job, entry["source"], entry["sha256"])
                         workspace = workspaces.enter_context(ExitStack())
                         stage = workspace.enter_context(
@@ -698,6 +717,7 @@ def _import_batch(args):
                         parsing[future] = job, entry, row, stage, workspace
                     elif row["status"] in ("upload", "queued"):
                         submit_indexing(job, entry, row)
+                dashboard.result(job, row)
             while parsing:
                 collect_parsed()
             while pending:

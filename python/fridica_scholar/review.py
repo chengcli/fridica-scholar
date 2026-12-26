@@ -114,6 +114,23 @@ in Zotero, then export again.</p>
 <a href="{job.name}/input.pdf">Exported PDF</a></nav></article>"""
 
 
+def _uncertainties(doc):
+    rows = []
+    for page in doc["pages"]:
+        for block in page["blocks"]:
+            for attr in block.get("attributes", []):
+                if attr["status"] in ("unknown", "inferred"):
+                    name = escape(attr["name"])
+                    rows.append(f"<li>{block['id']} · {name} · {attr['status']}</li>")
+    if not rows:
+        return ""
+    label = "attribute" if len(rows) == 1 else "attributes"
+    return (
+        f"<details><summary>{len(rows)} uncertain {label}</summary>"
+        f"<ul>{''.join(rows)}</ul></details>"
+    )
+
+
 def _repaired_card(job, source, doc, original):
     title, doi = _metadata(job, source, doc)
     if original[0] != source["key"]:
@@ -128,6 +145,7 @@ def _repaired_card(job, source, doc, original):
     note = "<p>Bibliography damage is marked [damaged reference].</p>" if damaged else ""
     return f"""<article>
 <h3>{escape(title)}</h3><div>{escape(doi or "DOI unavailable")}</div>{note}
+{_uncertainties(doc)}
 <nav><a href="{_zotero_link(source)}">Show in Zotero</a>
 <a href="{job.name}/bundle/out/document.json">Repaired parse</a>
 <a href="{job.name}/">Job folder</a></nav></article>"""
@@ -164,6 +182,7 @@ def _card(job, source, doc, metadata):
         len(rows),
         f"""<article>
 <h2>{escape(title)}</h2><div>{escape(doi or "DOI unavailable")}</div>{audit}
+{_uncertainties(doc)}
 <nav><a href="{item}">Show in Zotero</a> <a href="{pdf}">Exported PDF</a>
 <a href="{out}/document.json">Partial parse</a></nav>
 <table><thead><tr><th>Page</th><th>Flagged blocks</th><th>Issue</th></tr></thead>
@@ -337,8 +356,17 @@ def write(folder, read_job, *, automatic=False):
         summary += f" · {len(repaired)} awaiting indexing"
     if scans:
         summary += f" · {len(scans)} with PDF warnings"
+    from . import progress
+
+    dashboard = ""
+    try:
+        if progress._generated(folder / "progress.html", progress._MARKER):
+            dashboard = '<nav><a href="progress.html">View batch progress</a></nav>'
+    except OSError:
+        pass  # A dashboard problem must not prevent rebuilding the review list.
     html = (
         _HEADER
+        + dashboard
         + f"<p>{summary}</p>"
         + warning
         + section

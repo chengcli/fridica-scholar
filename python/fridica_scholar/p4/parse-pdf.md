@@ -85,6 +85,10 @@ annotation overlays. If they cannot be separated, stop for review.
   any generated visual description only in `description`. Use null if
   absent. Do not infer measurements from bar lengths or curves. The page
   image and box are the source of the figure pixels.
+  Preserve a figure block with its box even if no labels or interpretation
+  can be recovered. Use [] for no legible labels. Flag the block with
+  `visual` for uncertain details, including unreadable legends or scales.
+  Cite no guesses from surrounding text in the visual description.
 - **Table** preserves the caption, row and column counts, headers, units
   and exact cell strings including punctuation and significant zeros.
   Coordinates start at 1. Emit merged cells once at their top-left origin.
@@ -104,6 +108,8 @@ or unprocessed page. Failed pages have no raster or blocks. Use null
 dimensions only when unknown. Include every block issue in the page's
 `issues`. Inspect any questionable region a second time with another
 available method. Report uncertainty instead of guessing.
+Identify each affected block as well as the page. Do not set `attributes`
+in this first pass. A separate assessment and audit handle uncertainty.
 
 Validate the manifest using a local JSON Schema Draft 2020-12 validator.
 Reopen every PNG, recalculate hashes, check page count and numbering,
