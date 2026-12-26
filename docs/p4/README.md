@@ -66,10 +66,12 @@ For a [collection batch](../../plugins/zotero/README.md#batch-export-a-collectio
 set `BATCH` to the batch path shown by the plugin. Verify the files with
 `fridica-scholar import --batch "$BATCH" --dry-run`. If approved for all
 listed papers, run `fridica-scholar import --batch "$BATCH" --allow-provider`.
-The Mac or other workstation parses one PDF at a time. The server queues
-each upload for embedding while the companion starts the next paper.
-Up to two uploads can await confirmation concurrently. The companion
-leaves unrelated jobs alone and reports results in batch order.
+By default, the companion uses two parser threads for a batch. Each runs
+Codex on one PDF in a separate temporary directory. As each extraction
+finishes, the main thread validates and uploads its bundle. The server
+queues it for embedding while parsing continues. Up to two uploads can
+await confirmation at once. The companion reports results in batch order
+even when a later paper finishes first. A dry run starts no parsers.
 For a single job in a custom profile or among multiple pending jobs, pass
 one quoted job path after `import`. The companion validates the parse, uploads it
 and waits up to 900 seconds for a committed embedding. Use `--wait 0` to

@@ -4,13 +4,18 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 
+from fridica_scholar import article
 from fridica_scholar.article import ArticleError, parse_pdf, validate_bundle
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "docs/p4/example"
@@ -248,8 +253,95 @@ class ArticleTests(unittest.TestCase):
             parse_pdf(self.source, self.output, allow_provider=True)
         self.assertFalse(self.output.exists())
 
+    def test_cancelled_batch_never_starts_codex(self):
+        cancel = Event()
+        cancel.set()
+        with (
+            patch.object(subprocess, "Popen") as start,
+            self.assertRaisesRegex(ArticleError, "cancelled"),
+        ):
+            article._run_codex(self.job, 1800, cancel=cancel)
+        start.assert_not_called()
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX process groups")
+    def test_batch_timeout_stops_provider_group(self):
+        with (
+            article._stage_pdf(
+                self.source, self.output, allow_provider=True, expected_sha256=None
+            ) as staged,
+            patch.object(subprocess, "Popen") as launch,
+            patch.object(os, "killpg") as kill,
+        ):
+            process = launch.return_value.__enter__.return_value
+            process.poll.return_value = None
+            with self.assertRaisesRegex(ArticleError, "timed out"):
+                article._run_codex(staged.job, 0, cancel=Event())
+            self.assertTrue(launch.call_args.kwargs["start_new_session"])
+            kill.assert_called_once_with(process.pid, signal.SIGKILL)
+        self.assertFalse(staged.job.exists())
+        self.assertFalse(self.output.exists())
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX process groups")
+    def test_batch_cancellation_reaps_codex_and_stops_its_tool(self):
+        import fcntl
+
+        # Both processes hold the same lock until they exit. This also works on
+        # systems where an exited, orphaned child is not immediately reaped.
+        fake = self.job.parent / "codex"
+        fake.write_text(f"""#!{sys.executable} -I
+import fcntl, os, sys, time
+from pathlib import Path
+assert sys.stdin.buffer.read() == Path("parse-pdf.md").read_bytes()
+lock = open("running", "w")
+fcntl.flock(lock, fcntl.LOCK_EX)
+if os.fork() == 0:
+    Path("pid").write_text(str(os.getppid()))
+    Path("pid").rename("ready")
+    time.sleep(15)
+    os._exit(0)
+os.wait()
+""")
+        fake.chmod(0o700)
+        cancel = Event()
+        with (
+            patch.dict(os.environ, PATH=str(fake.parent)),
+            article._stage_pdf(
+                self.source, self.output, allow_provider=True, expected_sha256=None
+            ) as staged,
+            ThreadPoolExecutor(max_workers=1) as pool,
+        ):
+            ready = staged.job / "ready"
+            future = pool.submit(article._run_codex, staged.job, 10, cancel=cancel)
+            deadline = time.monotonic() + 5
+            try:
+                while not ready.exists() and not future.done() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+            finally:
+                cancel.set()
+            with self.assertRaisesRegex(ArticleError, "cancelled"):
+                future.result(timeout=2)
+            with self.assertRaises(ChildProcessError):
+                os.waitpid(int(ready.read_text()), os.WNOHANG)
+            with (staged.job / "running").open("r+") as lock:
+                deadline = time.monotonic() + 2
+                while True:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            self.fail("Codex tool still running after cancellation")
+                        time.sleep(0.01)
+        self.assertFalse(staged.job.exists())
+        self.assertFalse(self.output.exists())
+
     def test_failed_receipt_never_admitted(self):
-        receipt = {"status": "failed", "page_count": 0, "errors": ["tool"], "manifest_sha256": None}
+        receipt = {
+            "status": "failed",
+            "page_count": 0,
+            "errors": ["tool"],
+            "manifest_sha256": None,
+        }
         (self.job / "receipt.json").write_text(json.dumps(receipt))
         self.manifest.unlink()
         with self.assertRaisesRegex(ArticleError, "reported failure"):
