@@ -218,7 +218,7 @@ class ArticleTests(unittest.TestCase):
             self.assertEqual((cwd / "pages/0001.png").read_bytes(), self.png.read_bytes())
             self.changes = json.loads((cwd / "changes.json").read_bytes())
             page = json.loads(data)["pages"][0]
-            findings = [dict(page=1, block_id=None, issue=i) for i in page["issues"]]
+            findings = [{"page": 1, "block_id": None, "issue": i} for i in page["issues"]]
             reply.update(
                 verdict="review" if findings else "pass",
                 source_sha256=hashlib.sha256(self.source.read_bytes()).hexdigest(),
@@ -253,11 +253,11 @@ class ArticleTests(unittest.TestCase):
 
     def repair(self, index):
         block = self.blocks[index]
-        return dict(
-            block_id=block["id"],
-            content_json=json.dumps(block["content"]),
-            evidence="Visible in the original crop",
-        )
+        return {
+            "block_id": block["id"],
+            "content_json": json.dumps(block["content"]),
+            "evidence": "Visible in the original crop",
+        }
 
     def damaged_equation(self):
         edit = self.repair(3)
@@ -321,10 +321,10 @@ class ArticleTests(unittest.TestCase):
         cells[8] = dict(cells[8], text="")
         for i, (index, change) in enumerate(
             (
-                (3, dict(label=None)),
-                (4, dict(labels=[])),
-                (4, dict(caption=None)),
-                (5, dict(cells=cells)),
+                (3, {"label": None}),
+                (4, {"labels": []}),
+                (4, {"caption": None}),
+                (5, {"cells": cells}),
             )
         ):
             edit = self.repair(index)
@@ -366,9 +366,10 @@ class ArticleTests(unittest.TestCase):
             self.assertEqual(validate_bundle(output, allow_partial=True), self.doc)
 
     def test_audit_veto_flags_a_previously_clear_block(self):
-        self.audit = dict(
-            verdict="review", findings=[dict(page=1, block_id="p1b5", issue="visual")]
-        )
+        self.audit = {
+            "verdict": "review",
+            "findings": [{"page": 1, "block_id": "p1b5", "issue": "visual"}],
+        }
         with (
             patch.object(subprocess, "run", side_effect=self.codex),
             self.assertRaisesRegex(ArticleError, "saved for review"),
@@ -420,7 +421,10 @@ class ArticleTests(unittest.TestCase):
 
     def test_auditor_rejecting_a_repair_restores_original_content(self):
         self.repairs["recover-text.md"] = [self.damaged_equation()]
-        self.audit = dict(verdict="review", findings=[dict(page=1, block_id="p1b4", issue="math")])
+        self.audit = {
+            "verdict": "review",
+            "findings": [{"page": 1, "block_id": "p1b4", "issue": "math"}],
+        }
         with (
             patch.object(subprocess, "run", side_effect=self.codex),
             self.assertRaisesRegex(ArticleError, "saved for review"),
@@ -434,7 +438,7 @@ class ArticleTests(unittest.TestCase):
     def test_auditor_cannot_clear_preexisting_page_issues(self):
         self.page.update(state="partial", issues=["order"])
         self.save("partial")
-        self.audit = dict(verdict="pass", findings=[])
+        self.audit = {"verdict": "pass", "findings": []}
         with (
             patch.object(subprocess, "run", side_effect=self.codex),
             self.assertRaisesRegex(ArticleError, "saved for review"),

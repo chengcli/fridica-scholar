@@ -9,9 +9,9 @@ from pathlib import Path
 
 from . import article
 from .article import (
-    ArticleError,
     _MAX_BYTES,
     _MAX_FILE,
+    ArticleError,
     _document,
     _read,
     _require,

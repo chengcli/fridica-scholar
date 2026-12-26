@@ -35,7 +35,9 @@ def page_shortfall(pages, content):
     """Mirror the plugin's conservative test using the exported PDF's actual length."""
     if not isinstance(pages, str):
         return None
-    match = re.fullmatch(r"([a-z]?)([0-9]{1,6})\s*[-–—]\s*\1([0-9]{1,6})", pages.strip(), re.I)
+    match = re.fullmatch(
+        r"([a-z]?)([0-9]{1,6})\s*[-–—]\s*\1([0-9]{1,6})", pages.strip(), re.IGNORECASE
+    )
     if not match or not int(match[2]):
         return None
     expected = int(match[3]) - int(match[2]) + 1

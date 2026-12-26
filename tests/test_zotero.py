@@ -624,12 +624,12 @@ class ZoteroImportTests(unittest.TestCase):
         page["blocks"][1]["content"]["text"] = "<script>Cloud & ice</script>"
         data = json.dumps(doc).encode()
         manifest.write_bytes(data)
-        receipt = dict(
-            status="partial",
-            page_count=1,
-            errors=["page"],
-            manifest_sha256=hashlib.sha256(data).hexdigest(),
-        )
+        receipt = {
+            "status": "partial",
+            "page_count": 1,
+            "errors": ["page"],
+            "manifest_sha256": hashlib.sha256(data).hexdigest(),
+        }
         (bundle / "receipt.json").write_text(json.dumps(receipt))
 
     def test_review_list_combines_partial_batches_and_survives_retry(self):
@@ -668,16 +668,19 @@ class ZoteroImportTests(unittest.TestCase):
     def test_shortfall_before_parsing_or_reusing_a_bundle_persists_for_offline_review(self):
         other = self.make_batch()
         article.validate_bundle(EXAMPLE, source=other / "input.pdf", destination=other / "bundle")
-        parent = dict(
-            itemType="journalArticle", title="Clouds <&>", DOI="10.1234/x", pages="1633–1656"
-        )
-        attachment = dict(
-            itemType="attachment",
-            version=11011,
-            linkMode="imported_file",
-            contentType="application/pdf",
-            md5=hashlib.md5(PDF.read_bytes(), usedforsecurity=False).hexdigest(),
-        )
+        parent = {
+            "itemType": "journalArticle",
+            "title": "Clouds <&>",
+            "DOI": "10.1234/x",
+            "pages": "1633–1656",
+        }
+        attachment = {
+            "itemType": "attachment",
+            "version": 11011,
+            "linkMode": "imported_file",
+            "contentType": "application/pdf",
+            "md5": hashlib.md5(PDF.read_bytes(), usedforsecurity=False).hexdigest(),
+        }
         records = []
         for entry in self.entries:
             records.extend([parent, dict(attachment, parentItem=entry["source"]["key"])])
@@ -733,14 +736,14 @@ class ZoteroImportTests(unittest.TestCase):
         self.partial(self.bundle)
         receipt = self.bundle / "receipt.json"
         warning = self.job / "pdf-warning.json"
-        info = dict(
-            source=self.source,
-            source_sha256=hashlib.sha256(PDF.read_bytes()).hexdigest(),
-            title="Older shortfall",
-            pages="1-24",
-            actual=1,
-            expected=24,
-        )
+        info = {
+            "source": self.source,
+            "source_sha256": hashlib.sha256(PDF.read_bytes()).hexdigest(),
+            "title": "Older shortfall",
+            "pages": "1-24",
+            "actual": 1,
+            "expected": 24,
+        }
         warning.write_text(json.dumps(info))
         os.utime(warning, (10, 10))
         report = self.job.parent / "review.html"
@@ -760,14 +763,14 @@ class ZoteroImportTests(unittest.TestCase):
         self.partial(other / "bundle")
         report = self.job.parent / "review.html"
         warning = self.job / "pdf-warning.json"
-        data = dict(
-            source=self.source,
-            source_sha256=self.entries[0]["sha256"],
-            title="Clouds",
-            pages="1-24",
-            actual=1,
-            expected=24,
-        )
+        data = {
+            "source": self.source,
+            "source_sha256": self.entries[0]["sha256"],
+            "title": "Clouds",
+            "pages": "1-24",
+            "actual": 1,
+            "expected": 24,
+        }
 
         def rebuild():
             with redirect_stdout(io.StringIO()) as output:
@@ -793,7 +796,7 @@ class ZoteroImportTests(unittest.TestCase):
         source = dict(self.source, attachment_key="OTHER123")
         (new / "source.json").write_text(json.dumps(source))
         receipt = new / "indexed.json"
-        receipt.write_text(json.dumps(dict(parse_id=str(uuid4()), source_sha256="0" * 64)))
+        receipt.write_text(json.dumps({"parse_id": str(uuid4()), "source_sha256": "0" * 64}))
         os.utime(receipt, (5, 5))
         self.assertEqual(rebuild()["incomplete"], 1)
         self.assertIn("1 of 24 pages", report.read_text())
@@ -806,13 +809,16 @@ class ZoteroImportTests(unittest.TestCase):
         folder = self.job.parent
         report = folder / "review.html"
         group = folder / "pdf-scan-groups-123-PARENT24.json"
-        scan = dict(
-            format="scholar.pdf-scan/1",
-            library="groups/123",
-            key="PARENT24",
-            title="<script>Haze & wind</script>",
-            warnings=[dict(kind="short", actual=20, expected=21), dict(kind="multiple", actual=2)],
-        )
+        scan = {
+            "format": "scholar.pdf-scan/1",
+            "library": "groups/123",
+            "key": "PARENT24",
+            "title": "<script>Haze & wind</script>",
+            "warnings": [
+                {"kind": "short", "actual": 20, "expected": 21},
+                {"kind": "multiple", "actual": 2},
+            ],
+        }
         group.write_text(json.dumps(scan))
         with redirect_stderr(io.StringIO()), semantic._refresh_review(folder):
             pass
@@ -826,10 +832,10 @@ class ZoteroImportTests(unittest.TestCase):
             key="PARENT25",
             title="Unmatched paper",
             warnings=[
-                dict(kind="incomplete", actual=2, expected=24),
-                dict(kind="mismatch"),
-                dict(kind="no-text"),
-                dict(kind="unreadable"),
+                {"kind": "incomplete", "actual": 2, "expected": 24},
+                {"kind": "mismatch"},
+                {"kind": "no-text"},
+                {"kind": "unreadable"},
             ],
         )
         personal.write_text(json.dumps(second))
@@ -873,18 +879,18 @@ class ZoteroImportTests(unittest.TestCase):
         report.write_text("My review notes")
         notes = folder / "pdf-scan-users-42-PARENT23.json"
         notes.write_text("Personal notes")
-        info = dict(
-            format="scholar.pdf-scan/1",
-            library="users/42",
-            key="PARENT24",
-            title="Untrusted scan",
-            warnings=[dict(kind="mismatch")],
-        )
+        info = {
+            "format": "scholar.pdf-scan/1",
+            "library": "users/42",
+            "key": "PARENT24",
+            "title": "Untrusted scan",
+            "warnings": [{"kind": "mismatch"}],
+        }
         external = folder.parent / "external.json"
         external.write_text(json.dumps(info))
         (folder / "pdf-scan-users-42-PARENT24.json").symlink_to(external)
         (folder / "pdf-scan-users-42-PARENT25.json").write_text(json.dumps(info))
-        bad_count = dict(info, key="PARENT26", warnings=[dict(kind="multiple", actual=True)])
+        bad_count = dict(info, key="PARENT26", warnings=[{"kind": "multiple", "actual": True}])
         (folder / "pdf-scan-users-42-PARENT26.json").write_text(json.dumps(bad_count))
         good = dict(info, key="PARENT27", title="Valid warning")
         (folder / "pdf-scan-users-42-PARENT27.json").write_text(json.dumps(good))
@@ -912,7 +918,7 @@ class ZoteroImportTests(unittest.TestCase):
         new = self.job.with_name(f"scholar-{uuid4()}")
         new.mkdir()
         shutil.copyfile(self.job / "source.json", new / "source.json")
-        receipt = dict(parse_id=str(uuid4()), source_sha256="0" * 64)
+        receipt = {"parse_id": str(uuid4()), "source_sha256": "0" * 64}
         (new / "indexed.json").write_text(json.dumps(receipt))
         with self.assertRaises(SystemExit):
             self.run_import(str(self.job))
@@ -942,12 +948,12 @@ class ZoteroImportTests(unittest.TestCase):
         (other / "input.pdf").unlink()
         (other / "input.pdf").symlink_to(PDF)
         del os.environ["SCHOLAR_CONTENT_TOKEN"]
-        info = dict(
-            source=self.source,
-            title="Verified title",
-            doi="10.1234/clouds",
-            source_sha256=self.entries[0]["sha256"],
-        )
+        info = {
+            "source": self.source,
+            "title": "Verified title",
+            "doi": "10.1234/clouds",
+            "source_sha256": self.entries[0]["sha256"],
+        }
         report = self.job.parent / "review.html"
         with patch.object(zotero, "_record") as desktop:
             for args, matches in [([], True), ([str(report.parent)], False)]:
@@ -1011,15 +1017,15 @@ class ZoteroImportTests(unittest.TestCase):
         doc = json.loads(manifest.read_bytes())
         doc.update(page_count=2, source_sha256=hashlib.sha256(pdf.read_bytes()).hexdigest())
         doc["pages"].append(
-            dict(
-                number=2,
-                state="failed",
-                width_pt=None,
-                height_pt=None,
-                raster=None,
-                blocks=[],
-                issues=["tool"],
-            )
+            {
+                "number": 2,
+                "state": "failed",
+                "width_pt": None,
+                "height_pt": None,
+                "raster": None,
+                "blocks": [],
+                "issues": ["tool"],
+            }
         )
         manifest.write_text(json.dumps(doc))
         receipt = self.bundle / "receipt.json"
