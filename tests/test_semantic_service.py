@@ -6,18 +6,20 @@ test cases never install pgvector, so they also cover metadata-only hosts.
 
 import base64
 import hashlib
+import io
 import json
 import os
 import secrets
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 import uuid
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import call, patch
 
-from fridica_scholar import Library
+from fridica_scholar import Library, semantic, zotero
 from fridica_scholar.article import validate_bundle
 from fridica_scholar.embedding import load_encoder
 from fridica_scholar.semantic import SemanticLibrary
@@ -353,15 +355,48 @@ class SemanticServiceTests(ServiceFixture):
             shutil.copyfile(EXAMPLE / "input.pdf", pdf)
             (job / "source.json").write_text(json.dumps(SOURCE))
             bundle = job / "bundle"
-            # A pre-parsed snapshot without a desktop counter needs neither Codex nor Zotero.
+            # Reusing a bundle skips Codex but still checks the group in Zotero.
             doc = validate_bundle(EXAMPLE, source=pdf, destination=bundle)
             notice = {"source": SOURCE, "source_sha256": doc["source_sha256"]}
             parsed = job.with_suffix(".parsed.json")
             indexed = job.with_suffix(".indexed.json")
             receipt = job / "indexed.json"
-            command = [sys.executable, "-m", "fridica_scholar", "import", str(job), "--wait", "0"]
-            env = dict(os.environ, SCHOLAR_URL=url, SCHOLAR_CONTENT_TOKEN=self.grants[0]["token"])
-            pending = json.loads(subprocess.check_output(command, env=env))
+            records = {
+                SOURCE["key"]: {"itemType": "journalArticle", "DOI": "10.1000/Study"},
+                SOURCE["attachment_key"]: {
+                    "itemType": "attachment",
+                    "parentItem": SOURCE["key"],
+                    "linkMode": "imported_file",
+                    "contentType": "application/pdf",
+                    "md5": hashlib.md5(pdf.read_bytes(), usedforsecurity=False).hexdigest(),
+                },
+            }
+
+            def desktop_item(library, key):
+                self.assertEqual(library, SOURCE["library"])
+                return {
+                    "library": {"type": "group", "id": 42},
+                    "key": key,
+                    "version": 99,
+                    "data": {"key": key, "version": 99, **records[key]},
+                }
+
+            def run_import():
+                with (
+                    patch.dict(
+                        os.environ, SCHOLAR_URL=url, SCHOLAR_CONTENT_TOKEN=self.grants[0]["token"]
+                    ),
+                    patch.object(zotero, "_item", side_effect=desktop_item) as desktop,
+                    redirect_stdout(io.StringIO()) as output,
+                ):
+                    self.assertEqual(semantic.main(["import", str(job), "--wait", "0"]), 0)
+                self.assertEqual(
+                    desktop.call_args_list,
+                    [call(SOURCE["library"], key) for key in records],
+                )
+                return json.loads(output.getvalue())
+
+            pending = run_import()
             self.assertFalse(pending["local_parse_removed"])
             self.assertEqual(pdf.read_bytes(), (EXAMPLE / "input.pdf").read_bytes())
             self.assertEqual((bundle / "out/document.json").read_bytes(), MANIFEST)
@@ -372,7 +407,7 @@ class SemanticServiceTests(ServiceFixture):
 
             finished = self.worker.work_once(load_encoder("baseline", dimensions=64))
             self.assertEqual(finished["parse_id"], pending["id"])
-            done = json.loads(subprocess.check_output(command, env=env))
+            done = run_import()
             self.assertEqual(done["id"], pending["id"])
             self.assertTrue(done["local_parse_removed"])
             self.assertFalse(bundle.exists())
