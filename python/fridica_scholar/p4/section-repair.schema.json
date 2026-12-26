@@ -1,0 +1,22 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["manifest_sha256", "repairs"],
+  "properties": {
+    "manifest_sha256": {"type": "string"},
+    "repairs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["block_id", "content_json", "evidence", "bbox_pt"],
+        "properties": {
+          "block_id": {"type": "string"},
+          "content_json": {"type": "string"},
+          "evidence": {"type": "string"},
+          "bbox_pt": {"type": ["array", "null"], "items": {"type": "number"}}
+        }
+      }
+    }
+  }
+}

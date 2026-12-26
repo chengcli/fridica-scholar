@@ -65,13 +65,14 @@ function pdfFixture(count = 1) {
     context.Zotero.Items = { getAsync: async id => items.find(item => item.id === id) };
     context.Zotero.File = { pathToFile: () => ({ isSymlink: () => false, parent: { isSymlink: () => false } }) };
     const pages = new Map();
+    const pageCounts = new Map();
     const reads = [];
     context.Zotero.PDFWorker = {
         async getFullText(id, limit) {
             reads.push([id, limit]);
             const text = pages.get(id) ?? "DOI: 10.1234/x";
             if (text instanceof Error) throw text;
-            return { text };
+            return { text, totalPages: pageCounts.get(id) };
         },
     };
     context.PathUtils = { ...path.posix, filename: path.posix.basename };
@@ -89,7 +90,7 @@ function pdfFixture(count = 1) {
         context.IOUtils[name] = async (...args) => calls.push(wire([name, ...args]));
     }
     return {
-        context, parents, attachments, calls, reads, pages, digests,
+        context, parents, attachments, calls, reads, pages, pageCounts, digests,
         parent: parents[0], first: attachments[0], second: attachments[1],
     };
 }
@@ -119,6 +120,50 @@ test("even a lone PDF with a matching filename and attachment title must match o
     pages.set(first.id, "An unrelated article\nDOI: 10.1234/other");
     assert.equal((await context.pdfChoices([parent], "users/25")).length, 0);
     assert.deepEqual(reads, [[first.id, 1]]);
+});
+
+test("a two-page excerpt is reported unless a complete matching attachment is available", async () => {
+    const { context, parent, first, second, pages, pageCounts, reads } = pdfFixture();
+    const getField = parent.getField;
+    parent.getField = name => name === "pages" ? "1633–1656" : getField(name);
+    pageCounts.set(first.id, 2);
+    pageCounts.set(second.id, 24);
+    const skipped = [];
+    const scan = () => context.pdfChoices([parent], "users/25", undefined,
+        (item, reason) => skipped.push([item.key, reason]));
+    pages.set(second.id, "DOI: 10.1234/other");
+    assert.equal((await scan()).length, 0);
+    assert.deepEqual(skipped, [[parent.key, "Likely incomplete PDF (2 of 24 pages)"]]);
+
+    skipped.length = 0;
+    pages.set(second.id, "DOI: 10.1234/x");
+    const choices = await scan();
+    assert.deepEqual(wire(choices.map(pdf => pdf.attachmentID)), [second.id]);
+    assert.deepEqual(reads.slice(-2), [[first.id, 1], [second.id, 1]]);
+    assert.deepEqual(skipped, []);
+});
+
+test("minor page differences and extra stored PDFs are advisory without reading past a match", async () => {
+    const { context, parents, pageCounts, reads } = pdfFixture(2);
+    parents[0].getAttachments = () => [30];
+    const getField = parents[0].getField;
+    parents[0].getField = name => name === "pages" ? "1633-1656" : getField(name);
+    pageCounts.set(30, 22);
+    const hashed = [];
+    context.IOUtils.computeHexDigest = async file => {
+        hashed.push(file);
+        return "a".repeat(64);
+    };
+    const scans = [];
+    const choices = await context.pdfChoices(parents, "users/25", null, null, null, null,
+        (item, warnings) => scans.push([item.key, wire(warnings)]));
+    assert.deepEqual(wire(choices.map(pdf => pdf.attachmentID)), [30, 32]);
+    assert.deepEqual(scans, [
+        ["PARENT00", [{ kind: "short", actual: 22, expected: 24 }]],
+        ["PARENT01", [{ kind: "multiple", actual: 2 }]],
+    ]);
+    assert.deepEqual(reads, [[30, 1], [32, 1]]);
+    assert.deepEqual(hashed, ["/local/30", "/local/32"]);
 });
 
 function pdfPanel(count = 1, { collection = false, respond, resolve } = {}) {
@@ -741,23 +786,38 @@ test("closing the dialog during a scan stops before the next paper", async () =>
     assert.equal(fields["#fs-pdfs"].children.length, 0);
 });
 
-async function exportedBatch() {
-    const panel = pdfPanel(2);
-    const { context, fields, choose, answers } = panel;
+function panelFiles(context) {
     const files = new Map();
+    const directories = new Set();
     const modified = new Map();
     const symlinks = new Set();
     const reads = [];
-    const { stat, writeUTF8 } = context.IOUtils;
+    const { stat, writeUTF8, makeDirectory } = context.IOUtils;
+    const exists = file => directories.has(file) || files.has(file) || symlinks.has(file)
+        || [...files.keys()].some(p => path.dirname(p) === file);
     context.Zotero.File.pathToFile = file => ({
-        isSymlink: () => symlinks.has(file), parent: { isSymlink: () => false },
+        isSymlink() {
+            if (file === context.pdfJobsFolder() && !exists(file)) throw new Error("Missing folder");
+            return symlinks.has(file);
+        },
+        parent: { isSymlink: () => false },
     });
     Object.assign(context.IOUtils, {
+        exists: async file => exists(file),
+        async makeDirectory(folder, options) {
+            await makeDirectory(folder, options);
+            directories.add(folder);
+        },
         getChildren: async dir => [...files.keys()].filter(p => path.dirname(p) === dir),
         stat: async file => ({ ...await stat(file), lastModified: modified.get(file) ?? 50 }),
         async writeUTF8(file, data, options) {
             await writeUTF8(file, data, options);
             files.set(file, JSON.parse(data));
+        },
+        async move(from, to, { noOverwrite }) {
+            if (!files.has(from) || (noOverwrite && files.has(to))) throw new Error("Cannot move");
+            files.set(to, files.get(from));
+            files.delete(from);
         },
         async readJSON(file) {
             reads.push(file);
@@ -765,6 +825,93 @@ async function exportedBatch() {
             return wire(files.get(file));
         },
     });
+    return { files, symlinks, modified, reads };
+}
+
+test("a clean first scan needs neither a jobs folder nor a review reminder", async () => {
+    const { context, fields, parent, calls, choose } = pdfPanel();
+    panelFiles(context);
+    parent.getAttachments = () => [30];
+    await choose();
+    assert.equal(fields["#fs-export-local"].disabled, false);
+    assert.doesNotMatch(fields["#fs-status"].textContent, /fridica-scholar review|could not be saved/);
+    assert.deepEqual(calls, []);
+});
+
+test("preview never lists, reads or writes through a linked jobs folder", async () => {
+    const { context, fields, calls, choose } = pdfPanel();
+    const { symlinks, reads } = panelFiles(context);
+    symlinks.add(context.pdfJobsFolder());
+    let listed = false;
+    context.IOUtils.getChildren = async () => { listed = true; return []; };
+    await choose();
+    assert.equal(fields["#fs-export-local"].disabled, false);
+    assert.match(fields["#fs-status"].textContent, /could not be saved/);
+    assert.equal(listed, false);
+    assert.deepEqual(reads, []);
+    assert.equal(calls.some(([name]) => name === "writeUTF8"), false);
+});
+
+test("preview saves private warnings for skipped papers before export and clears them on rescan", async () => {
+    const { context, fields, parents, pages, pageCounts, calls, posts, choose } = pdfPanel(4);
+    const { files } = panelFiles(context);
+    const marker = item => "/profile/fridica-scholar-jobs/pdf-scan-users-25-" + item.key + ".json";
+    parents.forEach((item, i) => { item.getAttachments = () => [30 + 2 * i]; });
+    const getField = parents[0].getField;
+    parents[0].getField = name => name === "pages" ? "1633–1656" : getField(name);
+    pageCounts.set(30, 2);
+    pages.set(32, "DOI: 10.1234/wrong");
+    pages.set(34, "");
+    pages.set(36, new Error("private PDF details"));
+    await choose();
+    assert.equal(fields["#fs-export-local"].disabled, true);
+    assert.doesNotMatch(fields["#fs-status"].textContent, /could not be saved/);
+    assert.match(fields["#fs-status"].textContent, /fridica-scholar review/);
+    assert.deepEqual(calls[0], ["makeDirectory", context.pdfJobsFolder(),
+        { ignoreExisting: true, permissions: 0o700 }]);
+    assert.equal(files.size, 4);
+    const warnings = [
+        { kind: "incomplete", actual: 2, expected: 24 }, { kind: "mismatch" },
+        { kind: "no-text" }, { kind: "unreadable" },
+    ];
+    for (const [i, item] of parents.entries()) {
+        assert.deepEqual(files.get(marker(item)), {
+            format: "scholar.pdf-scan/1", library: "users/25", key: item.key,
+            title: "Paper", warnings: [warnings[i]],
+        });
+    }
+    assert.equal(calls.filter(([name, , mode]) => name === "setPermissions" && mode === 0o600).length, 4);
+    pages.clear();
+    pageCounts.set(30, 24);
+    await choose();
+    assert.equal(fields["#fs-pdfs"].children.length, 4);
+    assert.match(fields["#fs-status"].textContent, /fridica-scholar review/);
+    for (const item of parents) assert.deepEqual(files.get(marker(item)).warnings, []);
+    const saved = calls.length;
+    await choose();
+    assert.doesNotMatch(fields["#fs-status"].textContent, /fridica-scholar review|could not be saved/);
+    assert.equal(calls.length, saved);
+    assert.equal(calls.some(([name]) => name === "copy"), false);
+    assert.deepEqual(posts, []);
+});
+
+test("an unrelated scan file is preserved without blocking a usable PDF", async () => {
+    const { context, fields, calls, choose } = pdfPanel();
+    const { files } = panelFiles(context);
+    const marker = "/profile/fridica-scholar-jobs/pdf-scan-users-25-PARENT00.json";
+    files.set(marker, { notes: "Personal notes" });
+    await choose();
+    assert.equal(fields["#fs-export-local"].disabled, false);
+    assert.match(fields["#fs-status"].textContent, /could not be saved/);
+    assert.doesNotMatch(fields["#fs-status"].textContent, /fridica-scholar review/);
+    assert.deepEqual(files.get(marker), { notes: "Personal notes" });
+    assert.equal(calls.some(([name]) => name === "writeUTF8"), false);
+});
+
+async function exportedBatch() {
+    const panel = pdfPanel(2);
+    const { context, fields, choose, answers } = panel;
+    const { files, symlinks, modified, reads } = panelFiles(context);
     await choose();
     answers.push(true);
     await fields["#fs-export-local"].onclick();

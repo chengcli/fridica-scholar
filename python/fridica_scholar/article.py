@@ -27,6 +27,10 @@ class ArticleError(ValueError):
     """The producer or bundle failed admission."""
 
 
+class MissingPDFSupport(ArticleError):
+    """The local runtime cannot validate article bundles."""
+
+
 def _require(test, message):
     if not test:
         raise ArticleError(message)
@@ -262,10 +266,23 @@ def validate_bundle(root, *, source=None, allow_partial=False, destination=None)
             Path(destination) if destination is not None else None,
         )
     except ImportError:
-        raise ArticleError("Install fridica-scholar[pdf] to validate articles") from None
+        raise MissingPDFSupport("Install fridica-scholar[pdf] to validate articles") from None
     except OSError:
         raise ArticleError("Missing or unreadable bundle file or source PDF") from None
     _require(allow_partial or not partial, "Partial article requires review")
+    if not partial:
+        from . import layers
+
+        # A saved bundle can predate the current recovery passes. Check nested
+        # content before a complete receipt can replace a warning or be uploaded.
+        _require(
+            not any(
+                layers._unresolved(block, allow_reference_damage=True)
+                for page in doc["pages"]
+                for block in page["blocks"]
+            ),
+            "Unresolved content in complete article",
+        )
     return doc
 
 
@@ -342,7 +359,7 @@ def _remaining_parse_files(bundle, status):
     return remaining + files
 
 
-def _run_codex(job, timeout, *, cancel=None):
+def _execute(job, timeout, *, cancel=None, prompt_name="parse-pdf.md", result="receipt"):
     command = [
         "codex",
         "exec",
@@ -356,9 +373,9 @@ def _run_codex(job, timeout, *, cancel=None):
         "--no-subagents",
         "--ignore-user-config",
         "--output-schema",
-        "receipt.schema.json",
+        f"{result}.schema.json",
         "--output-last-message",
-        "receipt.json",
+        f"{result}.json",
         "-",
     ]
     options = {
@@ -371,7 +388,7 @@ def _run_codex(job, timeout, *, cancel=None):
         if cancel is None:
             subprocess.run(
                 command,
-                input=_resource("parse-pdf.md"),
+                input=_resource(prompt_name),
                 timeout=timeout,
                 check=True,
                 **options,
@@ -382,7 +399,7 @@ def _run_codex(job, timeout, *, cancel=None):
         # Read the staged prompt directly so a blocked stdin write cannot delay cancellation.
         _require(not cancel.is_set(), "Codex PDF extraction cancelled")
         with (
-            (job / "parse-pdf.md").open("rb") as prompt,
+            (job / prompt_name).open("rb") as prompt,
             subprocess.Popen(
                 command, stdin=prompt, start_new_session=os.name == "posix", **options
             ) as process,
@@ -410,6 +427,15 @@ def _run_codex(job, timeout, *, cancel=None):
         raise ArticleError("Could not start the Codex CLI") from None
 
 
+def _run_codex(job, timeout, *, cancel=None, resume=False, sections_only=False):
+    """Only subprocesses and byte-level checks run on parser threads."""
+    from . import layers
+
+    if not resume:
+        _execute(job, timeout, cancel=cancel)
+    return layers.process(job, timeout, cancel, resume=resume, sections_only=sections_only)
+
+
 @dataclass(frozen=True)
 class _StagedPDF:
     source: Path
@@ -418,7 +444,7 @@ class _StagedPDF:
     revision: os.stat_result
     digest: bytes
 
-    def publish(self):
+    def publish(self, revision=None):
         _require(
             hashlib.sha256(_read(self.job / "input.pdf", _MAX_BYTES)).digest() == self.digest,
             "Staged PDF changed during extraction",
@@ -426,6 +452,8 @@ class _StagedPDF:
         with tempfile.TemporaryDirectory(dir=self.output.parent) as clean:
             # Publish only the bytes that passed validation, never the producer tree.
             doc, partial = _validate(self.job, self.source, Path(clean))
+            if revision is not None and revision.apply(Path(clean)):
+                doc, partial = _validate(Path(clean), self.source)
             current = self.source.lstat()
             _require(
                 os.path.samestat(self.revision, current)
@@ -487,5 +515,22 @@ def parse_pdf(
     with _stage_pdf(
         source, output, allow_provider=allow_provider, expected_sha256=expected_sha256
     ) as staged:
-        _run_codex(staged.job, timeout)
-        return staged.publish()
+        return staged.publish(_run_codex(staged.job, timeout))
+
+
+def repair_pdf(
+    source, bundle, output, *, allow_provider=False, timeout=_PARSE_TIMEOUT, sections_only=False
+):
+    """Revisit a validated partial parse in isolation. Never modify the saved job."""
+    _require(
+        not Path(output).resolve().is_relative_to(Path(bundle).resolve()),
+        "Choose a new directory outside the original bundle",
+    )
+    with _stage_pdf(
+        source, output, allow_provider=allow_provider, expected_sha256=None
+    ) as staged:
+        _, partial = _validate(Path(bundle), staged.job / "input.pdf", staged.job)
+        _require(partial, "Expected a partial bundle for repair")
+        return staged.publish(
+            _run_codex(staged.job, timeout, resume=True, sections_only=sections_only)
+        )

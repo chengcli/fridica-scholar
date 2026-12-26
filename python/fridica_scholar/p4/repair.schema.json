@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["manifest_sha256", "repairs"],
+  "properties": {
+    "manifest_sha256": {"type": "string"},
+    "repairs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["block_id", "content_json", "evidence"],
+        "properties": {
+          "block_id": {"type": "string"},
+          "content_json": {"type": "string"},
+          "evidence": {"type": "string"}
+        }
+      }
+    }
+  }
+}

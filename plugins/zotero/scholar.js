@@ -158,7 +158,7 @@ function verifiedOrigin(source) {
         && !!pdfArxiv(source.arxiv_doi) && publicationDOI(source.arxiv_doi) === source.arxiv_doi;
 }
 
-async function pdfChoices(items, library, signal, onSkipped, onProgress, request) {
+async function pdfChoices(items, library, signal, onSkipped, onProgress, request, onScan) {
     const choices = [];
     const seen = new Set();
     for (const item of items.filter(isPaper)) {
@@ -168,11 +168,21 @@ async function pdfChoices(items, library, signal, onSkipped, onProgress, request
         const raw = item.getField("DOI");
         const local = publicationDOI(raw);
         let reason = "No local stored PDF";
+        let shortfall;
         let suggestion;
-        for (const id of item.getAttachments()) {
+        const findings = new Map();
+        const warn = warning => {
+            if (!findings.has(warning.kind)) findings.set(warning.kind, warning);
+        };
+        const attachments = item.getAttachments();
+        let visited = 0;
+        let stored = 0;
+        for (const id of attachments) {
             if (signal?.aborted) return [];
+            visited++;
             const pdf = await localPDF(item.id, id, library).catch(() => null);
             if (!pdf) continue;
+            stored++;
             if (!pdf.identity.title) {
                 reason = "Missing Zotero title";
                 break;
@@ -224,33 +234,51 @@ async function pdfChoices(items, library, signal, onSkipped, onProgress, request
                 pdf.suggestion = suggestion;
                 pdf.label += " · " + doiProvider(suggestion.origin, pdf.doi) + " DOI " + pdf.doi;
             }
-            let sha256, text;
+            let sha256, text, totalPages;
             try {
                 sha256 = await IOUtils.computeHexDigest(pdf.path, "sha256");
                 if (signal?.aborted) return [];
                 // Zotero's local reader does not index or upload the PDF.
-                text = (await Zotero.PDFWorker.getFullText(id, 1)).text;
+                ({ text, totalPages } = await Zotero.PDFWorker.getFullText(id, 1));
             }
             catch {
                 reason = "Could not read the first page";
+                warn({ kind: "unreadable" });
                 continue;
             }
             if (signal?.aborted) return [];
             if (typeof text !== "string" || !text.trim()) {
                 reason = "No first-page text";
+                warn({ kind: "no-text" });
                 continue;
             }
             const printedDOIs = [];
             const match = matchPDF(pdf.identity, text, printedDOIs);
             if (!match) {
                 reason = "No matching identifier or title";
+                warn({ kind: "mismatch" });
+                continue;
+            }
+            const expected = pdfPageShortfall(pdf.identity.pages, totalPages, warn);
+            if (expected) {
+                shortfall = "Likely incomplete PDF (" + totalPages + " of " + expected + " pages)";
                 continue;
             }
             choices.push({ ...pdf, sha256, match, printedDOIs });
             reason = "";
             break;
         }
-        if (reason) onSkipped?.(item, reason);
+        if (onScan && stored) {
+            // Count local alternatives without hashing or reading past the first match.
+            for (const id of attachments.slice(visited)) {
+                if (signal?.aborted) return [];
+                if (await localPDF(item.id, id, library).catch(() => null)) stored++;
+            }
+            if (signal?.aborted) return [];
+            if (stored > 1) warn({ kind: "multiple", actual: stored });
+            if (!reason || findings.size) onScan(item, [...findings.values()]);
+        }
+        if (reason) onSkipped?.(item, shortfall || reason);
         onProgress?.(seen.size);
     }
     return choices;
@@ -258,6 +286,61 @@ async function pdfChoices(items, library, signal, onSkipped, onProgress, request
 
 function pdfJobsFolder() {
     return PathUtils.join(Zotero.Profile.dir, "fridica-scholar-jobs");
+}
+
+// Publish scan findings independently of export. A clean rescan only clears
+// Scholar's own record, and the companion can read either complete revision.
+async function savePDFScan(library, scans, signal) {
+    const result = { saved: true, updated: false };
+    if (!scans.length || signal?.aborted) return result;
+    if (!IOUtils.move || !/^(?:(?:users|groups)\/[1-9][0-9]*|local\/[A-Za-z0-9]+)$/.test(library)) {
+        return { saved: false };
+    }
+    const folder = pdfJobsFolder();
+    // Zotero's isSymlink requires an existing path, even on a first scan.
+    if (scans.some(scan => scan.warnings.length)) {
+        await IOUtils.makeDirectory(folder, { ignoreExisting: true, permissions: 0o700 });
+    }
+    else if (!await IOUtils.exists(folder)) return result;
+    if (Zotero.File.pathToFile(folder).isSymlink()) return { saved: false };
+    const files = new Set(await IOUtils.getChildren(folder, { ignoreAbsent: true }));
+    const format = "scholar.pdf-scan/1";
+    for (const { item, warnings } of scans) {
+        if (signal?.aborted) return { saved: false };
+        const key = item.key;
+        if (!isPaper(item) || !/^[A-Z0-9]{8}$/.test(key) || libraryName(item.libraryID) !== library) continue;
+        const path = PathUtils.join(folder, "pdf-scan-" + library.replace("/", "-") + "-" + key + ".json");
+        const exists = files.has(path);
+        if (!exists && !warnings.length) continue;
+        try {
+            if (exists) {
+                const old = await readJobJSON(path);
+                if (old?.format !== format || old.library !== library || old.key !== key
+                    || !Array.isArray(old.warnings)) {
+                    result.saved = false;
+                    continue;
+                }
+                if (!warnings.length && !old.warnings.length) continue;
+            }
+            const title = item.getField("title", false, true).trim().slice(0, 1000);
+            const data = JSON.stringify({ format, library, key, title, warnings });
+            const tmp = PathUtils.join(folder, ".pdf-scan-" + crypto.randomUUID() + ".tmp");
+            await IOUtils.writeUTF8(tmp, data, { mode: "create" });
+            try {
+                await IOUtils.setPermissions(tmp, 0o600);
+                await IOUtils.move(tmp, path, { noOverwrite: !exists });
+                result.updated = true;
+            }
+            catch (error) {
+                await IOUtils.remove(tmp);
+                throw error;
+            }
+        }
+        catch {
+            result.saved = false;
+        }
+    }
+    return result;
 }
 
 async function checkedPDFParent(pdf, signal) {

@@ -15,7 +15,7 @@ from pathlib import Path
 from threading import Event
 from unittest.mock import patch
 
-from fridica_scholar import article
+from fridica_scholar import article, layers, sections
 from fridica_scholar.article import ArticleError, parse_pdf, validate_bundle
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "docs/p4/example"
@@ -34,6 +34,10 @@ class ArticleTests(unittest.TestCase):
         self.doc = json.loads(self.manifest.read_bytes())
         self.page = self.doc["pages"][0]
         self.blocks = self.page["blocks"]
+        self.passes = []
+        self.targets = []
+        self.repairs = {}
+        self.audit = {}
 
     def save(self, status="complete", data=None):
         data = data if data is not None else json.dumps(self.doc).encode()
@@ -189,15 +193,60 @@ class ArticleTests(unittest.TestCase):
         self.assertIn("--no-read-memories", command)
         self.assertIn("--ignore-user-config", command)
         self.assertTrue(kwargs["check"])
-        self.assertEqual(input, (cwd / "parse-pdf.md").read_bytes())
-        self.assertIn(b"scholar.article/1", input)
+        (prompt,) = cwd.glob("*.md")
+        self.passes.append(prompt.name)
+        self.assertEqual(input, prompt.read_bytes())
         self.assertTrue(set(env) <= {"PATH", "HOME", "CODEX_HOME"})
         self.assertEqual((cwd / "input.pdf").read_bytes(), self.source.read_bytes())
-        self.assertEqual(list((cwd / "out").iterdir()), [])
         self.assertEqual(list((cwd / "scratch").iterdir()), [])
         (cwd / "scratch/private").write_text("private")
-        shutil.copytree(self.job / "out", cwd / "out", dirs_exist_ok=True)
-        shutil.copyfile(self.job / "receipt.json", cwd / "receipt.json")
+        result = command[command.index("--output-last-message") + 1]
+        schema = command[command.index("--output-schema") + 1]
+        self.assertEqual(schema, result.replace(".json", ".schema.json"))
+        self.assertTrue((cwd / schema).is_file())
+        if prompt.name == "parse-pdf.md":
+            self.assertEqual(result, "receipt.json")
+            self.assertIn(b"scholar.article/1", input)
+            self.assertEqual(list((cwd / "out").iterdir()), [])
+            shutil.copytree(self.job / "out", cwd / "out", dirs_exist_ok=True)
+            shutil.copyfile(self.job / "receipt.json", cwd / result)
+            return
+        data = (cwd / "document.json").read_bytes()
+        reply = {"manifest_sha256": hashlib.sha256(data).hexdigest()}
+        if prompt.name == "audit-pdf.md":
+            self.assertEqual(result, "audit.json")
+            self.assertEqual((cwd / "pages/0001.png").read_bytes(), self.png.read_bytes())
+            self.changes = json.loads((cwd / "changes.json").read_bytes())
+            if (cwd / "sections.json").exists():
+                self.audit_crops = json.loads((cwd / "sections.json").read_bytes())["sections"]
+                for section in self.audit_crops:
+                    self.assertTrue((cwd / section["detail"]["path"]).is_file())
+            page = json.loads(data)["pages"][0]
+            findings = [{"page": 1, "block_id": None, "issue": i} for i in page["issues"]]
+            reply.update(
+                verdict="review" if findings else "pass",
+                source_sha256=hashlib.sha256(self.source.read_bytes()).hexdigest(),
+                checked_pages=[1],
+                checked_repairs=list(self.changes),
+                findings=findings,
+            )
+            reply.update(self.audit)
+        else:
+            if prompt.name == "recover-sections.md":
+                self.assertEqual(result, "section-repair.json")
+                self.sections = json.loads((cwd / "sections.json").read_bytes())
+                self.assertEqual(self.sections["source_sha256"], self.doc["source_sha256"])
+                for region in self.sections["sections"]:
+                    for label in ("detail", "context"):
+                        image = region[label]
+                        png = (cwd / image["path"]).read_bytes()
+                        self.assertTrue(png.startswith(b"\x89PNG"))
+                        self.assertEqual(hashlib.sha256(png).hexdigest(), image["sha256"])
+            else:
+                self.assertEqual(result, "repair.json")
+            self.targets.append(json.loads((cwd / "targets.json").read_bytes()))
+            reply.update(repairs=self.repairs.get(prompt.name, []))
+        (cwd / result).write_text(json.dumps(reply))
 
     def test_codex_consent_and_export(self):
         with (
@@ -210,10 +259,468 @@ class ArticleTests(unittest.TestCase):
             self.assertEqual(parse_pdf(self.source, self.output, allow_provider=True), self.doc)
             with self.assertRaisesRegex(ArticleError, "new bundle"):
                 parse_pdf(self.source, self.output, allow_provider=True)
-            run.assert_called_once()
-            self.assertFalse(run.call_args.kwargs["cwd"].exists())
+            self.assertEqual(self.passes, ["parse-pdf.md", "audit-pdf.md"])
+            workspaces = {call.kwargs["cwd"] for call in run.call_args_list}
+            self.assertEqual(len(workspaces), 2)
+            self.assertFalse(any(p.exists() for p in workspaces))
         self.assertEqual({p.name for p in self.output.iterdir()}, {"receipt.json", "out"})
         self.assertEqual(validate_bundle(self.output, source=self.source), self.doc)
+
+    def repair(self, index):
+        block = self.blocks[index]
+        return {
+            "block_id": block["id"],
+            "content_json": json.dumps(block["content"]),
+            "evidence": "Visible in the original crop",
+        }
+
+    def damaged_equation(self):
+        edit = self.repair(3)
+        self.page.update(state="partial", issues=["math"])
+        self.blocks[3]["issues"] = ["math"]
+        self.blocks[3]["content"]["latex"] = None
+        self.save("partial")
+        return edit
+
+    def test_layers_only_retry_unresolved_blocks_then_audit_all_changes(self):
+        self.repairs["recover-text.md"] = [self.damaged_equation()]
+        self.repairs["recover-visual.md"] = [self.repair(4)]
+        self.page["issues"].append("visual")
+        self.blocks[4]["issues"] = ["visual"]
+        self.blocks[4]["content"]["labels"][0] = "[unreadable]"
+        self.save("partial")
+        with patch.object(subprocess, "run", side_effect=self.codex) as run:
+            parsed = parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertEqual(
+            self.passes,
+            ["parse-pdf.md", "recover-text.md", "recover-visual.md", "audit-pdf.md"],
+        )
+        self.assertEqual(len({c.kwargs["cwd"] for c in run.call_args_list}), 4)
+        self.assertEqual(self.targets, [["p1b4", "p1b5"], ["p1b5"]])
+        self.assertEqual(set(self.changes), {"p1b4", "p1b5"})
+        self.assertEqual(parsed["pages"], validate_bundle(EXAMPLE)["pages"])
+        self.assertEqual(validate_bundle(self.output, source=self.source), parsed)
+        self.assertEqual(validate_bundle(self.job, allow_partial=True), self.doc)
+
+    def test_retry_saved_partial_skips_extraction_and_stops_after_first_recovery(self):
+        self.repairs["recover-text.md"] = [self.damaged_equation()]
+        old = self.manifest.read_bytes()
+        with patch.object(subprocess, "run", side_effect=self.codex) as run:
+            with self.assertRaisesRegex(ArticleError, "permission"):
+                article.repair_pdf(self.source, self.job, self.output)
+            run.assert_not_called()
+            parsed = article.repair_pdf(self.source, self.job, self.output, allow_provider=True)
+        self.assertEqual(self.passes, ["recover-text.md", "audit-pdf.md"])
+        self.assertEqual(self.manifest.read_bytes(), old)
+        self.assertEqual(validate_bundle(self.job, allow_partial=True), self.doc)
+        self.assertEqual(validate_bundle(self.output, source=self.source), parsed)
+
+    def test_manual_screenshots_follow_exhausted_passes_and_require_audit(self):
+        self.repairs["recover-sections.md"] = [dict(self.damaged_equation(), bbox_pt=None)]
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            doc = parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertEqual(
+            self.passes,
+            [
+                "parse-pdf.md",
+                "recover-text.md",
+                "recover-visual.md",
+                "recover-sections.md",
+                "audit-pdf.md",
+            ],
+        )
+        self.assertEqual(self.targets, [["p1b4"]] * 3)
+        (region,) = self.sections["sections"]
+        self.assertEqual(
+            (region["block_id"], region["page"], region["kind"]), ("p1b4", 1, "equation")
+        )
+        self.assertEqual(region["bbox_pt"], self.blocks[3]["bbox_pt"])
+        self.assertEqual(self.changes["p1b4"]["original_bbox_pt"], region["bbox_pt"])
+        fixed = doc["pages"][0]["blocks"][3]
+        self.assertEqual(fixed["method"], "manual")
+        self.assertEqual(
+            fixed["content"], validate_bundle(EXAMPLE)["pages"][0]["blocks"][3]["content"]
+        )
+        self.assertEqual(validate_bundle(self.output, source=self.source), doc)
+        self.assertEqual(list(self.output.rglob("*.png")), [self.output / "out/pages/0001.png"])
+
+    def test_section_only_repair_limits_geometry_edits_to_flagged_regions(self):
+        self.page.update(state="partial", issues=["geometry", "visual"])
+        self.blocks[5]["issues"] = ["geometry"]
+        self.blocks[4]["issues"] = ["visual"]
+        self.save("partial")
+        targets = ["p1b5", "p1b6"]
+        box = [36, 341, 468, 475]
+        for index, invalid in ((4, box), (5, None), (5, [6, 1, 5, 5]), (5, [36, 341, 900, 475])):
+            with self.subTest(index=index, box=invalid), self.assertRaises(ArticleError):
+                layers._propose(
+                    self.doc, [dict(self.repair(index), bbox_pt=invalid)], targets, screenshots=True
+                )
+        self.repairs["recover-sections.md"] = [
+            dict(self.repair(4), bbox_pt=None),
+            dict(self.repair(5), bbox_pt=box),
+        ]
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            doc = article.repair_pdf(
+                self.source, self.job, self.output, allow_provider=True, sections_only=True
+            )
+        self.assertEqual(self.passes, ["recover-sections.md", "audit-pdf.md"])
+        self.assertEqual(self.targets, [targets])
+        self.assertEqual([r["kind"] for r in self.sections["sections"]], ["figure", "table"])
+        self.assertEqual(doc["pages"][0]["blocks"][5]["bbox_pt"], box)
+        self.assertEqual(self.audit_crops[0]["bbox_pt"], box)
+        self.assertEqual(doc["pages"][0]["blocks"][4]["bbox_pt"], self.blocks[4]["bbox_pt"])
+        self.assertEqual(validate_bundle(self.job, allow_partial=True), self.doc)
+
+    def test_displaced_text_is_rendered_again_at_the_corrected_location(self):
+        block = self.blocks[2]
+        actual = block["bbox_pt"]
+        wrong = [0, 0, 10, 10]
+        block.update(bbox_pt=wrong, issues=["geometry"])
+        self.page.update(state="partial", issues=["geometry"])
+        self.save("partial")
+        self.repairs["recover-sections.md"] = [dict(self.repair(2), bbox_pt=actual)]
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            doc = article.repair_pdf(
+                self.source, self.job, self.output, allow_provider=True, sections_only=True
+            )
+        self.assertEqual(self.sections["sections"][0]["bbox_pt"], wrong)
+        self.assertEqual(self.changes[block["id"]]["original_bbox_pt"], wrong)
+        self.assertEqual(self.audit_crops[0]["bbox_pt"], actual)
+        self.assertEqual(doc["pages"][0]["blocks"][2]["bbox_pt"], actual)
+
+    def test_audit_restores_original_section_after_rejecting_adjusted_box(self):
+        self.page.update(state="partial", issues=["geometry"])
+        self.blocks[4]["issues"] = ["geometry"]
+        self.save("partial")
+        self.repairs["recover-sections.md"] = [dict(self.repair(4), bbox_pt=[36, 207, 468, 319])]
+        self.audit = {
+            "verdict": "review",
+            "findings": [{"page": 1, "block_id": "p1b5", "issue": "geometry"}],
+        }
+        with (
+            patch.object(subprocess, "run", side_effect=self.codex),
+            self.assertRaisesRegex(ArticleError, "saved for review"),
+        ):
+            article.repair_pdf(
+                self.source, self.job, self.output, allow_provider=True, sections_only=True
+            )
+        self.assertEqual(self.passes, ["recover-sections.md", "audit-pdf.md"])
+        self.assertIn("p1b5", self.changes)
+        self.assertEqual(validate_bundle(self.output, allow_partial=True), self.doc)
+
+    def test_confirmed_geometry_keeps_the_original_box_and_sibling_repair(self):
+        self.page.update(state="partial", issues=["geometry", "visual"])
+        self.blocks[5]["issues"] = ["geometry"]
+        self.blocks[4]["issues"] = ["visual"]
+        box = self.blocks[5]["bbox_pt"]
+        edits = [dict(self.repair(4), bbox_pt=None), dict(self.repair(5), bbox_pt=box)]
+        proposal, _, changes = layers._propose(
+            self.doc, edits, ["p1b5", "p1b6"], screenshots=True
+        )
+        self.assertEqual(set(changes), {"p1b5", "p1b6"})
+        self.assertEqual(proposal["pages"][0]["blocks"][5]["bbox_pt"], box)
+        self.assertEqual(proposal["pages"][0]["state"], "ok")
+
+    def test_missing_figure_labels_do_not_discard_an_independent_equation(self):
+        equation = dict(self.damaged_equation(), bbox_pt=None)
+        self.page["issues"].append("visual")
+        self.blocks[4]["issues"] = ["visual"]
+        missing = dict(self.blocks[4]["content"], labels=[])
+        figure = dict(self.repair(4), content_json=json.dumps(missing), bbox_pt=None)
+        proposal, _, changes = layers._propose(
+            self.doc, [figure, equation], ["p1b4", "p1b5"], screenshots=True
+        )
+        self.assertEqual(list(changes), ["p1b4"])
+        self.assertEqual(proposal["pages"][0]["blocks"][4], self.blocks[4])
+        self.assertEqual(proposal["pages"][0]["issues"], ["visual"])
+        self.assertEqual(proposal["pages"][0]["state"], "partial")
+
+    def test_damaged_reference_preserves_surrounding_text_and_scope(self):
+        block = self.blocks[2]
+        block["content"].update(role="reference", text="Author, 1993. M[unreadable]des. 22.")
+        block["issues"] = ["unreadable"]
+        self.page.update(state="partial", issues=["unreadable"])
+        self.save("partial")
+        text = "Author, 1993. M[damaged reference]des. 22."
+        edit = self.repair(2)
+        edit.update(bbox_pt=None, content_json=json.dumps(dict(block["content"], text=text)))
+        for role, issues, new_text, manual in (
+            ("paragraph", ["unreadable"], text, True),
+            ("reference", ["unreadable", "math"], text, True),
+            ("reference", ["unreadable"], text.replace("1993", "1994"), True),
+            ("reference", ["unreadable"], text, False),
+        ):
+            with (
+                self.subTest(role=role, issues=issues, text=new_text, manual=manual),
+                patch.dict(block["content"], role=role),
+                patch.dict(block, issues=issues),
+                self.assertRaises(ArticleError),
+            ):
+                content = dict(block["content"], text=new_text)
+                layers._propose(
+                    self.doc,
+                    [dict(edit, content_json=json.dumps(content))],
+                    ["p1b3"],
+                    screenshots=manual,
+                )
+        self.repairs["recover-sections.md"] = [edit]
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            doc = article.repair_pdf(
+                self.source, self.job, self.output, allow_provider=True, sections_only=True
+            )
+        self.assertEqual(self.sections["sections"][0]["role"], "reference")
+        self.assertEqual(self.passes, ["recover-sections.md", "audit-pdf.md"])
+        self.assertEqual(doc["pages"][0]["blocks"][2]["content"]["text"], text)
+        self.assertEqual(self.changes["p1b3"]["original"], block["content"])
+
+    def test_initial_extraction_cannot_award_its_own_bibliography_exception(self):
+        block = self.blocks[2]
+        block["content"].update(role="reference", text="Author, [damaged reference].")
+        block["method"] = "manual"
+        self.save()
+        with (
+            patch.object(subprocess, "run", side_effect=self.codex),
+            self.assertRaisesRegex(ArticleError, "saved for review"),
+        ):
+            parse_pdf(self.source, self.output, allow_provider=True)
+        result = validate_bundle(self.output, allow_partial=True)
+        self.assertEqual(result["pages"][0]["blocks"][2]["issues"], ["unreadable"])
+
+    def test_tampered_screenshot_cannot_clear_a_damaged_equation(self):
+        self.repairs["recover-sections.md"] = [dict(self.damaged_equation(), bbox_pt=None)]
+
+        def tamper(*args, **kwargs):
+            self.codex(*args, **kwargs)
+            if self.passes[-1] == "recover-sections.md":
+                path = kwargs["cwd"] / self.sections["sections"][0]["detail"]["path"]
+                original = path.read_bytes()
+                path.chmod(0o600)
+                path.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+
+        with (
+            patch.object(subprocess, "run", side_effect=tamper),
+            self.assertRaisesRegex(ArticleError, "saved for review"),
+        ):
+            article.repair_pdf(
+                self.source, self.job, self.output, allow_provider=True, sections_only=True
+            )
+        self.assertEqual(self.passes, ["recover-sections.md", "audit-pdf.md"])
+        self.assertEqual(self.changes, {})
+        self.assertEqual(validate_bundle(self.output, allow_partial=True), self.doc)
+
+    def test_section_crop_uses_displayed_page_after_rotation(self):
+        import io
+
+        import pymupdf
+        from PIL import Image
+
+        root = self.job.parent / "crop"
+        root.mkdir()
+        with pymupdf.open() as pdf:
+            pdf.new_page()
+            page = pdf.new_page(width=100, height=150)
+            page.draw_rect((10, 20, 30, 40), color=None, fill=(1, 0, 0))
+            page.set_rotation(90)
+            pdf.save(root / "input.pdf")
+        block = {
+            "id": "p2b1",
+            "bbox_pt": [110, 10, 130, 30],
+            "content": {"kind": "text", "role": "paragraph"},
+        }
+        doc = {
+            "source_sha256": hashlib.sha256((root / "input.pdf").read_bytes()).hexdigest(),
+            "pages": [
+                {"blocks": []},
+                {"number": 2, "width_pt": 150, "height_pt": 100, "blocks": [block]},
+            ],
+        }
+        staged = {}
+        sections.capture(root, doc, ["p2b1"], staged.__setitem__)
+        (region,) = json.loads(staged["sections.json"])["sections"]
+        self.assertEqual(region["page"], 2)
+        self.assertEqual(region["role"], "paragraph")
+        self.assertEqual(region["page_size_pt"], [150, 100])
+        self.assertEqual(region["context"]["bbox_pt"], [2, 0, 150, 100])
+        detail = region["detail"]
+        self.assertEqual(detail["bbox_pt"], [104, 4, 136, 36])
+        with Image.open(io.BytesIO(staged[detail["path"]])) as image:
+            self.assertEqual(image.size, (detail["width_px"], detail["height_px"]))
+            self.assertEqual(image.getpixel((image.width // 2, image.height // 2)), (255, 0, 0))
+
+    def test_repair_rejects_nested_output_before_any_provider_call(self):
+        self.damaged_equation()
+        alias = self.job.parent / "alias"
+        alias.symlink_to(self.job, target_is_directory=True)
+        with patch.object(subprocess, "run") as run:
+            for path in (self.job / "retry", alias / "out/retry"):
+                with self.subTest(path=path), self.assertRaisesRegex(ArticleError, "outside"):
+                    article.repair_pdf(self.source, self.job, path, allow_provider=True)
+                self.assertFalse(path.exists())
+            run.assert_not_called()
+        self.assertEqual(validate_bundle(self.job, allow_partial=True), self.doc)
+
+    def test_repairs_cannot_erase_labels_captions_or_table_values(self):
+        self.page.update(state="partial", issues=["math", "visual", "table"])
+        for index, issue in enumerate(self.page["issues"], 3):
+            self.blocks[index]["issues"] = [issue]
+        self.save("partial")
+        cells = self.blocks[5]["content"]["cells"].copy()
+        cells[8] = dict(cells[8], text="")
+        for i, (index, change) in enumerate(
+            (
+                (3, {"label": None}),
+                (4, {"labels": []}),
+                (4, {"caption": None}),
+                (5, {"cells": cells}),
+            )
+        ):
+            edit = self.repair(index)
+            edit["content_json"] = json.dumps(dict(self.blocks[index]["content"], **change))
+            self.repairs["recover-text.md"] = [edit]
+            output = self.job.parent / f"lost-evidence-{i}"
+            with (
+                self.subTest(case=i),
+                patch.object(subprocess, "run", side_effect=self.codex),
+                self.assertRaisesRegex(ArticleError, "saved for review"),
+            ):
+                parse_pdf(self.source, output, allow_provider=True)
+            self.assertEqual(self.changes, {})
+            self.assertEqual(self.targets[-1], ["p1b4", "p1b5", "p1b6"])
+            self.assertEqual(validate_bundle(output, allow_partial=True), self.doc)
+
+    def test_invalid_edits_do_not_silently_resolve_issues(self):
+        edit = self.damaged_equation()
+        for i, edits in enumerate(
+            (
+                [edit, self.repair(0)],
+                [edit, edit],
+                [dict(edit, block_id="p1b99")],
+                [dict(edit, evidence=" ")],
+                [dict(edit, content_json="{")],
+                [self.repair(3)],  # Missing LaTeX even though the agent claimed a fix.
+            )
+        ):
+            self.repairs["recover-text.md"] = edits
+            output = self.job.parent / f"retry-{i}"
+            with (
+                self.subTest(case=i),
+                patch.object(subprocess, "run", side_effect=self.codex),
+                self.assertRaisesRegex(ArticleError, "saved for review"),
+            ):
+                parse_pdf(self.source, output, allow_provider=True)
+            self.assertEqual(self.targets[-2:], [["p1b4"], ["p1b4"]])
+            self.assertEqual(self.changes, {})
+            self.assertEqual(validate_bundle(output, allow_partial=True), self.doc)
+
+    def test_audit_veto_flags_a_previously_clear_block(self):
+        self.audit = {
+            "verdict": "review",
+            "findings": [{"page": 1, "block_id": "p1b5", "issue": "visual"}],
+        }
+        with (
+            patch.object(subprocess, "run", side_effect=self.codex),
+            self.assertRaisesRegex(ArticleError, "saved for review"),
+        ):
+            parse_pdf(self.source, self.output, allow_provider=True)
+        with self.assertRaisesRegex(ArticleError, "requires review"):
+            validate_bundle(self.output)
+        page = validate_bundle(self.output, allow_partial=True)["pages"][0]
+        self.assertEqual(page["issues"], ["visual"])
+        self.assertEqual(page["blocks"][4]["issues"], ["visual"])
+
+    def test_retry_after_temporary_auditor_failure_only_runs_the_audit(self):
+        self.audit = {"manifest_sha256": "0" * 64}
+        retry = self.job.parent / "audited"
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            with self.assertRaisesRegex(ArticleError, "saved for review"):
+                parse_pdf(self.source, self.output, allow_provider=True)
+            saved = validate_bundle(self.output, allow_partial=True)
+            self.assertIn("tool", saved["pages"][0]["issues"])
+            self.audit = {}
+            self.passes.clear()
+            parsed = article.repair_pdf(self.source, self.output, retry, allow_provider=True)
+        self.assertEqual(self.passes, ["audit-pdf.md"])
+        self.assertEqual(parsed["pages"], self.doc["pages"])
+        self.assertEqual(validate_bundle(retry, source=self.source), parsed)
+        self.assertEqual(validate_bundle(self.output, allow_partial=True), saved)
+
+    def test_tampering_with_audit_copies_invalidates_an_otherwise_valid_pass(self):
+        def tamper(*args, **kwargs):
+            self.codex(*args, **kwargs)
+            if self.passes[-1] == "audit-pdf.md":
+                path = kwargs["cwd"] / name
+                data = path.read_bytes()
+                path.chmod(0o600)
+                path.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+
+        for i, name in enumerate(("input.pdf", "document.json", "changes.json", "pages/0001.png")):
+            output = self.job.parent / f"tamper-{i}"
+            with (
+                self.subTest(name=name),
+                patch.object(subprocess, "run", side_effect=tamper),
+                self.assertRaisesRegex(ArticleError, "saved for review"),
+            ):
+                parse_pdf(self.source, output, allow_provider=True)
+            page = validate_bundle(output, source=self.source, allow_partial=True)["pages"][0]
+            self.assertEqual(page["issues"], ["tool"])
+            self.assertEqual(page["blocks"], self.blocks)
+        self.assertEqual(validate_bundle(self.job, source=self.source), self.doc)
+
+    def test_auditor_rejecting_a_repair_restores_original_content(self):
+        self.repairs["recover-text.md"] = [self.damaged_equation()]
+        self.audit = {
+            "verdict": "review",
+            "findings": [{"page": 1, "block_id": "p1b4", "issue": "math"}],
+        }
+        with (
+            patch.object(subprocess, "run", side_effect=self.codex),
+            self.assertRaisesRegex(ArticleError, "saved for review"),
+        ):
+            parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertIn("p1b4", self.changes)
+        page = validate_bundle(self.output, allow_partial=True)["pages"][0]
+        self.assertEqual(page["blocks"], self.blocks)
+        self.assertIn("math", page["issues"])
+
+    def test_auditor_cannot_clear_preexisting_page_issues(self):
+        self.page.update(state="partial", issues=["order"])
+        self.save("partial")
+        self.audit = {"verdict": "pass", "findings": []}
+        with (
+            patch.object(subprocess, "run", side_effect=self.codex),
+            self.assertRaisesRegex(ArticleError, "saved for review"),
+        ):
+            parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertEqual(self.passes, ["parse-pdf.md", "audit-pdf.md"])
+        page = validate_bundle(self.output, allow_partial=True)["pages"][0]
+        self.assertIn("order", page["issues"])
+        self.assertEqual(page["state"], "partial")
+
+    def test_incomplete_or_invalid_audit_discards_proposed_repairs(self):
+        self.repairs["recover-text.md"] = [self.damaged_equation()]
+        for i, audit in enumerate(
+            (
+                {"checked_pages": []},
+                {"checked_pages": [1, 1]},
+                {"checked_repairs": []},
+                {"manifest_sha256": "0" * 64},
+                {"source_sha256": "0" * 64},
+                {"verdict": "review", "findings": []},
+                {"unexpected": "invalid schema"},
+            )
+        ):
+            self.audit = audit
+            output = self.job.parent / f"failed-audit-{i}"
+            with (
+                self.subTest(audit=audit),
+                patch.object(subprocess, "run", side_effect=self.codex),
+                self.assertRaisesRegex(ArticleError, "saved for review"),
+            ):
+                parse_pdf(self.source, output, allow_provider=True)
+            page = validate_bundle(output, allow_partial=True)["pages"][0]
+            self.assertEqual(page["blocks"], self.blocks)
+            self.assertIn("tool", page["issues"])
 
     def test_optional_dependencies_checked_before_provider(self):
         for dependency in ("jsonschema", "PIL", "pymupdf"):

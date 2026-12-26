@@ -54,6 +54,37 @@ test("DOIs are compared as whole identifiers, with case, URL and line-wrap norma
     }
 });
 
+test("a first-page footer DOI corroborates an exact short title without overriding conflicts", () => {
+    const fields = { title: "Zonostrophic Instability", DOI: "10.1175/JAS-D-11-0200.1" };
+    const header = fields.title + "\nAuthors\nABSTRACT\nBody\n1633\n";
+    const footer = "DOI: " + fields.DOI;
+    const page = header + footer + "\nÓ 2012 American Meteorological Society";
+    assert.equal(match(header, fields), null);
+    assert.equal(match(page, fields), "DOI");
+    assert.equal(match(header + footer, fields), "DOI");
+    assert.equal(match(page.replace("Ó", "©"), fields), "DOI");
+    for (const text of [
+        "On " + page, "x".repeat(500) + "\n" + page, page + "\nMore prose",
+        header + "References\n" + footer, header + "Bibliography\n" + footer,
+        header + "\f" + footer, "DOI: 10.1234/other\n" + page,
+    ]) {
+        assert.equal(match(text, fields), null, text);
+    }
+    assert.equal(match("arXiv:2210.12346\n" + page, { ...fields, extra: "arXiv:2210.12345" }), null);
+    assert.equal(match(title + "\nAbstract\n" + footer, { DOI: "10.1234/other" }), null);
+});
+
+test("page checks only flag a substantial shortfall against a simple inclusive range", () => {
+    assert.equal(plugin.pdfPageShortfall("1633–1656", 2), 24);
+    assert.equal(plugin.pdfPageShortfall("S1-S24", 12), 24);
+    for (const [pages, count] of [
+        ["", 2], ["1633", 1], ["1-1", 1], ["1-24, 30", 2], ["1-24", undefined],
+        ["1-24", 0], ["1-24", 25], ["1-24", 22], ["1-24", 13], ["1-4", 2],
+    ]) {
+        assert.equal(plugin.pdfPageShortfall(pages, count), 0, pages + " with " + count + " pages");
+    }
+});
+
 test("arXiv preprints match by base ID across revisions and Zotero fields", () => {
     for (const fields of [
         { DOI: "10.48550/arXiv.2301.01001" }, { extra: "arXiv: 2301.01001v1" },

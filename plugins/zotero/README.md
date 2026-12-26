@@ -104,7 +104,8 @@ busy, run `fridica-scholar import` again to reuse the validated parse.
 After indexing, the companion removes the verified parse, page images and
 exported `input.pdf` copy. Your original Zotero attachment is unchanged.
 The binding and indexing receipt stay in the private job folder. Keep that
-folder until Zotero adds **Indexed**.
+folder until Zotero adds **Indexed**. If the parser flags a page, check the
+[review list](../../docs/p4/README.md#review-partial-parses).
 
 ### How the plugin matches PDFs
 
@@ -135,11 +136,30 @@ A conflicting identifier rules out a match. The plugin skips linked files,
 missing files and notices such as supplementary material. It never requests
 a download. An attachment's name alone cannot establish a match.
 
-The first match wins, even if multiple PDFs match. If no PDF matches, the
+Some journal pages print the DOI below the abstract. A standalone footer
+DOI can qualify when the full title also appears on a line near the top
+and the page contains no reference section. Conflicting IDs still veto it.
+
+For simple page ranges such as `1633–1656`, the plugin compares the
+inclusive length with Zotero's PDF page count. It skips a copy if at
+least three pages are missing and it has at most half the expected
+length. It then tries the next attachment. Small shortfalls remain
+eligible. Article numbers and uncertain ranges never cause a rejection.
+The companion repeats the check for managed account and group imports.
+
+The first eligible match wins. Remaining local PDFs count toward an
+attachment warning. If no PDF matches, the
 paper appears in the skipped list and no job or metadata sync is created
 for it. Scanned pages, damaged text and unusual title layouts may need
 manual review. Check the source paper and add a searchable copy or correct
 the metadata before retrying. The matching step runs locally before export.
+
+The preview saves warnings in private `pdf-scan-*.json` files in the jobs
+folder, including warnings for skipped and already indexed papers. These
+hold the item title, library and key, warning types and applicable counts.
+Run `fridica-scholar review` to see them in `review.html` even when nothing
+was exported. A clean rescan clears the corresponding warnings.
+Unavailable PDFs and inconclusive lookups can leave earlier warnings in place.
 
 ## Batch export a collection
 
@@ -169,9 +189,10 @@ Scholar server may store their contents, run the following command.
 fridica-scholar import --batch "$BATCH" --allow-provider
 ```
 
-Keep Zotero and the private connection open. The companion uses two local
-parser threads by default. Each can send one approved PDF to Codex at a
-time. A shorter paper can finish before an earlier one, and the final
+Keep Zotero and the private connection open. The companion uses four local
+parser threads by default. Each handles one approved PDF at a time,
+including [recovery and an independent audit](../../docs/p4/README.md#how-the-parser-handles-difficult-pages).
+A shorter paper can finish before an earlier one, and the final
 report follows the original selection order. The GPU worker can embed
 uploaded papers while parsing continues. Up to two uploads can await
 confirmation at once. Each exported copy stays on disk until Scholar
@@ -185,8 +206,14 @@ It measures completed papers, so it can stay still while a long paper parses.
 The final JSON reports each job in batch order and includes totals. A failed
 paper leaves the others free to continue and sets a nonzero exit code. Repeat
 the same command to skip completed jobs and reuse valid parses. A pending
-job has already uploaded and may still be waiting for the worker. Review
-partial parses before retrying. Keep the batch file and job folders together.
+job has already uploaded and may still be waiting for the worker. Keep the
+batch file and job folders together.
+
+For partial parses, open `review.html` beside the batch file. This private
+list combines unresolved papers across batches in the same Zotero profile.
+Use the page links to inspect each issue before retrying. The companion
+[refreshes the list automatically](../../docs/p4/README.md#review-partial-parses).
+Run `fridica-scholar review` to rebuild it offline.
 
 ## Discover and review publications
 
