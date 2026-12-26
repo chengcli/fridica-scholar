@@ -11,6 +11,7 @@ import unittest
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from copy import deepcopy
 from pathlib import Path
+from threading import Event, current_thread, main_thread
 from unittest.mock import Mock, call, patch
 from uuid import uuid4
 
@@ -63,6 +64,25 @@ class ZoteroVersionTests(unittest.TestCase):
     def records(self):
         self.response.read.side_effect = [json.dumps(r).encode() for r in (self.parent, self.pdf)]
 
+    def test_indexing_uses_publication_doi_from_live_parent(self):
+        for doi in (None, "", "10.12/bad", "10.1234/a b", "doi:10.48550/arXiv.bad"):
+            with self.subTest(doi=doi), patch.dict(self.parent["data"], DOI=doi):
+                self.records()
+                with self.assertRaises(zotero.MissingDOI):
+                    self.client.upload(EXAMPLE, self.source, pdf=PDF, require_doi=True)
+        self.request.assert_not_called()
+        self.parent["data"]["DOI"] = " HTTPS://doi.org/10.1234/Paper "
+        self.records()
+        source = dict(self.source, doi="10.1234/other")
+        with self.assertRaisesRegex(ValueError, "DOI changed"):
+            self.client.upload(EXAMPLE, source, pdf=PDF, require_doi=True)
+        self.request.assert_not_called()
+        self.records()
+        source.update(doi="10.1234/paper")
+        self.client.upload(EXAMPLE, source, pdf=PDF, require_doi=True)
+        self.request.assert_called_once()
+        self.assertEqual(self.request.call_args.args[2]["source"]["doi"], source["doi"])
+
     def test_only_synced_version_reaches_scholar(self):
         for synced, local in [(20931, 11011), (4, 4), (0, 0), (0, 18)]:
             with self.subTest(synced=synced, local=local):
@@ -75,6 +95,48 @@ class ZoteroVersionTests(unittest.TestCase):
                 self.client.upload(EXAMPLE, binding, pdf=PDF)
                 self.assertEqual(self.request.call_args.args[2]["source"], portable)
                 self.assertEqual(binding, dict(portable, client_version=local))
+
+    def test_arxiv_doi_qualifies_with_or_without_a_linked_journal_doi(self):
+        arxiv = "10.48550/arxiv.2501.12345"
+        self.parent["data"]["DOI"] = "https://doi.org/10.48550/arXiv.2501.12345v2"
+        source = dict(self.source, doi=arxiv, paper_id=str(uuid4()))
+        self.records()
+        self.client.upload(EXAMPLE, source, pdf=PDF, require_doi=True)
+        self.assertEqual(self.request.call_args.args[2]["source"]["doi"], arxiv)
+        source.update(doi="10.1000/published", doi_origin="library", arxiv_doi=arxiv)
+        self.records()
+        self.client.upload(EXAMPLE, source, pdf=PDF, require_doi=True)
+        portable = self.request.call_args.args[2]["source"]
+        self.assertEqual(portable["doi"], "10.1000/published")
+        self.assertNotIn("arxiv_doi", portable)
+        with self.assertRaises(ValueError):
+            semantic._source(dict(source, doi_origin="crossref"))
+        self.parent["data"]["DOI"] = "10.48550/arXiv.2601.55555"
+        self.records()
+        with self.assertRaisesRegex(ValueError, "DOI changed"):
+            self.client.upload(EXAMPLE, source, pdf=PDF, require_doi=True)
+
+    def test_resolved_doi_bound_to_scholar_uuid_survives_blank_zotero_field(self):
+        for origin in ("library", "crossref", "datacite"):
+            doi = "10.48550/arxiv.2501.12345" if origin == "datacite" else "10.1234/paper"
+            portable = dict(SOURCE, paper_id=str(uuid4()), doi=doi)
+            with self.assertRaisesRegex(ValueError, "UUID and DOI"):
+                semantic._source(
+                    dict(portable, doi_origin="datacite" if origin != "datacite" else "crossref")
+                )
+            source = dict(portable, client_version=11011, doi_origin=origin)
+            self.records()
+            self.client.upload(EXAMPLE, source, pdf=PDF, require_doi=True)
+            self.assertEqual(self.request.call_args.args[2]["source"], portable)
+            with patch.dict(self.parent["data"], DOI="10.1234/other"):
+                self.records()
+                with self.assertRaisesRegex(ValueError, "DOI changed"):
+                    self.client.upload(EXAMPLE, source, pdf=PDF, require_doi=True)
+        for missing in ("doi", "paper_id"):
+            with self.assertRaisesRegex(ValueError, "UUID and DOI"):
+                semantic._source({k: v for k, v in source.items() if k != missing})
+        with self.assertRaisesRegex(ValueError, "UUID and DOI"):
+            semantic._source(dict(source, doi_origin="untrusted"))
 
     def test_stale_or_unrelated_attachment_stops_before_reservation(self):
         for changed in (
@@ -183,6 +245,22 @@ class ZoteroCleanupTests(unittest.TestCase):
         for path, original in self.original.items():
             self.assertEqual(path.read_bytes(), original)
 
+    def test_wrong_paper_uuid_prevents_cleanup_and_tagging(self):
+        source = dict(SOURCE, client_version=11011, paper_id=str(uuid4()), doi="10.1234/x")
+        (self.job / "source.json").write_text(json.dumps(source))
+        self.status.update(paper_id=str(uuid4()), doi="10.1234/x")
+        with self.assertRaisesRegex(ValueError, "Unexpected Scholar"):
+            self.client.cleanup(self.job, self.parse_id)
+        self.assertTrue(self.pdf.is_file())
+        self.assertFalse(self.job.with_suffix(".indexed.json").exists())
+        self.assertFalse((self.job / "indexed.json").exists())
+        self.status.update(paper_id=source["paper_id"], doi="10.1234/y")
+        with self.assertRaisesRegex(ValueError, "Unexpected Scholar"):
+            self.client.cleanup(self.job, self.parse_id)
+        self.status.update(doi=source["doi"])
+        result = self.client.cleanup(self.job, self.parse_id)
+        self.assertEqual((result["paper_id"], result["doi"]), (source["paper_id"], "10.1234/x"))
+
     def test_pending_keeps_all_files(self):
         self.status["embedding_ready"] = False
         result = self.client.cleanup(self.job, self.parse_id)
@@ -200,6 +278,7 @@ class ZoteroCleanupTests(unittest.TestCase):
             None,
             {},
             dict(self.status, embedding_ready=1),
+            dict(self.status, embedding_eligible=0),
             dict(self.status, parse_id=str(uuid4())),
             dict(self.status, library="groups/42"),
             dict(self.status, key="OTHER123"),
@@ -474,6 +553,318 @@ class ZoteroImportTests(unittest.TestCase):
             semantic.main(["import", "--wait", "0", *args])
         return json.loads(output.getvalue())
 
+    def make_batch(self):
+        self.batch = self.job.with_name(f"batch-{uuid4()}.json")
+        other = self.job.with_name(f"scholar-{uuid4()}")
+        shutil.copytree(self.job, other)
+        source = dict(self.source, key="PARENT24", attachment_key="ATTACH24")
+        (other / "source.json").write_text(json.dumps(source))
+        digest = hashlib.sha256(PDF.read_bytes()).hexdigest()
+        self.entries = [
+            {"job": self.job.name, "source": self.source, "sha256": digest},
+            {"job": other.name, "source": source, "sha256": digest},
+        ]
+        self.write_batch(self.entries)
+        return other
+
+    def write_batch(self, entries):
+        self.batch.write_text(json.dumps({"format": "scholar.zotero-batch/1", "jobs": entries}))
+
+    def run_batch(self, *args, exit_code=0, wait=0):
+        with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()) as output:
+            code = semantic.main(["import", "--wait", str(wait), "--batch", str(self.batch), *args])
+        self.assertEqual(code, exit_code)
+        return json.loads(output.getvalue())
+
+    def test_dry_run_checks_only_manifest_jobs_without_credentials_or_provider(self):
+        self.make_batch()
+        unrelated = self.job.with_name(f"scholar-{uuid4()}")
+        shutil.copytree(self.job, unrelated)
+        del os.environ["SCHOLAR_CONTENT_TOKEN"]
+        result = self.run_batch("--dry-run")
+        self.assertEqual((result["total"], result["ready"]), (2, 2))
+        self.assertEqual([row["job"] for row in result["jobs"]], [e["job"] for e in self.entries])
+        (self.job / "input.pdf").write_bytes(b"changed")
+        result = self.run_batch("--dry-run", exit_code=1)
+        self.assertEqual((result["failed"], result["ready"]), (1, 1))
+        zotero.check_source.assert_not_called()
+        self.parser.assert_not_called()
+        self.request.assert_not_called()
+        self.assert_no_completion()
+
+    def test_batch_rejects_invalid_manifests_before_processing_first_job(self):
+        other = self.make_batch()
+        first, second = self.entries
+        for changes in (
+            {"job": "../" + other.name},
+            {"job": str(other)},
+            {"job": first["job"]},
+            {"source": dict(second["source"], key=self.source["key"])},
+            {"source": dict(second["source"], key="invalid\nkey")},
+            {"source": dict(second["source"], library="users/..")},
+            {"source": dict(second["source"], doi="10.48550/arxiv.invalid")},
+            {"source": dict(second["source"], paper_id="invalid")},
+            {"source": "source.json"},
+            {"sha256": "bad"},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(SystemExit):
+                self.write_batch([first, {**second, **changes}])
+                self.run_batch("--allow-provider")
+        self.write_batch(self.entries)
+        with self.assertRaises(SystemExit):
+            self.run_batch(str(self.job))
+        with self.assertRaises(SystemExit):
+            self.run_import("--dry-run")
+        original = self.batch.rename(self.batch.with_suffix(".saved"))
+        self.batch.symlink_to(original)
+        with self.assertRaises(SystemExit):
+            self.run_batch("--allow-provider")
+        self.parser.assert_not_called()
+        self.request.assert_not_called()
+
+    def test_batch_refuses_missing_consent_changed_bindings_and_linked_pdfs(self):
+        other = self.make_batch()
+        self.assertEqual(self.run_batch(exit_code=1)["failed"], 2)
+        (self.job / "source.json").write_text(json.dumps(dict(self.source, version=1)))
+        (other / "input.pdf").write_bytes(PDF.read_bytes() + b"\n")
+        self.assertEqual(self.run_batch("--allow-provider", exit_code=1)["failed"], 2)
+        (other / "input.pdf").unlink()
+        (other / "input.pdf").symlink_to(PDF)
+        self.assertEqual(self.run_batch("--allow-provider", exit_code=1)["failed"], 2)
+        self.parser.assert_not_called()
+        self.request.assert_not_called()
+
+    def test_local_batch_dry_run_checks_receipts_and_rejects_job_symlinks(self):
+        other = self.make_batch()
+        for entry in self.entries:
+            entry["source"]["library"] = "local/ABCDEF"
+            path = self.job.parent / entry["job"] / "source.json"
+            path.write_text(json.dumps(entry["source"]))
+        self.write_batch(self.entries)
+        self.receipt.write_text(json.dumps({"parse_id": str(uuid4()), "source_sha256": "0" * 64}))
+        result = self.run_batch("--dry-run", exit_code=1)
+        self.assertEqual((result["failed"], result["ready"]), (1, 1))
+        saved = other.rename(other.with_suffix(".saved"))
+        other.symlink_to(saved, target_is_directory=True)
+        with self.assertRaises(SystemExit):
+            self.run_batch("--allow-provider")
+        self.parser.assert_not_called()
+        self.request.assert_not_called()
+
+    def test_batch_rechecks_pdf_bytes_after_desktop_check_before_codex(self):
+        self.make_batch()
+        self.write_batch(self.entries[:1])
+        self.parser.side_effect = article.parse_pdf
+
+        def replace_pdf(source, pdf, *, expected_sha256, require_doi):
+            self.assertTrue(require_doi)
+            self.assertEqual(expected_sha256, self.entries[0]["sha256"])
+            pdf.write_bytes(PDF.read_bytes() + b"\n")
+
+        zotero.check_source.side_effect = replace_pdf
+        with patch.object(article, "_run_codex") as provider:
+            self.assertEqual(self.run_batch("--allow-provider", exit_code=1)["failed"], 1)
+            provider.assert_not_called()
+        self.parser.assert_called_once()
+        self.request.assert_not_called()
+        self.assertFalse(self.bundle.exists())
+
+    def test_batch_rechecks_reused_bundle_digest_before_upload(self):
+        self.make_batch()
+        self.write_batch(self.entries[:1])
+        article.validate_bundle(EXAMPLE, source=PDF, destination=self.bundle)
+
+        def changed_bundle(*args, **kwargs):
+            doc = article.validate_bundle(*args, **kwargs)
+            return dict(doc, source_sha256="0" * 64)
+
+        with patch.object(semantic, "validate_bundle", side_effect=changed_bundle) as validate:
+            self.assertEqual(self.run_batch(exit_code=1)["failed"], 1)
+            validate.assert_called_once()
+        self.parser.assert_not_called()
+        self.request.assert_not_called()
+        self.assertTrue(self.bundle.exists())
+
+    def test_batch_resumes_interrupted_cleanup_from_receipt_without_reupload(self):
+        self.make_batch()
+        self.write_batch(self.entries[:1])
+        pdf = self.job / "input.pdf"
+        article.validate_bundle(EXAMPLE, source=pdf, destination=self.bundle)
+        parse_id = str(uuid4())
+        receipt = {"parse_id": parse_id, "source_sha256": self.entries[0]["sha256"]}
+        self.receipt.write_text(json.dumps(receipt))
+        (self.bundle / "out/pages/0001.png").unlink()
+        self.assertEqual(self.run_batch("--dry-run")["skipped"], 1)
+        self.request.assert_not_called()
+        self.assertTrue(pdf.exists())
+        self.assertTrue(self.bundle.exists())
+
+        manifest = json.loads((EXAMPLE / "receipt.json").read_bytes())["manifest_sha256"]
+        status = dict(self.source, **receipt, embedding_ready=False, manifest_sha256=manifest)
+        self.request.side_effect = [status, dict(status, embedding_ready=True)]
+        self.assertEqual(self.run_batch()["pending"], 1)
+        self.assertTrue(pdf.exists())
+        self.assertEqual(self.run_batch()["indexed"], 1)
+        self.assertFalse(pdf.exists())
+        self.assertFalse(self.bundle.exists())
+        self.assertEqual(self.run_batch()["skipped"], 1)
+        self.assertEqual(
+            self.request.call_args_list, [call("GET", f"content/articles/{parse_id}/status")] * 2
+        )
+        self.parser.assert_not_called()
+        self.assertFalse(self.indexed.exists())
+
+    def test_batch_parses_during_embedding_and_reports_jobs_in_manifest_order(self):
+        other = self.make_batch()
+        first_waiting, second_finished = Event(), Event()
+        ids = [str(uuid4()), str(uuid4())]
+        manifest = json.loads((EXAMPLE / "receipt.json").read_bytes())["manifest_sha256"]
+        completed = []
+        cleanup = semantic._cleanup_indexed
+        inspect_pdf = article._pdf
+
+        def check_thread(data):
+            self.assertIs(current_thread(), main_thread())
+            return inspect_pdf(data)
+
+        def parse(pdf, bundle, **kwargs):
+            if pdf.parent == other:
+                self.assertTrue(first_waiting.wait(timeout=5))
+                self.assert_no_completion()
+            return article.validate_bundle(EXAMPLE, source=pdf, destination=bundle)
+
+        def request(method, endpoint, data=None):
+            if method == "POST":
+                index = 0 if data["source"]["key"] == self.source["key"] else 1
+                return {"ready": True, "id": ids[index]}
+            self.assertEqual(method, "GET")
+            index = ids.index(endpoint.split("/")[-2])
+            if index == 0:
+                first_waiting.set()
+                self.assertTrue(second_finished.wait(timeout=5))
+            return dict(
+                self.entries[index]["source"],
+                parse_id=ids[index],
+                source_sha256=self.entries[index]["sha256"],
+                manifest_sha256=manifest,
+                embedding_ready=True,
+            )
+
+        def finish(job, source, status):
+            cleanup(job, source, status)
+            completed.append(status["parse_id"])
+            if job == other:
+                second_finished.set()
+
+        self.parser.side_effect = parse
+        self.request.side_effect = request
+        with (
+            patch.object(semantic, "_cleanup_indexed", finish),
+            patch.object(article, "_pdf", check_thread),
+        ):
+            result = self.run_batch("--allow-provider", wait=10)
+        self.assertEqual(completed, ids[::-1])
+        self.assertEqual([row["parse_id"] for row in result["jobs"]], ids)
+        self.assertEqual(result["indexed"], 2)
+        for job, parse_id in zip((self.job, other), ids):
+            self.assertEqual(json.loads((job / "indexed.json").read_bytes())["parse_id"], parse_id)
+            self.assertFalse((job / "input.pdf").exists())
+
+    def test_batch_skips_missing_dois_before_parse_and_at_server_without_waiting(self):
+        other = self.make_batch()
+        article.validate_bundle(EXAMPLE, source=other / "input.pdf", destination=other / "bundle")
+        zotero.check_source.side_effect = [zotero.MissingDOI(), None]
+        parse_id, paper_id = str(uuid4()), str(uuid4())
+        status = dict(
+            self.entries[1]["source"],
+            parse_id=parse_id,
+            paper_id=paper_id,
+            doi=None,
+            embedding_ready=False,
+            embedding_eligible=False,
+        )
+        self.request.side_effect = [{"ready": True, "id": parse_id}, status]
+        result = self.run_batch("--allow-provider", wait=10)
+        self.assertEqual((result["skipped"], result["pending"], result["failed"]), (2, 0, 0))
+        self.assertEqual([r["reason"] for r in result["jobs"]], ["missing_publication_doi"] * 2)
+        self.assertEqual(result["jobs"][1]["paper_id"], paper_id)
+        self.assertIsNone(result["jobs"][1]["doi"])
+        self.assertEqual(self.request.call_count, 2)
+        self.assertTrue(all(c.kwargs["require_doi"] for c in zotero.check_source.call_args_list))
+        self.parser.assert_not_called()
+        for job in (self.job, other):
+            self.assertTrue((job / "input.pdf").is_file())
+            self.assertFalse((job / "indexed.json").exists())
+            self.assertFalse(job.with_suffix(".indexed.json").exists())
+
+    def test_batch_status_failure_does_not_discard_failed_or_pending_jobs(self):
+        other = self.make_batch()
+        ids = [str(uuid4()), str(uuid4())]
+
+        def request(method, endpoint, data=None):
+            if method == "POST":
+                index = 0 if data["source"]["key"] == self.source["key"] else 1
+                return {"ready": True, "id": ids[index]}
+            if endpoint == f"content/articles/{ids[0]}/status":
+                raise OSError("status unavailable")
+            self.assertEqual(endpoint, f"content/articles/{ids[1]}/status")
+            return dict(self.entries[1]["source"], parse_id=ids[1], embedding_ready=False)
+
+        self.request.side_effect = request
+        self.parser.side_effect = lambda pdf, bundle, **kwargs: article.validate_bundle(
+            EXAMPLE, source=pdf, destination=bundle
+        )
+        result = self.run_batch("--allow-provider", exit_code=1)
+        self.assertEqual([row["status"] for row in result["jobs"]], ["failed", "pending"])
+        self.assertIn("status unavailable", result["jobs"][0]["error"])
+        self.assertEqual((result["failed"], result["pending"]), (1, 1))
+        for job in (self.job, other):
+            self.assertTrue((job / "bundle" / "receipt.json").is_file())
+            self.assertEqual((job / "input.pdf").read_bytes(), PDF.read_bytes())
+            self.assertFalse((job / "indexed.json").exists())
+            self.assertFalse(job.with_suffix(".indexed.json").exists())
+
+    def test_batch_continues_after_failure_reuses_pending_bundle_and_skips_indexed(self):
+        other = self.make_batch()
+        digest = self.entries[0]["sha256"]
+        manifest = json.loads((EXAMPLE / "receipt.json").read_bytes())["manifest_sha256"]
+
+        def parse(pdf, bundle, *, allow_provider, expected_sha256):
+            self.assertTrue(allow_provider)
+            self.assertEqual(expected_sha256, digest)
+            if pdf.parent == self.job:
+                raise ValueError("failed extraction")
+            return article.validate_bundle(EXAMPLE, source=pdf, destination=bundle)
+
+        self.parser.side_effect = parse
+        parse_id = str(uuid4())
+        upload = {"ready": True, "id": parse_id}
+        status = dict(
+            self.entries[1]["source"],
+            parse_id=parse_id,
+            source_sha256=digest,
+            manifest_sha256=manifest,
+            embedding_ready=False,
+        )
+        self.request.side_effect = [upload, status, upload, dict(status, embedding_ready=True)]
+        result = self.run_batch("--allow-provider", exit_code=1)
+        self.assertEqual([row["status"] for row in result["jobs"]], ["failed", "pending"])
+        self.assertIn("failed extraction", result["jobs"][0]["error"])
+        self.assertTrue((other / "bundle").exists())
+        result = self.run_batch(exit_code=1)
+        self.assertEqual((result["failed"], result["indexed"]), (1, 1))
+        self.assertFalse((other / "input.pdf").exists())
+        self.assertTrue(other.with_suffix(".indexed.json").exists())
+        result = self.run_batch("--dry-run")
+        self.assertEqual((result["ready"], result["skipped"]), (1, 1))
+        receipt = other / "indexed.json"
+        receipt.write_text(json.dumps({"parse_id": parse_id, "source_sha256": "0" * 64}))
+        result = self.run_batch("--dry-run", exit_code=1)
+        self.assertEqual((result["failed"], result["skipped"]), (1, 0))
+        self.assertEqual(self.parser.call_count, 2)
+        self.assertTrue((self.job / "input.pdf").is_file())
+        self.assert_no_completion()
+
     def assert_no_completion(self):
         self.assertFalse(self.parsed.exists())
         self.assertFalse(self.indexed.exists())
@@ -533,8 +924,9 @@ class ZoteroImportTests(unittest.TestCase):
         notice = {"source": self.source, "source_sha256": digest}
         ready = False
 
-        def parse(pdf, bundle, *, allow_provider):
+        def parse(pdf, bundle, *, allow_provider, expected_sha256=None):
             self.assertTrue(allow_provider)
+            self.assertIsNone(expected_sha256)
             self.assert_no_completion()
             return article.validate_bundle(EXAMPLE, source=pdf, destination=bundle)
 

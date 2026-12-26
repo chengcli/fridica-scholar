@@ -110,6 +110,7 @@ jobs:
           python -m unittest discover -s tests -p test_embedding.py -v
           python -m unittest discover -s tests -p test_semantic_client.py -v
           python -m unittest discover -s tests -p test_zotero.py -v
+          python -m unittest discover -s tests -p test_doi_agent.py -v
       - name: Validate Lightsail and worker systemd units against the installed CLI
         if: runner.os == 'Linux'
         run: |

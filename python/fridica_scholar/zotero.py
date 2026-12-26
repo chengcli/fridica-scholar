@@ -9,9 +9,14 @@ import tempfile
 from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 
+from . import _native
 from .article import _MAX_BYTES, _read
 
 JOBS = "fridica-scholar-jobs"
+
+
+class MissingDOI(ValueError):
+    """The live Zotero parent is ineligible for indexing."""
 
 
 def pending_job():
@@ -87,13 +92,22 @@ def _record(library, key):
     return data
 
 
-def check_source(source, pdf, *, expected_sha256=None):
-    """Verify identity and file contents without changing the exported sync version."""
+def validate_identity(source, *, allow_local=False):
+    """Check the library and keys without contacting the desktop API."""
     library = source["library"]
-    if source["manager"] != "zotero" or not re.fullmatch(r"(users|groups)/[1-9][0-9]*", library):
-        raise ValueError("The local check requires a Zotero user or group library.")
+    if source["manager"] != "zotero" or not (
+        re.fullmatch(r"(users|groups)/[1-9][0-9]*", library)
+        or (allow_local and re.fullmatch(r"local/[A-Za-z0-9]+", library))
+    ):
+        raise ValueError("Invalid Zotero library for this operation")
     if not all(re.fullmatch(r"[A-Z0-9]{8}", source[k]) for k in ("key", "attachment_key")):
         raise ValueError("Invalid Zotero item key")
+
+
+def check_source(source, pdf, *, expected_sha256=None, require_doi=False):
+    """Verify identity and file contents without changing the exported sync version."""
+    validate_identity(source)
+    library = source["library"]
     if pdf is None:
         raise ValueError("Supply --pdf to verify the Zotero attachment.")
     content = _read(Path(pdf), _MAX_BYTES)
@@ -122,6 +136,12 @@ def check_source(source, pdf, *, expected_sha256=None):
     # substitute, even if it happens to equal the local response's version.
     if "client_version" in source and source["client_version"] != local:
         raise ValueError("Zotero client version changed. Review and export the PDF again.")
+    if require_doi or "doi" in source:
+        doi = _native.publication_doi(parent.get("DOI") or "")
+        if not doi and ("doi_origin" not in source or "arxiv_doi" in source):
+            raise MissingDOI("Connect to Scholar and rescan the paper to resolve its DOI.")
+        if doi and "doi" in source and doi != source.get("arxiv_doi", source["doi"]):
+            raise ValueError("Zotero DOI changed. Review and export the PDF again.")
     return {
         "synced_version": source["version"],
         "local_api_version": local,

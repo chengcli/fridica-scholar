@@ -5,6 +5,7 @@ let panelSource;
 let session;
 let activePanel;
 let stopTagUpdates;
+let refreshBatchProgress;
 
 function install() {}
 function uninstall() {}
@@ -27,6 +28,7 @@ function watchPDFTags() {
         pending = true;
         try {
             await applyPDFTags(signal);
+            if (!signal.aborted) await refreshBatchProgress?.();
         }
         catch {
             // The profile or job directory may not be available during startup.
@@ -44,9 +46,11 @@ function watchPDFTags() {
 }
 
 async function startup({ id, rootURI }) {
-    Services.scriptloader.loadSubScriptWithOptions(rootURI + "scholar.js", {
-        target: this, ignoreCache: true,
-    });
+    for (const script of ["pdf-match.js", "scholar.js"]) {
+        Services.scriptloader.loadSubScriptWithOptions(rootURI + script, {
+            target: this, ignoreCache: true,
+        });
+    }
     panelSource = await Zotero.File.getResourceAsync(rootURI + "panel.xhtml");
     for (const window of Zotero.getMainWindows()) onMainWindowLoad({ window });
     for (const [target, l10nID] of [
@@ -78,6 +82,7 @@ async function startup({ id, rootURI }) {
 
 function shutdown() {
     stopTagUpdates?.();
+    refreshBatchProgress = null;
     for (const id of menuIDs) Zotero.MenuManager.unregisterMenu(id);
     for (const window of Zotero.getMainWindows()) onMainWindowUnload({ window });
     session = null;
@@ -91,6 +96,9 @@ function openPanel(window) {
     const [libraryID] = libraries;
     const library = libraryName(libraryID);
     const items = pane.getSelectedItems().filter(item => item.libraryID === libraryID && isPaper(item));
+    const collections = pane.getSelectedCollections?.() ?? [pane.getSelectedCollection?.()].filter(Boolean);
+    const collection = collections.length === 1 && collections[0].libraryID === libraryID
+        ? collections[0] : null;
     const doc = window.document;
     const template = new DOMParser().parseFromString(panelSource, "application/xhtml+xml");
     const panel = doc.importNode(template.documentElement, true);
@@ -101,14 +109,40 @@ function openPanel(window) {
         return node;
     };
     const controller = new window.AbortController();
-    const signal = () => window.AbortSignal.any([controller.signal, window.AbortSignal.timeout(30000)]);
-    const request = (method, path, body) => session.request(method, path, body, signal());
+    const signal = (ms = 30000) => window.AbortSignal.any([controller.signal, window.AbortSignal.timeout(ms)]);
+    const request = (method, path, body) => session.request(method, path, body,
+        signal(path === "papers/resolve-doi" ? 165000 : undefined));
     let papers = [];
     let authors = [];
     let draft;
     let offset = 0;
     let localIDs = [];
     const selected = new Set();
+
+    function showProgress(name, label, count, total) {
+        const bar = field(name + "-bar");
+        bar.max = total;
+        bar.value = count;
+        const caption = field(name + "-label");
+        const text = label + " " + count + " of " + total;
+        if (caption.textContent !== text) caption.textContent = text;
+        field(name + "-progress").hidden = false;
+    }
+
+    function workProgress(label, total) {
+        const update = count => showProgress("work", label + " ·", count, total);
+        update(0);
+        return update;
+    }
+
+    let progressRequest = 0;
+    async function refreshIndex() {
+        const id = ++progressRequest;
+        const progress = await latestBatchProgress(controller.signal).catch(() => null);
+        if (controller.signal.aborted || id !== progressRequest) return;
+        if (progress) showProgress("index", "Latest batch · Indexed", progress.indexed, progress.total);
+        else field("index-progress").hidden = true;
+    }
 
     async function run(action) {
         field("controls").disabled = true;
@@ -122,6 +156,7 @@ function openPanel(window) {
             field("status").textContent = error.message;
         }
         finally {
+            field("work-progress").hidden = true;
             field("controls").disabled = false;
         }
     }
@@ -196,13 +231,13 @@ function openPanel(window) {
         updateActions();
     }
 
-    function syncItems(parents) {
+    function syncItems(parents, onSynced, choices) {
         if (libraryName(libraryID) !== library) throw new Error("Library changed. Reopen Scholar.");
         return syncSelection(request, parents, payload => window.confirm(
             payload.title + " (" + payload.external.key + ")\n\n"
             + "Scholar has different collections or tags at the same Zotero version and time. "
             + "Replace Scholar's saved collections and tags with this Zotero copy?"
-        ));
+        ), onSynced, choices);
     }
 
     async function sync() {
@@ -216,6 +251,7 @@ function openPanel(window) {
     }
 
     const selectedPDFs = new Set();
+    let collectionBatch = false;
     function updateExportActions() {
         field("export").disabled = !session || !selectedPDFs.size;
         field("export-local").hidden = !!session;
@@ -225,29 +261,51 @@ function openPanel(window) {
     function closeExport() {
         field("pdf-export").hidden = true;
         field("pdfs").replaceChildren();
+        field("skipped").hidden = true;
+        field("skipped").replaceChildren();
         selectedPDFs.clear();
+        collectionBatch = false;
         updateExportActions();
     }
 
-    async function choosePDFs() {
+    async function choosePDFs(wholeCollection = false) {
         closeExport();
         field("jobs").hidden = true;
         field("jobs").value = "";
-        const choices = await pdfChoices(items, library);
-        if (!choices.length) return "No local stored PDFs found. Check the selection and file availability.";
+        field("batch-info").hidden = true;
+        field("batch").value = "";
+        const parents = wholeCollection ? collection.getChildItems().filter(isPaper) : items;
+        if (!parents.length) return "No papers in this collection.";
+        const skipped = field("skipped");
+        let skippedCount = 0;
+        const choices = await pdfChoices(parents, library, controller.signal, (item, reason) => {
+            skippedCount++;
+            skipped.append(element("li", (item.getField("title") || item.key) + " — " + reason));
+        }, workProgress("Checking PDFs", parents.length), session ? request : null);
+        if (controller.signal.aborted) return;
+        collectionBatch = wholeCollection;
+        skipped.hidden = !skippedCount;
+        field("pdfs").hidden = !choices.length;
         for (const pdf of choices) {
             const label = element("label", "");
             const checkbox = element("input", "");
             checkbox.type = "checkbox";
+            const indexed = pdf.parent.getTags().some(t => t.tag === "Indexed");
+            checkbox.checked = !(collectionBatch && indexed);
+            if (checkbox.checked) selectedPDFs.add(pdf);
             checkbox.onchange = () => {
                 if (checkbox.checked) selectedPDFs.add(pdf);
                 else selectedPDFs.delete(pdf);
                 updateExportActions();
             };
-            label.append(checkbox, pdf.label);
+            label.append(checkbox, pdf.label + " · Matched by " + pdf.match + (indexed ? " · Indexed" : ""));
             field("pdfs").append(label);
         }
+        updateExportActions();
         field("pdf-export").hidden = false;
+        const scope = collectionBatch ? collection.name : "Selection";
+        return scope + " — " + choices.length + " matched, " + skippedCount + " skipped."
+            + (collectionBatch ? " Indexed papers start unchecked." : "");
     }
 
     async function exportSelection(localOnly = false) {
@@ -262,16 +320,19 @@ function openPanel(window) {
             + "to private jobs in this profile? The PDFs stay local until you run the companion. "
             + "Scholar adds Indexed after the database confirms embedding.")) return;
 
-        const parents = new Map();
+        const parents = [];
         if (!localOnly) {
             for (const pdf of choices) {
-                const parent = await checkedPDFParent(pdf, controller.signal);
-                parents.set(parent.id, parent);
+                parents.push(await checkedPDFParent(pdf, controller.signal));
             }
             // Register every checked parent before the companion can see any new jobs.
             // Keep the selection for author linking independent of the checked PDFs.
             try {
-                await syncItems([...parents.values()]);
+                const progress = workProgress("Syncing metadata", parents.length);
+                await syncItems(parents, (count, paper) => {
+                    choices[count - 1] = bindPDFPaper(choices[count - 1], paper);
+                    progress(count);
+                }, choices);
             }
             catch (error) {
                 throw new Error(error.message + " No PDF jobs created. Earlier metadata changes may have been saved.");
@@ -281,16 +342,22 @@ function openPanel(window) {
         const folder = pdfJobsFolder();
         await IOUtils.makeDirectory(folder, { ignoreExisting: true, permissions: 0o700 });
         if (Zotero.File.pathToFile(folder).isSymlink()) throw new Error("Invalid Scholar jobs folder.");
-        const jobs = await exportPDFs(choices, folder, controller.signal);
+        const { jobs, manifest } = await exportPDFs(choices, folder, controller.signal,
+            collectionBatch || choices.length > 1, workProgress("Exporting PDFs", choices.length));
         closeExport();
         field("jobs").value = jobs.join("\n");
         field("jobs").hidden = false;
+        if (manifest) {
+            field("batch-info").hidden = false;
+            field("batch").value = manifest;
+            await refreshIndex();
+        }
         if (localOnly) return "Exported " + jobs.length + " local PDF job(s) without syncing metadata. "
             + "Connect and use Sync selection for the parent papers before importing.";
-        return "Synced " + parents.size + " parent item(s) and exported " + jobs.length
+        return "Synced " + parents.length + " parent item(s) and exported " + jobs.length
             + " local PDF job(s). If you consent to sharing the PDF "
-            + "with your Codex provider, run fridica-scholar import --allow-provider. "
-            + "For multiple pending jobs, append one quoted path from below.";
+            + "with your Codex provider, run fridica-scholar import "
+            + (manifest ? '--batch "<batch path>" ' : '"<job path>" ') + "--allow-provider.";
     }
 
     async function editLinks(status) {
@@ -488,6 +555,7 @@ function openPanel(window) {
     }
 
     function showSession() {
+        field("doi-info").hidden = !session;
         field("login").hidden = !!session;
         field("session").hidden = !session;
         field("endpoint").textContent = session?.server || "";
@@ -548,6 +616,11 @@ function openPanel(window) {
     button("sync", sync);
     field("choose-pdfs").hidden = !items.length;
     button("choose-pdfs", choosePDFs);
+    if (collection) {
+        field("collection-pdfs").hidden = false;
+        field("collection-pdfs").textContent = "Batch export “" + collection.name + "”…";
+        button("collection-pdfs", () => choosePDFs(true));
+    }
     button("cancel-export", closeExport);
     button("export", exportSelection);
     button("export-local", () => exportSelection(true));
@@ -576,10 +649,15 @@ function openPanel(window) {
     panel.addEventListener("close", () => {
         controller.abort();
         panel.remove();
-        if (activePanel === panel) activePanel = null;
+        if (activePanel === panel) {
+            activePanel = null;
+            refreshBatchProgress = null;
+        }
     }, { once: true });
     doc.documentElement.append(panel);
     panel.showModal();
     activePanel = panel;
+    refreshBatchProgress = refreshIndex;
+    refreshIndex();
     if (session) run(refresh);
 }

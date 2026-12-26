@@ -21,6 +21,7 @@ struct Source {
     attachment_key: String,
     version: i64,
     paper_id: Option<Uuid>,
+    doi: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -71,9 +72,10 @@ pub(super) async fn reserve(
         ));
     }
     let mut tx = grant.begin(&db).await?;
-    let paper: Uuid = sqlx::query_scalar(
-        "SELECT paper_id FROM scholar_external_items
-        WHERE manager=$1 AND library=$2 AND key=$3 FOR UPDATE",
+    let (paper, doi): (Uuid, Option<String>) = sqlx::query_as(
+        "SELECT i.paper_id, d.value FROM scholar_external_items i
+        LEFT JOIN scholar_paper_ids d ON d.paper_id=i.paper_id AND d.scheme='doi'
+        WHERE i.manager=$1 AND i.library=$2 AND i.key=$3 FOR UPDATE OF i",
     )
     .bind(&grant.manager)
     .bind(&grant.library)
@@ -81,7 +83,8 @@ pub(super) async fn reserve(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(Error::NotFound)?;
-    if source.paper_id.is_some_and(|id| id != paper) {
+    if source.paper_id.is_some_and(|id| id != paper) || (source.doi.is_some() && source.doi != doi)
+    {
         return Err(conflict());
     }
     sqlx::query(
@@ -344,13 +347,17 @@ pub(super) async fn status(
     // jobs::finish publishes a generation only after verifying full vector coverage.
     let status = sqlx::query_scalar(
         "SELECT jsonb_build_object(
-            'parse_id', p.id, 'manager', p.manager, 'library', p.library,
+            'parse_id', p.id, 'paper_id', p.paper_id, 'doi', d.value,
+            'manager', p.manager, 'library', p.library,
             'key', p.parent_key, 'attachment_key', p.attachment_key,
             'source_sha256', p.source_sha256, 'manifest_sha256', p.receipt->>'manifest_sha256',
+            'embedding_eligible', d.value IS NOT NULL,
             'embedding_ready', EXISTS (
                 SELECT FROM scholar_generations g
                 WHERE g.scope=p.scope AND g.parse_id=p.id AND g.ready))
-        FROM scholar_parses p WHERE p.scope=$1 AND p.id=$2 AND p.status='current'",
+        FROM scholar_parses p
+        LEFT JOIN scholar_paper_ids d ON d.paper_id=p.paper_id AND d.scheme='doi'
+        WHERE p.scope=$1 AND p.id=$2 AND p.status='current'",
     )
     .bind(&grant.scope)
     .bind(id)

@@ -6,7 +6,9 @@ use sqlx::{postgres::PgPoolOptions, types::Json, PgPool};
 use uuid::Uuid;
 
 mod authors;
+mod crossref;
 mod discovery;
+mod doi_agent;
 mod openalex;
 pub mod paragraphs;
 mod trajectory;
@@ -19,6 +21,7 @@ mod relations;
 mod semantic;
 pub use authors::{Author, AuthorInput, AuthorUpdate, Decision, Link, Status};
 pub use http::{router, serve, Access};
+pub use ingest::publication_doi;
 pub use relations::{Affiliation, AffiliationInput, Citation, CitationInput};
 
 #[derive(Debug, thiserror::Error)]

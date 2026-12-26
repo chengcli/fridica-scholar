@@ -87,16 +87,33 @@
       <button id="fs-disconnect">Disconnect</button>
     </div>
     <p role="status" aria-live="polite" id="fs-status"></p>
+    <div class="row" id="fs-work-progress" hidden="hidden">
+      <label for="fs-work-bar" id="fs-work-label"></label>
+      <progress id="fs-work-bar" class="grow" value="0" max="1"></progress>
+    </div>
+    <div class="row" id="fs-index-progress" hidden="hidden">
+      <label for="fs-index-bar" id="fs-index-label" aria-live="polite"></label>
+      <progress id="fs-index-bar" class="grow" value="0" max="1"></progress>
+    </div>
+    <label id="fs-batch-info" class="row" hidden="hidden">Batch path
+      <input id="fs-batch" class="grow" type="text" readonly="readonly" />
+    </label>
     <textarea id="fs-jobs" rows="3" readonly="readonly" hidden="hidden" aria-label="Exported Scholar job paths"></textarea>
+    <p id="fs-doi-info" hidden="hidden">During PDF scans, Scholar checks its database for missing DOIs.
+      It may automatically send the title, first author’s surname, year, journal and arXiv ID to
+      Codex for web research and verify results with Crossref or DataCite.
+      Only a confirmed sync saves matches in Scholar. Zotero DOI fields stay unchanged.</p>
     <div class="row">
       <button id="fs-choose-pdfs" hidden="hidden">Export selected PDFs…</button>
+      <button id="fs-collection-pdfs" hidden="hidden">Batch export collection…</button>
     </div>
     <section id="fs-pdf-export" hidden="hidden">
-      <p>Connect to Scholar to sync metadata for the parent papers of checked PDFs.
-        Each PDF stays in a private job folder in this profile until you run the companion.
-        Linked and unavailable PDFs are excluded.</p>
+      <p>Indexing requires a DOI. An arXiv DOI qualifies, but a bare arXiv ID does not.
+        Review one matching PDF per paper. Uncheck any paper to leave it out.
+        Only metadata syncs during export. PDFs stay local until you run the companion.</p>
       <p>Scholar adds <strong>Indexed</strong> to the parent item when the database confirms the embedding.</p>
       <div class="list" id="fs-pdfs"></div>
+      <ul class="list" id="fs-skipped" aria-label="Skipped papers" hidden="hidden"></ul>
       <div class="row">
         <button id="fs-export" disabled="disabled">Sync and export checked PDFs</button>
         <button id="fs-export-local" hidden="hidden" disabled="disabled">Export local copies only</button>

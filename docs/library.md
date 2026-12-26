@@ -119,6 +119,41 @@ is safe. A conflicting edit returns HTTP 409. Refresh and review the record
 before retrying. Author decisions are independent of mutable Zotero creator
 strings. No automatic author assignment or background library upload runs.
 
+## Automatic DOI lookup
+
+PostgreSQL holds the accepted DOI and UUID for each paper. During a connected
+[Zotero PDF scan](../plugins/zotero/README.md#how-the-plugin-matches-pdfs),
+the plugin asks Scholar to resolve missing or invalid DOIs. A valid DOI in
+Zotero, including an arXiv DOI, bypasses this lookup. The curator-only
+`POST /v1/papers/resolve-doi` endpoint checks the saved library mapping
+first. It can fill gaps in a saved citation from compatible Zotero fields.
+
+For unresolved papers, Scholar checks that the citation includes a first
+author's surname, a four-digit year and a title of at least three words
+and 15 letters or digits. It skips corrections and supplements. For eligible
+citations, the **Scholar server** automatically runs Codex CLI with a
+research sub-agent that uses live web search. This happens before you
+choose which PDFs to export. Codex receives only the title, first author's
+surname, year, journal and optional arXiv ID. PDFs, library and item keys,
+tags, notes and Scholar tokens stay out of the query.
+
+Scholar independently verifies each proposal. For a journal or proceedings
+article, the proposed DOI must be the only distinct match among the first
+five Crossref results for the full normalized title, first author's
+surname and year. For an arXiv DOI, DataCite must confirm that exact DOI
+and the same title, surname and year. The preview leaves PostgreSQL and
+Zotero unchanged. **Sync and export checked PDFs** saves the DOI for each
+checked match through the normal paper import. A later sync without a DOI
+preserves it.
+
+For web research, install `python3` and Codex CLI 0.180.0 on the POSIX
+server and put both on the Scholar service's `PATH`. Authenticate Codex
+as the service account. Check `codex --version` and `codex login status`
+with the same `HOME` or `CODEX_HOME` used by Scholar. The server runs
+one isolated, read-only Codex session at a time with a 120-second timeout.
+If the lookup is busy, unavailable or inconclusive, Zotero skips that paper.
+Saved DOI lookups and ordinary metadata sync work without Codex.
+
 ## Metadata and sync
 
 - Import a title plus a DOI, arXiv ID, ADS bibcode, OpenAlex work ID or external mapping. Scholar
@@ -156,6 +191,7 @@ records, 409 for conflicts and 400 or 422 for invalid inputs.
 | POST /authors | create_author(name, id=…, orcid=…, openalex_id=…, aliases=…) | Create or retry a profile |
 | PUT /authors/{id} | update_author(profile) | Replace profile fields with expected_revision |
 | POST /papers | import_paper(record) | Save selected metadata or sync a copy |
+| POST /papers/resolve-doi | HTTP only | Preview a missing DOI for a reference manager item as a curator |
 | GET /papers/{id} | paper(id) | Load all link states, copies and versions |
 | POST /papers/query | papers(**filters) | Query confirmed authors and metadata |
 | PUT /papers/{paper}/authors/{author} | set_authorship(paper, author, status, expected_revision=…, evidence=…) | Review or suggest a link |

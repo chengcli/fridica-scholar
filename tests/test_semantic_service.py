@@ -147,9 +147,13 @@ class SemanticServiceTests(ServiceFixture):
                 self.writer.upload(EXAMPLE, {**SOURCE, "key": "MISSING"})
             with self.rejected(409):
                 self.writer.upload(EXAMPLE, {**SOURCE, "paper_id": str(uuid.uuid4())})
+            with self.rejected(409):
+                self.writer.upload(EXAMPLE, {**SOURCE, "paper_id": paper, "doi": "10.1000/other"})
 
             uploaded = self.writer.upload(
-                EXAMPLE, {**SOURCE, "paper_id": paper}, pdf=EXAMPLE / "input.pdf"
+                EXAMPLE,
+                {**SOURCE, "paper_id": paper, "doi": "10.1000/study"},
+                pdf=EXAMPLE / "input.pdf",
             )
             self.assertTrue(uploaded["ready"])
             self.assertEqual(uploaded["paper_id"], paper)
@@ -379,6 +383,71 @@ class SemanticServiceTests(ServiceFixture):
             self.assertEqual(json.loads((job / "source.json").read_bytes()), SOURCE)
 
     @PGVECTOR
+    def test_existing_parse_becomes_eligible_when_publication_doi_is_added(self):
+        self.sql("CREATE EXTENSION vector")
+        encoder = load_encoder("baseline", dimensions=64)
+        with self.server(self.grants) as url:
+            self.clients(url)
+            paper = {"title": "Preprint", "external": ITEM}
+            paper_id = self.metadata.import_paper(paper)["id"]
+            parse = self.writer.upload(EXAMPLE, SOURCE)["id"]
+            path = f"content/articles/{parse}/status"
+            status = self.reader._request("GET", path)
+            self.assertFalse(status["embedding_eligible"])
+            self.assertEqual((status["paper_id"], status["doi"]), (paper_id, None))
+            self.assertIsNone(self.worker.work_once(encoder))
+            (hit,) = self.reader.search("Ntotal")["results"]
+            self.assertEqual((hit["paper_id"], hit["doi"]), (paper_id, None))
+
+            paper.update(arxiv_id="2501.12345", external={**ITEM, "version": 2})
+            self.metadata.import_paper(paper)
+            self.assertFalse(self.reader._request("GET", path)["embedding_eligible"])
+            self.assertIsNone(self.worker.work_once(encoder))
+
+            paper.update(doi="10.48550/arXiv.2501.12345")
+            self.assertEqual(self.metadata.import_paper(paper)["id"], paper_id)
+            status = self.reader._request("GET", path)
+            self.assertTrue(status["embedding_eligible"])
+            job = self.worker.work_once(encoder)
+            for result in (status, job):
+                self.assertEqual(result["parse_id"], parse)
+                self.assertEqual(result["paper_id"], paper_id)
+                self.assertEqual(result["doi"], "10.48550/arxiv.2501.12345")
+            self.assertEqual(self.metadata.paper(job["paper_id"])["doi"], job["doi"])
+            paper.update(doi="https://doi.org/10.1000/Study", external={**ITEM, "version": 3})
+            self.assertEqual(self.metadata.import_paper(paper)["id"], paper_id)
+            status = self.reader._request("GET", path)
+            self.assertEqual(status["doi"], "10.1000/study")
+            self.assertTrue(status["embedding_ready"])
+            self.assertIsNone(self.worker.work_once(encoder))
+
+    @PGVECTOR
+    def test_missing_doi_blocks_inflight_work_but_preserves_committed_vectors(self):
+        self.sql("CREATE EXTENSION vector")
+        encoder = load_encoder("baseline", dimensions=64)
+        with self.server(self.grants) as url:
+            self.clients(url)
+            self.seed()
+            parse = self.writer.upload(EXAMPLE, SOURCE)["id"]
+            self.worker.work_once(encoder)
+            second = load_encoder("baseline", dimensions=128)
+            claim = self.worker._request("POST", "content/claim", {"profile": second.profile})
+            prefix = "content/jobs/" + claim["lease"]
+            self.sql("DELETE FROM scholar_paper_ids WHERE scheme='doi'")
+            with self.rejected(409):
+                self.worker._artifact(prefix, 0)
+            with self.rejected(409):
+                self.worker._request(
+                    "PUT",
+                    prefix + "/vectors",
+                    {"vectors": [{"unit_id": "article", "vector": second.query("one")}]},
+                )
+            status = self.reader._request("GET", f"content/articles/{parse}/status")
+            self.assertFalse(status["embedding_eligible"])
+            self.assertTrue(status["embedding_ready"])
+            self.assertIsNone(self.reader.search("Ntotal", encoder=encoder)["fallback"])
+
+    @PGVECTOR
     def test_embedding_status_tracks_only_current_committed_generations(self):
         self.sql("CREATE EXTENSION vector")
         encoder = load_encoder("baseline", dimensions=64)
@@ -390,9 +459,12 @@ class SemanticServiceTests(ServiceFixture):
             path = f"content/articles/{uploaded['id']}/status"
             expected = {
                 "parse_id": uploaded["id"],
+                "paper_id": uploaded["paper_id"],
+                "doi": "10.1000/study",
                 **{k: SOURCE[k] for k in ("manager", "library", "key", "attachment_key")},
                 "source_sha256": json.loads(MANIFEST)["source_sha256"],
                 "manifest_sha256": hashlib.sha256(MANIFEST).hexdigest(),
+                "embedding_eligible": True,
                 "embedding_ready": False,
             }
             self.assertEqual(self.writer._request("GET", path), expected)
@@ -430,7 +502,8 @@ class SemanticServiceTests(ServiceFixture):
             self.assertIsNone(result["fallback"])
             self.assertTrue(result["reranked"])
             (hit,) = result["results"]
-            self.assertEqual((hit["paper_id"], hit["match_type"]), (paper, "hybrid"))
+            self.assertEqual((hit["paper_id"], hit["doi"]), (paper, "10.1000/study"))
+            self.assertEqual(hit["match_type"], "hybrid")
             self.assertIn("rerank_score", hit)
             self.assertTrue(all(e["parse_id"] == old for e in hit["evidence"]))
             self.assertEqual(self.other.search("Equator", encoder=encoder)["results"], [])

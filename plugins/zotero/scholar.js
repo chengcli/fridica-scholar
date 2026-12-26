@@ -87,6 +87,10 @@ function isPaper(item) {
     return item && !item.deleted && item.isRegularItem();
 }
 
+function extraArxiv(item) {
+    return /^arxiv:[ \t]*(\S+)/im.exec(item.getField("extra"))?.[1];
+}
+
 // The portable version belongs to Zotero Sync. Zotero 10's local API exposes
 // a separate per-client counter, including for edits that have not synced.
 function pdfSource(parent, attachment, library) {
@@ -118,23 +122,136 @@ async function localPDF(parentID, attachmentID, library) {
     const stat = await IOUtils.stat(path);
     if (stat.type !== "regular" || !stat.size) return null;
     const source = pdfSource(parent, attachment, library);
+    const doi = publicationDOI(parent.getField("DOI"));
+    const identity = pdfIdentity(parent, doi);
     return {
-        parent, attachmentID, source, path,
+        parent, attachmentID, source, path, identity, doi,
         label: [parent.getField("title"), attachment.getField("title"), attachment.attachmentFilename,
             "application/pdf", attachment.key].filter(Boolean).join(" · "),
-        revision: JSON.stringify([source, parent.version, parent.clientVersion,
+        revision: JSON.stringify([source, identity, parent.getField("DOI"), parent.version, parent.clientVersion,
             parent.dateModified, attachment.dateModified,
             path, stat.size, stat.lastModified]),
     };
 }
 
-async function pdfChoices(items, library) {
+// Preview a suggestion without syncing collection membership or private fields.
+function doiHint(item) {
+    const { title, year, journal, contributors, external } = itemPayload(item);
+    const { manager, library, key, version } = external;
+    return { title, year, journal, arxiv_id: pdfIdentity(item).arxiv || undefined,
+        contributors: contributors.slice(0, 1),
+        external: { manager, library, key, version } };
+}
+
+function doiProvider(origin, doi) {
+    if (origin === "library") return "Scholar";
+    if (origin === "crossref" && !pdfArxiv(doi)) return "Crossref";
+    if (origin === "datacite" && pdfArxiv(doi)) return "DataCite";
+    return "";
+}
+
+function verifiedOrigin(source) {
+    if (!pdfJobUUID(source.paper_id) || !doiProvider(source.doi_origin, source.doi)
+        || !source.doi || publicationDOI(source.doi) !== source.doi) return false;
+    if (source.arxiv_doi === undefined) return true;
+    return source.doi_origin === "library" && !pdfArxiv(source.doi)
+        && !!pdfArxiv(source.arxiv_doi) && publicationDOI(source.arxiv_doi) === source.arxiv_doi;
+}
+
+async function pdfChoices(items, library, signal, onSkipped, onProgress, request) {
     const choices = [];
+    const seen = new Set();
     for (const item of items.filter(isPaper)) {
+        if (signal?.aborted) break;
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+        const raw = item.getField("DOI");
+        const local = publicationDOI(raw);
+        let reason = "No local stored PDF";
+        let suggestion;
         for (const id of item.getAttachments()) {
+            if (signal?.aborted) return [];
             const pdf = await localPDF(item.id, id, library).catch(() => null);
-            if (pdf) choices.push(pdf);
+            if (!pdf) continue;
+            if (!pdf.identity.title) {
+                reason = "Missing Zotero title";
+                break;
+            }
+            if (!local && !suggestion) {
+                if (!request) {
+                    reason = "Missing or invalid DOI";
+                    break;
+                }
+                let hint;
+                try {
+                    hint = doiHint(item);
+                }
+                catch {
+                    reason = "Invalid or conflicting Zotero identifiers";
+                    break;
+                }
+                try {
+                    suggestion = await request("POST", "papers/resolve-doi", hint);
+                }
+                catch {
+                    reason = "Scholar DOI lookup unavailable";
+                    break;
+                }
+                if (signal?.aborted) return [];
+                if (!isPaper(item) || item.getField("DOI") !== raw
+                    || JSON.stringify(hint) !== JSON.stringify(doiHint(item))) {
+                    reason = "Zotero item changed during DOI lookup";
+                    break;
+                }
+                const arxiv = pdfArxiv(suggestion?.doi);
+                if (!suggestion?.doi || publicationDOI(suggestion.doi) !== suggestion.doi
+                    || !doiProvider(suggestion.origin, suggestion.doi)
+                    || (arxiv && hint.arxiv_id && arxiv !== hint.arxiv_id)
+                    || ((suggestion.origin === "library" || suggestion.paper_id != null)
+                        && !pdfJobUUID(suggestion.paper_id))) {
+                    reason = "No unique DOI found";
+                    break;
+                }
+                suggestion = { ...suggestion, hint: JSON.stringify(hint) };
+            }
+            if (suggestion) {
+                if (pdf.parent.getField("DOI") !== raw || suggestion.hint !== JSON.stringify(doiHint(pdf.parent))) {
+                    reason = "Zotero item changed during DOI lookup";
+                    break;
+                }
+                pdf.doi = suggestion.doi;
+                pdf.identity = pdfIdentity(pdf.parent, pdf.doi);
+                pdf.suggestion = suggestion;
+                pdf.label += " · " + doiProvider(suggestion.origin, pdf.doi) + " DOI " + pdf.doi;
+            }
+            let sha256, text;
+            try {
+                sha256 = await IOUtils.computeHexDigest(pdf.path, "sha256");
+                if (signal?.aborted) return [];
+                // Zotero's local reader does not index or upload the PDF.
+                text = (await Zotero.PDFWorker.getFullText(id, 1)).text;
+            }
+            catch {
+                reason = "Could not read the first page";
+                continue;
+            }
+            if (signal?.aborted) return [];
+            if (typeof text !== "string" || !text.trim()) {
+                reason = "No first-page text";
+                continue;
+            }
+            const printedDOIs = [];
+            const match = matchPDF(pdf.identity, text, printedDOIs);
+            if (!match) {
+                reason = "No matching identifier or title";
+                continue;
+            }
+            choices.push({ ...pdf, sha256, match, printedDOIs });
+            reason = "";
+            break;
         }
+        if (reason) onSkipped?.(item, reason);
+        onProgress?.(seen.size);
     }
     return choices;
 }
@@ -145,33 +262,78 @@ function pdfJobsFolder() {
 
 async function checkedPDFParent(pdf, signal) {
     const current = await localPDF(pdf.parent.id, pdf.attachmentID, pdf.source.library).catch(() => null);
-    if (signal.aborted || current?.revision !== pdf.revision) {
+    if (signal.aborted || !current || current.revision !== pdf.revision
+        || (!current.doi && !pdf.suggestion)
+        || (pdf.suggestion && pdf.suggestion.hint !== JSON.stringify(doiHint(current.parent)))) {
         throw new Error("PDF export stopped. Review the latest Zotero items again.");
     }
     return current.parent;
 }
 
-async function exportPDFs(choices, folder, signal) {
+function bindPDFPaper(pdf, paper) {
+    const { manager, library, key } = pdf.source;
+    const doi = publicationDOI(paper.doi);
+    const arxiv = pdfArxiv(pdf.doi);
+    // Scholar may already know the journal DOI for this exact preprint.
+    const published = !pdf.suggestion && arxiv && !pdfArxiv(doi) && pdfArxiv(paper.arxiv_id) === arxiv;
+    if (!pdfJobUUID(paper.id) || !pdf.doi || !doi || (doi !== pdf.doi && !published)
+        || (published && pdf.printedDOIs.some(printed => printed !== doi))
+        || (arxiv && paper.arxiv_id && pdfArxiv(paper.arxiv_id) !== arxiv)
+        || (pdf.suggestion?.paper_id && pdf.suggestion.paper_id !== paper.id)
+        || !Array.isArray(paper.external_items) || !paper.external_items.some(copy =>
+            copy?.manager === manager && copy.library === library && copy.key === key)) {
+        throw new Error("Scholar did not confirm the paper ID, DOI and Zotero item for " + key + ".");
+    }
+    const source = { ...pdf.source, paper_id: paper.id };
+    if (published) {
+        source.doi_origin = "library";
+        source.arxiv_doi = pdf.doi;
+    }
+    return { ...pdf, doi, source };
+}
+
+async function exportPDFs(choices, folder, signal, batch = false, onProgress) {
     const created = [];
+    const entries = [];
+    let manifest;
     try {
         for (const pdf of choices) {
             await checkedPDFParent(pdf, signal);
-            const job = PathUtils.join(folder, "scholar-" + crypto.randomUUID());
+            const name = "scholar-" + crypto.randomUUID();
+            const job = PathUtils.join(folder, name);
             await IOUtils.makeDirectory(job, { createAncestors: false, ignoreExisting: false, permissions: 0o700 });
             created.push(job);
             const input = PathUtils.join(job, "input.pdf");
             await IOUtils.copy(pdf.path, input, { noOverwrite: true });
             await IOUtils.setPermissions(input, 0o600);
+            if (await IOUtils.computeHexDigest(input, "sha256") !== pdf.sha256) throw new Error();
             await checkedPDFParent(pdf, signal);
             const binding = PathUtils.join(job, "source.json");
-            await IOUtils.writeUTF8(binding, JSON.stringify(pdf.source), { mode: "create" });
+            const source = { ...pdf.source, doi: pdf.doi };
+            if (pdf.suggestion) {
+                source.doi_origin = pdf.suggestion.origin;
+                if (!verifiedOrigin(source)) throw new Error();
+            }
+            await IOUtils.writeUTF8(binding, JSON.stringify(source), { mode: "create" });
             await IOUtils.setPermissions(binding, 0o600);
             await checkedPDFParent(pdf, signal);
+            entries.push({ job: name, source, sha256: pdf.sha256 });
+            onProgress?.(entries.length);
         }
-        return created;
+        if (batch) {
+            const path = PathUtils.join(folder, "batch-" + crypto.randomUUID() + ".json");
+            const data = JSON.stringify({ format: "scholar.zotero-batch/1", jobs: entries });
+            await IOUtils.writeUTF8(path, data, { mode: "create" });
+            manifest = path;
+            await IOUtils.setPermissions(path, 0o600);
+            if (signal.aborted) throw new Error();
+        }
+        return { jobs: created, manifest };
     }
     catch {
-        const cleanup = await Promise.allSettled(created.map(job => IOUtils.remove(job, { recursive: true })));
+        const removals = created.map(job => IOUtils.remove(job, { recursive: true }));
+        if (manifest) removals.push(IOUtils.remove(manifest));
+        const cleanup = await Promise.allSettled(removals);
         if (cleanup.some(result => result.status === "rejected")) {
             throw new Error("PDF export failed. Check the destination for incomplete job folders.");
         }
@@ -181,10 +343,10 @@ async function exportPDFs(choices, folder, signal) {
 
 // The companion writes an atomic notice after indexing. Only the plugin
 // resolves the current Zotero item, checks the local bytes and saves tags.
-async function readJobJSON(path) {
+async function readJobJSON(path, limit = 16384) {
     if (Zotero.File.pathToFile(path).isSymlink()) return null;
     const stat = await IOUtils.stat(path);
-    if (stat.type !== "regular" || !stat.size || stat.size > 16384) return null;
+    if (stat.type !== "regular" || !stat.size || stat.size > limit) return null;
     return IOUtils.readJSON(path);
 }
 
@@ -193,13 +355,88 @@ function samePDFSource(a, b) {
         && Object.keys(a).every(key => a[key] === b[key]);
 }
 
-function matchesLivePDF(source, current) {
+function pdfJobUUID(value) {
+    return typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
+}
+
+function validPDFBatch(data) {
+    if (data?.format !== "scholar.zotero-batch/1" || !Array.isArray(data.jobs) || !data.jobs.length) return false;
+    const jobs = new Set();
+    const parents = new Set();
+    for (const entry of data.jobs) {
+        const source = entry?.source;
+        if (typeof entry?.job !== "string" || !entry.job.startsWith("scholar-")
+            || !pdfJobUUID(entry.job.slice(8)) || typeof entry.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(entry.sha256)
+            || source?.manager !== "zotero" || !Number.isSafeInteger(source.version) || source.version < 0
+            || ("paper_id" in source && !pdfJobUUID(source.paper_id))
+            || ("doi" in source && (!source.doi || source.doi !== publicationDOI(source.doi)))
+            || (("doi_origin" in source || "arxiv_doi" in source) && !verifiedOrigin(source))
+            || ("client_version" in source && (!Number.isSafeInteger(source.client_version) || source.client_version < 0))
+            || typeof source.library !== "string" || !/^(?:(?:users|groups)\/[1-9][0-9]*|local\/[A-Za-z0-9]+)$/.test(source.library)
+            || ![source.key, source.attachment_key].every(k => typeof k === "string" && /^[A-Z0-9]{8}$/.test(k))) {
+            return false;
+        }
+        const parent = source.library + "/" + source.key;
+        if (jobs.has(entry.job) || parents.has(parent)) return false;
+        jobs.add(entry.job);
+        parents.add(parent);
+    }
+    return true;
+}
+
+// The plugin consumes tag notices, but indexed.json stays with the job.
+// Only inspect the small local receipts, never the PDFs or parse bundles.
+async function latestBatchProgress(signal) {
+    const folder = pdfJobsFolder();
+    if (signal?.aborted || Zotero.File.pathToFile(folder).isSymlink()) return null;
+    const batches = [];
+    for (const path of await IOUtils.getChildren(folder, { ignoreAbsent: true })) {
+        if (signal?.aborted) return null;
+        const name = PathUtils.filename(path);
+        if (!name.startsWith("batch-") || !name.endsWith(".json") || !pdfJobUUID(name.slice(6, -5))
+            || path !== PathUtils.join(folder, name) || Zotero.File.pathToFile(path).isSymlink()) continue;
+        const stat = await IOUtils.stat(path).catch(() => null);
+        if (stat?.type === "regular") batches.push({ path, modified: stat.lastModified });
+    }
+    for (const batch of batches.sort((a, b) => b.modified - a.modified)) {
+        if (signal?.aborted) return null;
+        const data = await readJobJSON(batch.path, 16 * 1024 * 1024).catch(() => null);
+        if (!validPDFBatch(data)) continue;
+
+        let indexed = 0;
+        for (const entry of data.jobs) {
+            if (signal?.aborted) return null;
+            const job = PathUtils.join(folder, entry.job);
+            try {
+                if (Zotero.File.pathToFile(job).isSymlink()) continue;
+                const receipt = await readJobJSON(PathUtils.join(job, "indexed.json"));
+                if (receipt?.source_sha256 !== entry.sha256 || !pdfJobUUID(receipt.parse_id)) continue;
+                const source = await readJobJSON(PathUtils.join(job, "source.json"));
+                if (samePDFSource(source, entry.source)) indexed++;
+            }
+            catch {
+                // Missing, unreadable or incomplete receipts are still pending.
+            }
+        }
+        return { indexed, total: data.jobs.length };
+    }
+    return null;
+}
+
+function matchesLivePDF(source, current, currentDOI) {
     if (!current || !Number.isSafeInteger(source.version) || source.version < 0) return false;
+    // The notice and source.json must agree on paper_id. Zotero itself has no Scholar ID.
+    const { paper_id, doi, doi_origin, arxiv_doi, ...zotero } = source;
+    if (paper_id !== undefined && !pdfJobUUID(paper_id)) return false;
+    if ((doi_origin !== undefined || arxiv_doi !== undefined) && !verifiedOrigin(source)) return false;
+    if (arxiv_doi !== undefined && arxiv_doi !== currentDOI) return false;
+    // Legacy jobs only captured the Zotero attachment, without the parent's DOI.
+    if (!arxiv_doi && doi !== undefined && (!doi || doi !== currentDOI) && !(doi_origin && !currentDOI)) return false;
     // Zotero Sync can advance the server version during parsing without a local edit.
     if (source.client_version != null && current.version > source.version) {
-        return samePDFSource({ ...source, version: current.version }, current);
+        zotero.version = current.version;
     }
-    return samePDFSource(source, current);
+    return samePDFSource(zotero, current);
 }
 
 async function tagPDFJob(job, path, signal) {
@@ -216,7 +453,7 @@ async function tagPDFJob(job, path, signal) {
     const attachment = await Zotero.Items.getByLibraryAndKeyAsync(libraryID, source.attachment_key);
     if (!isPaper(paper) || !attachment || !paper.isEditable() || paper.hasChanged()) return;
     const pdf = await localPDF(paper.id, attachment.id, source.library);
-    if (!matchesLivePDF(source, pdf?.source)) return;
+    if (!matchesLivePDF(source, pdf?.source, pdf?.doi)) return;
     if (await IOUtils.computeHexDigest(pdf.path, "sha256") !== notice.source_sha256) return;
     const current = await localPDF(paper.id, attachment.id, source.library);
     if (signal?.aborted || current?.revision !== pdf.revision
@@ -254,12 +491,29 @@ function itemPayload(item) {
     const year = Number(item.getField("year"));
     const extra = item.getField("extra");
     // Never upload Extra itself. Only extract explicitly labelled identifiers.
-    const arxiv = /^arxiv:[ \t]*(\S+)/im.exec(extra)?.[1];
+    const rawDOI = item.getField("DOI");
+    const identifier = parseDOI(rawDOI);
+    let arxiv = extraArxiv(item);
+    const archive = /^arxiv$/i.test(item.getField("repository")) && item.getField("archiveID");
+    if (archive) {
+        const id = pdfArxiv(archive);
+        if (!id || (arxiv && pdfArxiv(arxiv) !== id)) {
+            throw new Error("Review the arXiv identifiers on this Zotero item.");
+        }
+        const revision = /v\d+$/i.exec(archive.trim())?.[0].toLowerCase();
+        if (revision || !arxiv) arxiv = id + (revision || "");
+    }
+    if (identifier?.arxiv) {
+        if (arxiv && pdfArxiv(arxiv) !== pdfArxiv(identifier.arxiv)) {
+            throw new Error("The arXiv DOI and identifier disagree. Review the Zotero item.");
+        }
+        if (!arxiv || !/v\d+$/i.test(arxiv)) arxiv = identifier.arxiv;
+    }
     const bibcode = /^(?:ads )?bibcode:[ \t]*(\S+)/im.exec(extra)?.[1];
     return {
         title,
         year: Number.isInteger(year) && year > 0 && year <= 9999 ? year : undefined,
-        doi: item.getField("DOI") || undefined,
+        doi: identifier?.arxiv ? identifier.doi : rawDOI || undefined,
         journal: item.getField("publicationTitle") || undefined,
         bibcode,
         arxiv_id: arxiv,
@@ -282,11 +536,14 @@ function itemPayload(item) {
     };
 }
 
-async function syncSelection(request, items, confirmMembership) {
+async function syncSelection(request, items, confirmMembership, onSynced, choices) {
     // Validate the entire selection before the first network write.
     const payloads = items.map(itemPayload);
+    for (const [index, pdf] of (choices ?? []).entries()) {
+        if (pdf.suggestion) payloads[index].doi = pdf.doi;
+    }
     const papers = new Map();
-    for (const payload of payloads) {
+    for (const [index, payload] of payloads.entries()) {
         let paper;
         try {
             paper = await request("POST", "papers", payload);
@@ -299,7 +556,8 @@ async function syncSelection(request, items, confirmMembership) {
             });
         }
         if (!paper?.id) throw new Error("Scholar did not return a paper ID for " + payload.external.key + ".");
-        papers.set(paper.id, paper); // multiple Zotero copies may resolve to one paper
+        onSynced?.(index + 1, paper); // report each Zotero copy before deduplicating
+        papers.set(paper.id, paper);
     }
     return Array.from(papers.values());
 }

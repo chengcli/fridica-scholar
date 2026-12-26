@@ -5,6 +5,19 @@ supplies a PDF, a parser produces a versioned article, and a separate
 local worker builds the index. You can replace the encoder without parsing
 again or retrieving the original PDF. Existing metadata clients keep working.
 
+New embeddings require a DOI on the Scholar paper. A published DOI or
+an explicit arXiv DOI such as `10.48550/arXiv.2501.12345` qualifies.
+A bare arXiv ID does not qualify. During connected Zotero scans,
+Scholar checks PostgreSQL for missing DOIs before automatically sending
+eligible citations to a [server-side Codex lookup](../library.md#automatic-doi-lookup).
+Crossref or DataCite must verify the result. This preview runs before PDF
+selection and sends no PDF content. Confirming the export saves the DOI
+in Scholar and leaves the Zotero DOI field unchanged.
+
+Independent parsing, uploads and lexical search still work without a DOI.
+Adding the DOI to an existing record makes its current parse eligible on
+the next worker poll. Previously committed embeddings are preserved.
+
 ```mermaid
 flowchart LR
     Z["Zotero export or another manager"] --> P["Codex CLI with local tools"]
@@ -27,9 +40,10 @@ fridica-scholar validate docs/p4/example --pdf docs/p4/example/input.pdf
 ```
 
 Follow [server setup](storage.md) once. In the [Zotero plugin](../../plugins/zotero/README.md#export-selected-pdfs),
-connect to the same Scholar server and use **Sync and export checked PDFs**
-for one stored PDF. The plugin syncs the parent metadata before creating
-the local job. Keep Zotero open with
+connect to the same Scholar server and open **Export selected PDFs…**.
+Review the first-page match and use **Sync and export checked PDFs**.
+The plugin syncs the parent metadata before creating the local job.
+Keep Zotero open with
 the local API enabled for personal accounts and groups. Set `SCHOLAR_URL`
 to the private endpoint and `SCHOLAR_CONTENT_TOKEN` to the library's
 **content curator** token. Arrange for a worker to process the upload.
@@ -48,14 +62,25 @@ With one pending job in a standard Zotero profile, run the following command.
 fridica-scholar import --allow-provider
 ```
 
-For multiple pending jobs or a custom profile, pass one quoted job path
-after `import`. The companion validates the parse, uploads it
+For a [collection batch](../../plugins/zotero/README.md#batch-export-a-collection),
+set `BATCH` to the batch path shown by the plugin. Verify the files with
+`fridica-scholar import --batch "$BATCH" --dry-run`. If approved for all
+listed papers, run `fridica-scholar import --batch "$BATCH" --allow-provider`.
+The Mac or other workstation parses one PDF at a time. The server queues
+each upload for embedding while the companion starts the next paper.
+Up to two uploads can await confirmation concurrently. The companion
+leaves unrelated jobs alone and reports results in batch order.
+For a single job in a custom profile or among multiple pending jobs, pass
+one quoted job path after `import`. The companion validates the parse, uploads it
 and waits up to 900 seconds for a committed embedding. Use `--wait 0` to
 return immediately. If still pending, run `fridica-scholar import` again to
 reuse the bundle. Once indexing is confirmed, the companion signals Zotero
 to add **Indexed**, removes the verified parse and deletes the job's exported
 `input.pdf` copy. The original Zotero attachment, binding and indexing receipt
 remain intact. Pending or failed imports keep the local files for retry.
+If a required DOI is missing at import, the companion reports
+`missing_publication_doi` and keeps the files. Connect to Scholar, rescan
+the parent and confirm the new export. The local dry run checks files only.
 
 ### Check and review each step
 
@@ -83,8 +108,16 @@ fridica-scholar upload "$JOB/bundle" --source "$JOB/source.json" --pdf "$JOB/inp
 
 Keep the returned parse `id` for deletion. The client sends the manifest,
 receipt, verified page PNGs and source binding. The original PDF stays local.
-An optional `paper_id` in the binding checks the parent mapping. Another
-manager can provide the same fields after importing the parent external item.
+Connected Zotero exports bind the job to a `paper_id` and canonical `doi`.
+The companion rejects a conflicting live DOI. For a DOI supplied by Scholar,
+the local `doi_origin` records `library`, `crossref` or `datacite` and Zotero
+can keep its DOI field blank. If Zotero has an arXiv DOI and Scholar already
+knows the corresponding journal DOI, the binding uses the journal DOI and
+keeps `arxiv_doi` locally to check the original Zotero value. The server
+checks the UUID and DOI against the parent before accepting a new upload.
+Update the server and companion before installing the new plugin.
+Other managers and older jobs can omit either field. The server always
+resolves the parent and uses its stored DOI for indexing.
 
 ```json
 {"manager":"zotero","library":"groups/42","key":"ABC12345","attachment_key":"ATTACH01","version":2}
@@ -218,7 +251,7 @@ from fridica_scholar.semantic import SemanticLibrary
 library = SemanticLibrary()
 result = library.search("cloud fraction", encoder="baseline", limit=5)
 for hit in result["results"]:
-    print(hit["paper_id"], hit["title"], hit["evidence"])
+    print(hit["paper_id"], hit["doi"], hit["title"], hit["evidence"])
 ```
 
 - The server applies the grant and paper filters before ranking. Confirmed

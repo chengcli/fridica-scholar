@@ -55,17 +55,20 @@ review the latest state before trying again.
 
 1. Select regular parent items in one library and open **Tools → Scholar
    authors…**. Connect to the Scholar server you will use for import.
-2. Choose **Export selected PDFs…** and check individual attachments. Review
-   the parent title, attachment title, filename and key to distinguish the
-   article from preprints and supplements. Only stored PDFs already available
-   locally appear. The plugin skips linked files and never requests a download.
+2. Choose **Export selected PDFs…**. This starts [automatic DOI lookup](#how-the-plugin-matches-pdfs)
+   for papers missing a valid DOI. Review the preselected match for each
+   paper and uncheck any paper you want to leave out. The list shows the
+   filename, attachment key and reason for each match.
 3. Choose **Sync and export checked PDFs** and confirm. The plugin sends
    [metadata](#metadata-sent-to-scholar) once per parent with a checked PDF.
-   You can skip **Sync selection**. After all parents sync, the plugin creates
+   You can skip **Sync selection**. The plugin checks that Scholar returned
+   a paper UUID with the expected DOI, library and Zotero item key for each
+   parent. After all parents sync, the plugin creates
    a private `fridica-scholar-jobs/scholar-<uuid>` folder inside your Zotero
-   profile for each PDF. It saves the copy as `input.pdf` and the Zotero
-   identifiers and attachment versions in `source.json`. The panel shows
-   each job path.
+   profile for each PDF. It saves the copy as `input.pdf` and records the
+   canonical DOI, Scholar `paper_id`, Zotero identifiers and attachment
+   versions in `source.json`.
+   The panel shows each job path.
 4. Keep Zotero open and enable its local API for account and group libraries.
    Follow [companion setup](../../docs/p4/README.md#parse-and-upload).
    Set `SCHOLAR_URL` and the library's **content curator** token in
@@ -74,7 +77,8 @@ review the latest state before trying again.
    is available or run one after upload.
 5. With one pending job, run the command below only if the Codex provider
    may receive the article and Scholar may store the parse and page images.
-   If more than one job is pending, supply one quoted job path after `import`.
+   If more than one job is pending, supply a quoted job path after `import`
+   or [use the batch path](#batch-export-a-collection).
 
 ```sh
 fridica-scholar import --allow-provider
@@ -84,15 +88,16 @@ If a sync fails or you decline a conflict prompt, the plugin creates no jobs
 for that batch. Earlier metadata updates may already be saved. Resolve the
 issue, review the checked PDFs and retry.
 
-While disconnected, **Export local copies only** creates jobs without
-sending metadata. Before importing those jobs, connect and use **Sync
-selection** on the parent papers.
+While disconnected, **Export local copies only** saves the DOI locally
+without sending metadata or recording a Scholar `paper_id`. Before importing those
+jobs, connect and use **Sync selection** on the parent papers.
 
 The plugin checks for completion every five seconds and on restart. Once
-the database confirms a complete embedding, the plugin verifies the current
-attachment and PDF before adding **Indexed** to the editable parent.
-Existing tags are preserved. Sync the selection again to update tag filters
-in Scholar. If the attachment changes, export a fresh copy.
+the database confirms a complete embedding, the plugin checks the attachment,
+PDF and saved DOI before adding **Indexed** to the editable parent. Older
+jobs without a saved DOI still use the attachment and PDF checks. Existing
+tags are preserved. Sync the selection again to update tag filters in
+Scholar. If the DOI or attachment changes, export a fresh copy.
 
 The companion waits up to 15 minutes after upload. If the worker is still
 busy, run `fridica-scholar import` again to reuse the validated parse.
@@ -100,6 +105,86 @@ After indexing, the companion removes the verified parse, page images and
 exported `input.pdf` copy. Your original Zotero attachment is unchanged.
 The binding and indexing receipt stay in the private job folder. Keep that
 folder until Zotero adds **Indexed**.
+
+### How the plugin matches PDFs
+
+An explicit DOI in Zotero's **DOI** field lets the plugin check PDFs
+directly, even when disconnected. An arXiv DOI such as
+`10.48550/arXiv.2501.12345` counts. A bare arXiv ID such as `2501.12345`
+can help identify a paper but does not qualify by itself.
+
+If the DOI is missing or invalid, a connected selection or collection scan
+automatically asks Scholar for a DOI **before you review the list**. Scholar
+checks PostgreSQL first. If no DOI is saved, the server can send a
+[limited citation](#metadata-sent-to-scholar) to a Codex research sub-agent
+for live web search. Scholar independently checks the proposed DOI against
+Crossref for published articles or DataCite for arXiv papers. See the
+[server requirements and verification rules](../../docs/library.md#automatic-doi-lookup).
+
+The list shows each suggested DOI and its source. The preview is read-only.
+Confirm **Sync and export checked PDFs** to save checked matches in Scholar.
+Zotero's DOI field stays unchanged. If Scholar already has a journal DOI for
+the same arXiv paper, the export uses that DOI and keeps the paper's UUID.
+Ambiguous, conflicting or unavailable results are skipped. You can still
+use **Sync selection** for metadata-only papers.
+
+The plugin reads the first page of each local stored PDF with Zotero's PDF
+worker. It looks for a matching DOI, arXiv ID or distinctive full title in
+the article header. It ignores case, punctuation and line wrapping in titles.
+A conflicting identifier rules out a match. The plugin skips linked files,
+missing files and notices such as supplementary material. It never requests
+a download. An attachment's name alone cannot establish a match.
+
+The first match wins, even if multiple PDFs match. If no PDF matches, the
+paper appears in the skipped list and no job or metadata sync is created
+for it. Scanned pages, damaged text and unusual title layouts may need
+manual review. Check the source paper and add a searchable copy or correct
+the metadata before retrying. The matching step runs locally before export.
+
+## Batch export a collection
+
+1. Click **Astrophysics** in Zotero's left sidebar, open **Tools → Scholar
+   authors…** and connect to Scholar. No row selection is needed.
+2. Choose **Batch export “Astrophysics”…**. The plugin scans the papers
+   directly in that collection, including rows outside the current search.
+   [DOI lookup](#how-the-plugin-matches-pdfs) runs during the scan, including
+   for **Indexed** papers. These start unchecked. You can check one to process
+   it again. Other collections work the same way.
+3. Review the matches and skipped papers, then confirm **Sync and export
+   checked PDFs**. Copy the **Batch path**. A multi-paper export from a
+   row selection also produces a batch path.
+4. With the [companion configured](../../docs/p4/README.md#parse-and-upload),
+   paste the path between the quotes below. The dry run checks the exported
+   files locally. It needs no token and makes no requests.
+
+```sh
+BATCH='/path/to/fridica-scholar-jobs/batch-<uuid>.json'
+fridica-scholar import --batch "$BATCH" --dry-run
+```
+
+If the configured Codex provider may receive **all** checked PDFs and the
+Scholar server may store their contents, run the following command.
+
+```sh
+fridica-scholar import --batch "$BATCH" --allow-provider
+```
+
+Keep Zotero and the private connection open. One local parser works through
+the batch. As soon as it uploads a paper, it can start the next PDF while
+the GPU worker embeds the previous paper. The companion tracks up to two
+uploads at once. Each PDF copy remains on disk until its own embedding is
+confirmed.
+
+The panel shows progress as it checks papers, syncs metadata and exports
+PDFs. The **Latest batch** bar counts indexing receipts and refreshes every
+five seconds. You can close the panel and reopen it to see the current count.
+It measures completed papers, so it can stay still while a long paper parses.
+
+The final JSON reports each job in batch order and includes totals. A failed
+paper leaves the others free to continue and sets a nonzero exit code. Repeat
+the same command to skip completed jobs and reuse valid parses. A pending
+job has already uploaded and may still be waiting for the worker. Review
+partial parses before retrying. Keep the batch file and job folders together.
 
 ## Discover and review publications
 
@@ -149,11 +234,21 @@ locally appear separately. They are read-only and never imported automatically.
 
 ## Metadata sent to Scholar
 
+For a missing or invalid DOI, the plugin sends Scholar the title, year,
+journal, first author, available arXiv ID, manager, library, parent key and
+version. The preview excludes tags, collections, notes, attachments and
+other authors. Only the title, first author's surname, year, journal and
+optional arXiv ID go to Codex for web research. Scholar checks the public
+citation with Crossref or the proposed arXiv DOI with DataCite. No Scholar
+tokens, Zotero keys or PDFs accompany those external requests.
+
 Both **Sync selection** and **Sync and export checked PDFs** send the same
 fields. Each request includes a title, available year, journal, DOI and explicitly
-labelled arXiv or bibcode values in Extra. It also sends names from creators
-whose role is author, the item's key, version, UTC modification timestamp,
-collection keys and tag names. Scholar uses these names for local suggestions.
+labelled arXiv or bibcode values in Extra. For an arXiv DOI the plugin
+sends the stable DOI and keeps the revision in the arXiv ID. A confirmed
+PDF export includes any DOI found during the scan. Sync also sends author
+names, the item's key, version, UTC modification timestamp, collection
+keys and tag names. Scholar uses these names for local suggestions.
 The plugin omits files, abstracts, notes, other creator roles, internal
 creator IDs and the rest of Extra.
 
@@ -182,12 +277,14 @@ Check that the tag and year filters narrow the result, the selection opens in
 Zotero, unlinking updates the next search and native collection membership
 stays unchanged. Disable the plugin and verify that both menu commands disappear.
 
-For a batch check, select two new papers with stored PDFs and a third with a
-linked PDF. Connect and open **Export selected PDFs…**. Only the two stored
-PDFs should appear, both unchecked. Check both, cancel once, then choose
+For a batch check, add two new papers with matching stored PDFs and a third
+with a mismatched PDF to a collection. Attach a second copy of the first
+paper and a wrong PDF to the second paper. Connect and open the collection
+batch. Expect two preselected matches and one skipped paper. Cancel once, then choose
 **Sync and export checked PDFs** and confirm. Verify that both parent papers
 are in Scholar and the third is absent. Check that each copy matches the
-chosen file and the binding contains no path or token.
+chosen file, the `paper_id` in both `source.json` and the batch manifest
+matches Scholar, and the binding contains no path or token.
 Check that export requires no folder selection. Import a test bundle and
 verify the tags remain unchanged before the worker starts. After it finishes,
 verify **Indexed** is the only new tag, the original PDF is intact and the

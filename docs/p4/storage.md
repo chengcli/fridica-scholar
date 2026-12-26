@@ -6,6 +6,39 @@ tables, figure descriptions, layout, rendered pages and embeddings are
 durable in PostgreSQL. Treat the database, dumps and exported job directories
 as complete copies of the papers.
 
+## Resolve an article UUID to its DOI
+
+Use `paper_id` for the article. A paper keeps its UUID across reimports,
+new PDF versions and model changes. A `parse_id` identifies a particular
+parsed copy in its library. Every vector references that copy.
+
+The unique keys on `scholar_paper_ids` associate a DOI with one paper UUID.
+An explicit arXiv DOI qualifies for indexing. For example, Scholar stores
+`10.48550/arXiv.2501.12345v2` as `10.48550/arxiv.2501.12345` and keeps
+the revision separately. A bare arXiv ID can help identify the paper but
+does not supply a DOI. When a journal DOI supersedes a preprint DOI, the
+paper retains its UUID and arXiv identifier.
+
+The DOI may be absent for a metadata record or older parse. Look it up with
+`Library.paper(paper_id)["doi"]` on an authenticated library client.
+Article status, worker completion and semantic search also report the pair.
+An [automatic DOI lookup](../library.md#automatic-doi-lookup) only previews
+a result. A confirmed sync stores it and makes the existing parse eligible
+for the next worker poll.
+
+For a database check, set the psql variable `paper_id` to the UUID and run
+
+```sql
+SELECT id AS paper_id, doi
+FROM scholar_records
+WHERE id = :'paper_id'::uuid;
+```
+
+For a current parse UUID, request `GET /v1/content/articles/{parse_id}/status`
+with the library's reader or content curator token. The API checks the
+library scope and returns `parse_id`, `paper_id`, `doi`, `embedding_eligible`
+and `embedding_ready` alongside the attachment details.
+
 ## Enable on the server
 
 Use the wheel and server from this checkout. Back up an existing library
@@ -96,9 +129,10 @@ with lease identifiers, credentials, page contents or vectors.
 ## Stored records and API lifecycle
 
 1. **Reserve** with `POST /v1/content/uploads`. The server resolves the exact
-   external parent in the authorized library. It checks the optional paper UUID
-   and attachment version. A matching source and receipt reuse the current
-   parse. Different bytes at the same version require resolution in the manager.
+   external parent in the authorized library. It checks the attachment
+   version and any supplied paper UUID and DOI. A matching source and receipt
+   reuse the current parse. Different bytes at the same version require
+   resolution in the manager.
 2. **Stage** exact bytes in `scholar_parts` using
    `PUT /v1/content/uploads/{id}/{page}/{part}`. JSON carries base64 of
    512 KiB chunks, numbered from zero. Page zero is the UTF-8 manifest.

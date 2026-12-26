@@ -16,9 +16,18 @@ local model. The private server stores accepted articles and vectors in
 PostgreSQL. Ordinary metadata sync continues to exclude PDFs.
 
 After [setting up the plugin and content access](plugins/zotero/README.md#export-selected-pdfs),
-connect to Scholar and choose **Sync and export checked PDFs** for one
-stored PDF. The plugin registers its parent paper automatically. If Codex
-may process this paper, run `fridica-scholar import --allow-provider`. The plugin adds
+connect to Scholar and choose **Export selected PDFs…**. Indexing accepts
+published DOIs and explicit arXiv DOIs. For missing DOIs, Scholar checks
+PostgreSQL first. During the scan it can automatically send a
+[limited citation to Codex for web research](docs/library.md#automatic-doi-lookup)
+and verify the result with Crossref or DataCite. The plugin checks the first
+page and selects one matching PDF per paper. Confirm **Sync and export
+checked PDFs** to save the metadata and DOI in Scholar. Zotero's DOI
+field stays unchanged. Papers without a DOI can still sync metadata.
+
+For one pending job, run `fridica-scholar import --allow-provider` if Codex
+may process it. For [a collection](plugins/zotero/README.md#batch-export-a-collection),
+use `fridica-scholar import --batch "$BATCH" --allow-provider`. The plugin adds
 `Indexed` to the parent after the database confirms the embedding. Use
 `fridica-scholar semantic-search` for indexed papers and `fridica-scholar search`
 for literature discovery.

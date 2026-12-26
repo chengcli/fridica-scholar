@@ -45,7 +45,8 @@ function plugin(fetch) {
         Groups: { getGroupIDFromLibraryID: () => 162 },
         Collections: { get: id => id === 42 && { key: "ZXCVBNM4" } },
     };
-    const context = vm.createContext({ Zotero, fetch, URL, crypto });
+    const context = vm.createContext({ Zotero, fetch, URL, crypto, TextEncoder });
+    vm.runInContext(source("pdf-match.js"), context);
     vm.runInContext(source("scholar.js"), context);
     return context;
 }
@@ -63,13 +64,34 @@ function pdfFixture(count = 1) {
     const items = [...parents, ...attachments];
     context.Zotero.Items = { getAsync: async id => items.find(item => item.id === id) };
     context.Zotero.File = { pathToFile: () => ({ isSymlink: () => false, parent: { isSymlink: () => false } }) };
-    context.PathUtils = path.posix;
+    const pages = new Map();
+    const reads = [];
+    context.Zotero.PDFWorker = {
+        async getFullText(id, limit) {
+            reads.push([id, limit]);
+            const text = pages.get(id) ?? "DOI: 10.1234/x";
+            if (text instanceof Error) throw text;
+            return { text };
+        },
+    };
+    context.PathUtils = { ...path.posix, filename: path.posix.basename };
     const calls = [];
-    context.IOUtils = { stat: async () => ({ type: "regular", size: 500, lastModified: 120 }) };
+    const digests = new Map();
+    context.IOUtils = {
+        stat: async () => ({ type: "regular", size: 500, lastModified: 120 }),
+        computeHexDigest: async (path, algorithm) => {
+            assert.equal(algorithm, "sha256");
+            const copy = calls.find(([name, , destination]) => name === "copy" && destination === path);
+            return digests.get(copy?.[1] || path) ?? "a".repeat(64);
+        },
+    };
     for (const name of ["makeDirectory", "copy", "setPermissions", "writeUTF8", "remove"]) {
         context.IOUtils[name] = async (...args) => calls.push(wire([name, ...args]));
     }
-    return { context, parents, parent: parents[0], first: attachments[0], second: attachments[1], calls };
+    return {
+        context, parents, attachments, calls, reads, pages, digests,
+        parent: parents[0], first: attachments[0], second: attachments[1],
+    };
 }
 
 test("PDF export omits linked, unavailable, trashed, moved and non-PDF attachments", async () => {
@@ -77,7 +99,7 @@ test("PDF export omits linked, unavailable, trashed, moved and non-PDF attachmen
         { getFilePathAsync: async () => false }, { deleted: true }, { libraryID: 2 },
         { parentItemID: 100 }, { isPDFAttachment: () => false }, {},
     ]) {
-        const { context, parent, first, second, calls } = pdfFixture();
+        const { context, parent, first, second, calls, reads } = pdfFixture();
         let linkedReads = 0;
         first.isStoredFileAttachment = () => false;
         first.getFilePathAsync = async () => { linkedReads++; };
@@ -85,11 +107,21 @@ test("PDF export omits linked, unavailable, trashed, moved and non-PDF attachmen
         Object.assign(second, change);
         assert.equal((await context.pdfChoices([parent, second], "users/25")).length, 0);
         assert.equal(linkedReads, 0);
+        assert.deepEqual(reads, []);
         assert.deepEqual(calls, []);
     }
 });
 
-async function pdfPanel(count = 1, respond = body => Response.json({ id: body.external.key, authors: [] })) {
+test("even a lone PDF with a matching filename and attachment title must match on content", async () => {
+    const { context, parent, first, pages, reads } = pdfFixture();
+    parent.getAttachments = () => [first.id];
+    first.attachmentFilename = parent.getField("title") + ".pdf";
+    pages.set(first.id, "An unrelated article\nDOI: 10.1234/other");
+    assert.equal((await context.pdfChoices([parent], "users/25")).length, 0);
+    assert.deepEqual(reads, [[first.id, 1]]);
+});
+
+function pdfPanel(count = 1, { collection = false, respond, resolve } = {}) {
     const fixture = pdfFixture(count);
     const { context, parents } = fixture;
     const makeNode = () => ({
@@ -97,50 +129,436 @@ async function pdfPanel(count = 1, respond = body => Response.json({ id: body.ex
         append(...nodes) { this.children.push(...nodes); },
         replaceChildren(...nodes) { this.children = nodes; },
     });
-    const fields = Object.fromEntries([...source("panel.xhtml").matchAll(/id="(fs-[^"]+)"/g)]
-        .map(([, id]) => ["#" + id, makeNode()]));
-    const panel = { querySelector: id => fields[id], addEventListener() {}, showModal() {} };
     context.DOMParser = class { parseFromString() { return {}; } };
     context.Zotero.Collections.getByLibrary = () => [];
     const answers = [];
     const posts = [];
+    const lookups = [];
+    const requests = [];
+    const papers = new Map();
     context.fetch = async (url, options) => {
+        requests.push(url);
         if (url === "https://scholar.test/v1/authors" && options.method === "GET") return Response.json([]);
-        assert.equal(url, "https://scholar.test/v1/papers");
         assert.equal(options.method, "POST");
         const body = JSON.parse(options.body);
+        if (url === "https://scholar.test/v1/papers/resolve-doi") {
+            assert.equal(options.headers.Authorization, "Bearer metadata");
+            lookups.push(body);
+            return resolve ? resolve(body, options.signal)
+                : Response.json({ doi: null, paper_id: null, origin: "unresolved" });
+        }
+        assert.equal(url, "https://scholar.test/v1/papers");
         posts.push(body);
-        return respond(body);
+        const doi = body.doi?.toLowerCase().replace(/^https:\/\/doi\.org\//, "") ?? null;
+        const key = doi || body.external.key;
+        if (!papers.has(key)) papers.set(key, { id: crypto.randomUUID(), doi, external_items: [], authors: [] });
+        const paper = papers.get(key);
+        if (!paper.external_items.some(item => item.key === body.external.key)) paper.external_items.push(body.external);
+        return respond ? respond(body, paper) : Response.json(paper);
     };
     vm.runInContext(source("bootstrap.js"), context);
-    context.openPanel({
+    const window = {
         AbortController, AbortSignal, confirm: () => answers.shift(),
-        ZoteroPane: { getSelectedLibraryID: () => 1, getSelectedItems: () => parents },
-        document: { importNode: () => panel, createElementNS: makeNode, documentElement: makeNode() },
-    });
-    await fields["#fs-choose-pdfs"].onclick();
+        ZoteroPane: {
+            getSelectedLibraryID: () => 1,
+            getSelectedItems: () => collection ? [] : parents,
+            getSelectedCollections: () => collection ? [{
+                id: 42, libraryID: 1, name: "Astrophysics", getChildItems: () => parents,
+            }] : [],
+        },
+        document: { createElementNS: makeNode, documentElement: makeNode() },
+    };
+    function open() {
+        const fields = Object.fromEntries([...source("panel.xhtml").matchAll(/id="(fs-[^"]+)"/g)]
+            .map(([, id]) => ["#" + id, makeNode()]));
+        const panel = new EventTarget();
+        panel.querySelector = id => fields[id];
+        panel.showModal = panel.remove = () => {};
+        panel.close = () => panel.dispatchEvent(new Event("close"));
+        window.document.importNode = () => panel;
+        context.openPanel(window);
+        return fields;
+    }
+    const fields = open();
+    const choose = () => fields["#fs-choose-pdfs"].onclick();
     async function connect() {
         fields["#fs-server"].value = "https://scholar.test";
         fields["#fs-token"].value = "metadata";
         await fields["#fs-connect"].onclick();
         assert.equal(fields["#fs-session"].hidden, false);
     }
-    function check(...indexes) {
-        for (const index of indexes) {
-            const [box] = fields["#fs-pdfs"].children[index].children;
-            box.checked = true;
-            box.onchange();
-        }
+    function uncheck(index) {
+        const [box] = fields["#fs-pdfs"].children[index].children;
+        assert.equal(box.checked, true);
+        box.checked = false;
+        box.onchange();
     }
-    return { ...fixture, fields, check, connect, answers, posts };
+    return { ...fixture, fields, open, choose, uncheck, connect, answers, posts, lookups, requests, papers };
 }
 
-test("only explicitly checked PDFs export after local confirmation, with a minimal binding", async () => {
-    const { parent, calls, fields, check, answers, posts } = await pdfPanel();
+test("an offline scan skips a missing DOI but manual metadata sync can still proceed", async () => {
+    const { parent, choose, connect, fields, posts, reads, pages, calls } = pdfPanel();
+    const original = parent.getField;
+    parent.getField = key => key === "DOI" ? "" : original(key);
+    pages.set(30, "arXiv:2210.12345v1");
+    await choose();
+    assert.deepEqual(reads, []);
+    assert.match(fields["#fs-skipped"].children[0].textContent, /DOI/);
     assert.equal(fields["#fs-export-local"].disabled, true);
+    await connect();
+    assert.equal(fields["#fs-export"].disabled, true);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(posts, []);
+    await fields["#fs-sync"].onclick();
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].doi, undefined);
+    assert.equal(posts[0].arxiv_id, "2210.12345v2");
+});
+
+function doiPanel({ collection = false, count = 1, resolve, respond } = {}) {
+    const panel = pdfPanel(count, {
+        collection, respond,
+        resolve: resolve ?? (() => Response.json({ doi: "10.1234/x", origin: "crossref", paper_id: null })),
+    });
+    const { parent, fields, choose } = panel;
+    const metadata = { title: "Cloud cover by latitude on hot Jupiters", DOI: "" };
+    const original = parent.getField;
+    const writes = [];
+    Object.assign(parent, {
+        getField: name => metadata[name] ?? original(name),
+        isEditable: () => true,
+        hasChanged: () => false,
+        setField: (name, value) => writes.push([name, value]),
+        saveTx: async () => writes.push("saved"),
+    });
+    const scan = collection ? () => fields["#fs-collection-pdfs"].onclick() : choose;
+    return { ...panel, metadata, writes, scan };
+}
+
+test("connected scans resolve missing DOIs through Scholar and sync only after consent", async () => {
+    for (const origin of ["crossref", "library"]) {
+        const paperID = crypto.randomUUID();
+        const panel = doiPanel({
+            collection: origin === "library",
+            resolve: () => Response.json({ doi: "10.1234/x", origin, paper_id: origin === "library" ? paperID : null }),
+        });
+        const { context, parent, fields, answers, lookups, writes, calls, posts, pages, papers } = panel;
+        if (origin === "library") {
+            papers.set("10.1234/x", { id: paperID, doi: "10.1234/x", external_items: [], authors: [] });
+        }
+        pages.set(30, "DOI: 10.1234/unrelated");
+        const payload = wire(context.itemPayload(parent));
+        await panel.connect();
+        await panel.scan();
+        assert.deepEqual(lookups, [{
+            title: payload.title, year: payload.year, journal: payload.journal, arxiv_id: "2210.12345",
+            contributors: [payload.contributors[0]],
+            external: { manager: "zotero", library: "users/25", key: parent.key, version: parent.version },
+        }]);
+        assert.deepEqual(panel.reads, [[30, 1], [31, 1]]);
+        assert.equal(fields["#fs-pdfs"].children.length, 1);
+        assert.match(fields["#fs-pdfs"].children[0].children[1], /PDFKEY31/);
+        answers.push(false, true);
+        await fields["#fs-export"].onclick();
+        assert.deepEqual(posts, []);
+        assert.deepEqual(calls, []);
+        await fields["#fs-export"].onclick();
+        assert.deepEqual(posts, [{ ...payload, doi: "10.1234/x" }]);
+        const [, , json] = calls.find(([name, file]) => name === "writeUTF8" && file.endsWith("/source.json"));
+        const binding = JSON.parse(json);
+        assert.equal(binding.attachment_key, "PDFKEY31");
+        assert.equal(binding.doi, "10.1234/x");
+        assert.equal(binding.doi_origin, origin);
+        assert.equal(binding.paper_id, papers.get(binding.doi).id);
+        assert.ok(panel.requests.every(url => new URL(url).origin === "https://scholar.test"));
+        assert.deepEqual(writes, []);
+        assert.equal(parent.getField("DOI"), payload.doi ?? "");
+    }
+});
+
+test("DataCite suggestions match the preprint ID even alongside a journal DOI", async () => {
+    const doi = "10.48550/arxiv.2210.12345";
+    for (const hasHint of [true, false]) {
+        const p = doiPanel({
+            resolve: () => Response.json({ doi, origin: "datacite", paper_id: null }),
+        });
+        if (!hasHint) p.metadata.extra = "";
+        p.pages.set(30, p.metadata.title + "\narXiv:2210.12346");
+        p.pages.set(31, "arXiv:2210.12345v1\nDOI: 10.1234/journal");
+        await p.connect();
+        await p.scan();
+        assert.equal(p.lookups[0].arxiv_id, hasHint ? "2210.12345" : undefined);
+        assert.deepEqual(p.reads, [[30, 1], [31, 1]]);
+        assert.match(p.fields["#fs-pdfs"].children[0].children[1], /PDFKEY31.*DataCite.*Matched by arXiv ID/);
+        assert.deepEqual(p.posts, []);
+        p.answers.push(true);
+        await p.fields["#fs-export"].onclick();
+        assert.equal(p.posts[0].doi, doi);
+        assert.equal(p.posts[0].arxiv_id, hasHint ? "2210.12345v2" : undefined);
+        const source = JSON.parse(p.calls.find(([name]) => name === "writeUTF8")[2]);
+        assert.equal(source.doi, doi);
+        assert.equal(source.doi_origin, "datacite");
+        assert.equal(source.paper_id, p.papers.get(doi).id);
+        assert.deepEqual(p.writes, []);
+    }
+});
+
+test("reject registry mismatches and conflicting arXiv IDs", async () => {
+    for (const [origin, doi] of [
+        ["datacite", "10.1234/x"], ["datacite", "10.48550/arxiv.2210.12346"],
+        ["crossref", "10.48550/arxiv.2210.12345"],
+    ]) {
+        const p = doiPanel({ resolve: () => Response.json({ doi, origin, paper_id: null }) });
+        await p.connect();
+        await p.scan();
+        assert.equal(p.fields["#fs-skipped"].children.length, 1);
+        assert.deepEqual(p.reads, []);
+        assert.deepEqual(p.posts, []);
+        assert.deepEqual(p.writes, []);
+    }
+});
+
+function arxivPanel(options) {
+    const panel = doiPanel(options);
+    panel.metadata.DOI = "https://doi.org/10.48550/arXiv.2501.12345v2";
+    panel.metadata.extra = "";
+    panel.pages.set(30, "arXiv:2501.12345v2\nDOI: 10.1234/journal");
+    return panel;
+}
+
+test("an explicit arXiv DOI exports directly and keeps the versioned ID in Scholar metadata", async () => {
+    for (const connected of [false, true]) {
+        const p = arxivPanel();
+        const original = p.metadata.DOI;
+        if (connected) await p.connect();
+        await p.scan();
+        assert.deepEqual(p.lookups, []);
+        assert.match(p.fields["#fs-pdfs"].children[0].children[1], /Matched by arXiv ID/);
+        p.answers.push(true);
+        await p.fields[connected ? "#fs-export" : "#fs-export-local"].onclick();
+        const source = JSON.parse(p.calls.find(([name]) => name === "writeUTF8")[2]);
+        assert.equal(source.doi, "10.48550/arxiv.2501.12345");
+        assert.equal(source.arxiv_doi, undefined);
+        assert.equal(source.doi_origin, undefined);
+        if (connected) {
+            assert.equal(p.posts[0].doi, source.doi);
+            assert.equal(p.posts[0].arxiv_id, "2501.12345v2");
+            assert.equal(source.paper_id, p.papers.get(source.doi).id);
+        }
+        else assert.deepEqual(p.requests, []);
+        assert.deepEqual(p.writes, []);
+        assert.equal(p.parent.getField("DOI"), original);
+    }
+});
+
+test("native arXiv archive IDs identify the same paper during lookup and sync", async () => {
+    const p = doiPanel();
+    Object.assign(p.metadata, { extra: "", repository: "arXiv", archiveID: "arXiv:2210.12345v3" });
+    p.pages.set(30, "arXiv:2210.12345v3");
+    await p.connect();
+    await p.scan();
+    assert.equal(p.lookups[0].arxiv_id, "2210.12345");
+    p.answers.push(true);
+    await p.fields["#fs-export"].onclick();
+    assert.equal(p.posts[0].arxiv_id, "2210.12345v3");
+    p.metadata.extra = "arXiv: 2201.00001";
+    assert.throws(() => p.context.itemPayload(p.parent), /arXiv/);
+});
+
+test("arXiv metadata preserves explicit revisions and rejects conflicting Extra before sync", async () => {
+    const p = arxivPanel();
+    p.metadata.extra = "arXiv: 2501.12345";
+    assert.equal(p.context.itemPayload(p.parent).arxiv_id, "2501.12345v2");
+    p.metadata.extra = "arXiv: 2501.12345v4";
+    assert.equal(p.context.itemPayload(p.parent).arxiv_id, "2501.12345v4");
+    p.metadata.extra = "arXiv: 2201.00001v3";
+    await p.connect();
+    await p.scan();
+    p.answers.push(true);
+    await p.fields["#fs-export"].onclick();
+    assert.equal(p.fields["#fs-status"].className, "error");
+    assert.deepEqual(p.posts, []);
+    assert.deepEqual(p.calls, []);
+});
+
+test("a journal DOI replaces a preprint DOI only for the same server-confirmed arXiv identity", async () => {
+    for (const arxiv_id of ["2501.12345", "2501.12346", null]) {
+        const id = crypto.randomUUID();
+        const p = arxivPanel({
+            respond: (_, paper) => Response.json({ ...paper, id, arxiv_id, doi: "10.1234/journal" }),
+        });
+        await p.connect();
+        await p.scan();
+        p.answers.push(true);
+        await p.fields["#fs-export"].onclick();
+        assert.deepEqual(p.lookups, []);
+        assert.equal(p.posts[0].doi, "10.48550/arxiv.2501.12345");
+        if (arxiv_id !== "2501.12345") {
+            assert.equal(p.fields["#fs-status"].className, "error");
+            assert.deepEqual(p.calls, []);
+            continue;
+        }
+        const source = JSON.parse(p.calls.find(([name]) => name === "writeUTF8")[2]);
+        assert.equal(source.paper_id, id);
+        assert.equal(source.doi, "10.1234/journal");
+        assert.equal(source.doi_origin, "library");
+        assert.equal(source.arxiv_doi, "10.48550/arxiv.2501.12345");
+        assert.deepEqual(p.writes, []);
+    }
+});
+
+test("a linked journal DOI cannot override a conflicting DOI printed on the preprint", async () => {
+    const p = arxivPanel({
+        respond: (_, paper) => Response.json({ ...paper, id: crypto.randomUUID(),
+            arxiv_id: "2501.12345", doi: "10.1234/different" }),
+    });
+    await p.connect();
+    await p.scan();
+    p.answers.push(true);
+    await p.fields["#fs-export"].onclick();
+    assert.equal(p.fields["#fs-status"].className, "error");
+    assert.deepEqual(p.calls, []);
+});
+
+test("offline scans stay local and unchecked DOI resolutions never become sync requests", async () => {
+    const panel = doiPanel({ collection: true, count: 2 });
+    const { fields, connect, scan, lookups, writes, answers, uncheck, posts } = panel;
+    await scan();
+    assert.deepEqual(panel.requests, []);
+    assert.equal(fields["#fs-pdfs"].children.length, 1);
+    await connect();
+    await scan();
+    assert.deepEqual(lookups.map(paper => paper.external.key), ["PARENT00"]);
+    assert.equal(fields["#fs-pdfs"].children.length, 2);
+    uncheck(0);
+    answers.push(true);
+    await fields["#fs-export"].onclick();
+    assert.deepEqual(posts.map(paper => paper.external.key), ["PARENT01"]);
+    assert.deepEqual(writes, []);
+});
+
+test("unavailable, invalid or conflicting DOI resolutions skip only the affected paper", async () => {
+    for (const failure of ["unresolved", "unavailable", "invalid", "conflict"]) {
+        const panel = doiPanel({
+            collection: true, count: 2,
+            resolve() {
+                if (failure === "unavailable") return Response.json({}, { status: 503 });
+                if (failure === "unresolved") return Response.json({ doi: null, paper_id: null, origin: "unresolved" });
+                if (failure === "invalid") return Response.json({ doi: "10.1234/x", paper_id: "bad", origin: "library" });
+                return Response.json({ doi: "10.1234/x", paper_id: null, origin: "crossref" });
+            },
+        });
+        const { pages, fields, connect, scan, posts, writes, answers } = panel;
+        const page = failure === "conflict" ? "DOI: 10.1234/wrong" : panel.metadata.title;
+        pages.set(30, page);
+        pages.set(31, page);
+        await connect();
+        await scan();
+        assert.equal(panel.lookups.length, 1);
+        assert.equal(fields["#fs-skipped"].children.length, 1);
+        assert.equal(fields["#fs-pdfs"].children.length, 1);
+        answers.push(true);
+        await fields["#fs-export"].onclick();
+        assert.deepEqual(posts.map(paper => paper.external.key), ["PARENT01"]);
+        assert.deepEqual(writes, []);
+    }
+});
+
+test("a response for an older title, DOI or arXiv hint cannot authorize a changed paper", async () => {
+    for (const update of [{ title: "A different paper" }, { DOI: "invalid" }, { extra: "arXiv:2210.12346" }]) {
+        const panel = doiPanel({
+            resolve() {
+                Object.assign(panel.metadata, update);
+                return Response.json({ doi: "10.1234/x", origin: "crossref", paper_id: null });
+            },
+        });
+        await panel.connect();
+        await panel.scan();
+        assert.equal(panel.lookups.length, 1);
+        assert.equal(panel.fields["#fs-pdfs"].children.length, 0);
+        assert.equal(panel.fields["#fs-export"].disabled, true);
+        assert.deepEqual(panel.writes, []);
+    }
+});
+
+test("a resolved DOI cannot be used with a changed parent or a different Scholar paper UUID", async () => {
+    for (const change of ["version", "DOI", "invalid DOI", "mapping"]) {
+        const panel = doiPanel({
+            resolve: () => Response.json({ doi: "10.1234/x", origin: "library", paper_id: crypto.randomUUID() }),
+        });
+        await panel.connect();
+        await panel.scan();
+        assert.equal(panel.fields["#fs-pdfs"].children.length, 1);
+        if (change === "version") panel.parent.version++;
+        if (change === "DOI") panel.metadata.DOI = "10.1234/new";
+        if (change === "invalid DOI") panel.metadata.DOI = "invalid";
+        panel.answers.push(true);
+        await panel.fields["#fs-export"].onclick();
+        assert.equal(panel.fields["#fs-status"].className, "error");
+        assert.equal(panel.posts.length, change === "mapping" ? 1 : 0);
+        assert.deepEqual(panel.writes, []);
+        assert.deepEqual(panel.calls, []);
+    }
+});
+
+test("closing Scholar aborts a pending DOI lookup without syncing or exporting", async () => {
+    let signal, finish;
+    const panel = doiPanel({
+        resolve(body, current) {
+            signal = current;
+            return new Promise(resolve => { finish = resolve; });
+        },
+    });
+    await panel.connect();
+    const pending = panel.scan();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(signal.aborted, false);
+    panel.fields["#fs-close"].onclick();
+    assert.equal(signal.aborted, true);
+    finish(Response.json({ doi: "10.1234/x", origin: "crossref", paper_id: null }));
+    await pending;
+    assert.equal(panel.fields["#fs-pdfs"].children.length, 0);
+    assert.deepEqual(panel.writes, []);
+    assert.deepEqual(panel.calls, []);
+    assert.deepEqual(panel.posts, []);
+});
+
+test("collection scans accept both journal and arXiv DOIs and skip unresolved papers", async () => {
+    const { parents, connect, fields, posts, reads, pages, calls, answers, lookups } = pdfPanel(4, { collection: true });
+    const title = "Cloud cover by latitude";
+    const dois = ["", "see 10.1234/x", "doi:10.48550/arXiv.2210.12345v2", "https://doi.org/10.1234/x"];
+    parents.forEach((parent, i) => {
+        parent.getField = key => ({ title, DOI: dois[i] })[key] || "";
+        pages.set(parent.getAttachments()[0], title);
+    });
+    await connect();
+    await fields["#fs-collection-pdfs"].onclick();
+    assert.deepEqual(lookups.map(paper => paper.external.key), ["PARENT00", "PARENT01"]);
+    assert.deepEqual(reads, [[34, 1], [36, 1]]);
+    assert.equal(fields["#fs-work-bar"].value, 4);
+    assert.equal(fields["#fs-skipped"].children.length, 2);
+    for (const row of fields["#fs-skipped"].children) assert.match(row.textContent, /DOI/);
+    assert.equal(fields["#fs-pdfs"].children.length, 2);
+    assert.match(fields["#fs-pdfs"].children[0].children[1], /Matched by title/);
+    answers.push(true);
+    await fields["#fs-export"].onclick();
+    assert.deepEqual(posts.map(p => p.external.key), ["PARENT02", "PARENT03"]);
+    assert.deepEqual(calls.filter(([name]) => name === "copy").map(([, source]) => source), ["/local/34", "/local/36"]);
+});
+
+test("a wrong first PDF is ignored and only the verified local copy is offered for confirmation", async () => {
+    const { parent, calls, fields, choose, answers, posts, reads, pages } = pdfPanel();
+    const original = parent.getField;
+    parent.getField = key => key === "DOI" ? "https://doi.org/10.1234/X" : original(key);
+    pages.set(30, "DOI: 10.1234/unrelated");
+    await choose();
+    assert.deepEqual(reads, [[30, 1], [31, 1]]);
+    assert.equal(fields["#fs-pdfs"].children.length, 1);
+    const [box, label] = fields["#fs-pdfs"].children[0].children;
+    assert.equal(box.checked, true);
+    assert.match(label, /Paper.*private-31.pdf.*PDFKEY31/);
+    assert.match(label, /DOI/);
     assert.equal(fields["#fs-export-local"].hidden, false);
-    assert.match(fields["#fs-pdfs"].children[1].children[1], /Paper.*private-31.pdf.*application\/pdf.*PDFKEY31/);
-    check(1);
     assert.equal(fields["#fs-export"].disabled, true);
     assert.equal(fields["#fs-export-local"].disabled, false);
     answers.push(false, true);
@@ -161,21 +579,26 @@ test("only explicitly checked PDFs export after local confirmation, with a minim
         ["setPermissions", job + "/input.pdf", 0o600],
         ["writeUTF8", job + "/source.json", JSON.stringify({
             manager: "zotero", library: "users/25", key: parent.key, attachment_key: "PDFKEY31", version: 7,
+            doi: "10.1234/x",
         }), { mode: "create" }],
         ["setPermissions", job + "/source.json", 0o600],
     ]);
 });
 
-test("connected export syncs each checked parent once before writing any jobs", async () => {
-    // Six PDFs from five different parents, leaving the sixth parent unchecked.
-    const { context, fields, parents, calls, check, connect, answers, posts } = await pdfPanel(6, body => {
-        assert.deepEqual(calls, []);
-        return Response.json({ id: body.external.key, authors: [] });
+test("two matching PDFs produce one preselected job per parent and unchecked parents stay local", async () => {
+    const { context, fields, parents, calls, choose, uncheck, connect, answers, posts, reads } = pdfPanel(6, {
+        respond(body, paper) {
+            assert.deepEqual(calls, []);
+            return Response.json(paper);
+        },
     });
+    parents[0].getTags = () => [{ tag: "Indexed" }];
     await connect();
+    await choose();
+    assert.deepEqual(reads, [30, 32, 34, 36, 38, 40].map(id => [id, 1]));
+    assert.equal(fields["#fs-pdfs"].children.length, 6);
+    uncheck(5);
     assert.equal(fields["#fs-export-local"].hidden, true);
-    assert.equal(fields["#fs-export"].disabled, true);
-    check(0, 1, 2, 4, 6, 8);
     assert.equal(fields["#fs-export"].disabled, false);
     answers.push(false, true);
     await fields["#fs-export"].onclick();
@@ -184,17 +607,350 @@ test("connected export syncs each checked parent once before writing any jobs", 
     await fields["#fs-export"].onclick();
     assert.deepEqual(posts, parents.slice(0, 5).map(parent => wire(context.itemPayload(parent))));
     assert.deepEqual(calls.filter(([name]) => name === "copy").map(([, path]) => path),
-        [30, 31, 32, 34, 36, 38].map(id => "/local/" + id));
-    assert.equal(fields["#fs-jobs"].value.split("\n").length, 6);
-    assert.match(fields["#fs-status"].textContent, /Synced 5 parent.*exported 6.*Codex provider.*--allow-provider/);
+        [30, 32, 34, 36, 38].map(id => "/local/" + id));
+    assert.equal(fields["#fs-jobs"].value.split("\n").length, 5);
+    assert.match(fields["#fs-batch"].value, /\/batch-[0-9a-f-]+\.json$/);
+    assert.match(fields["#fs-status"].textContent, /Codex provider.*--batch.*--allow-provider/);
     assert.equal(fields["#fs-count"].textContent, "6 selected items");
 });
 
-test("a missing paper ID or a failed sync stops the whole export without local fallback", async () => {
-    for (const failure of [Response.json({}), Response.json({}, { status: 403 })]) {
-        const { fields, calls, check, connect, answers, posts } = await pdfPanel(2, body =>
-            body.external.key === "PARENT00" ? Response.json({ id: "first", authors: [] }) : failure);
-        check(0, 2);
+test("two Zotero copies of one paper keep separate PDF jobs linked to the same Scholar UUID", async () => {
+    const { fields, choose, connect, answers, posts, papers, calls } = pdfPanel(2);
+    await connect();
+    await choose();
+    answers.push(true);
+    await fields["#fs-export"].onclick();
+    assert.equal(posts.length, 2);
+    assert.equal(papers.size, 1);
+    const sources = calls.filter(([name, file]) => name === "writeUTF8" && file.endsWith("/source.json"))
+        .map(([, , data]) => JSON.parse(data));
+    const id = papers.get("10.1234/x").id;
+    assert.deepEqual(sources.map(source => [source.key, source.paper_id, source.doi]), [
+        ["PARENT00", id, "10.1234/x"], ["PARENT01", id, "10.1234/x"],
+    ]);
+    const batch = calls.find(([name, file]) => name === "writeUTF8" && file === fields["#fs-batch"].value);
+    assert.deepEqual(JSON.parse(batch[2]).jobs.map(entry => entry.source), sources);
+});
+
+test("a collection exports its checked matches without a row selection and writes one private batch", async () => {
+    const { fields, parents, pages, digests, uncheck, connect, answers, posts, calls, papers } =
+        pdfPanel(6, { collection: true });
+    parents[1].getTags = () => [{ tag: "Indexed" }];
+    pages.set(34, "DOI: 10.1234/unrelated");
+    pages.set(35, "");
+    parents[4].getField = key => ({ title: "Second study", DOI: "https://doi.org/10.1234/Other" })[key] || "";
+    pages.set(38, "DOI: 10.1234/other");
+    digests.set("/local/38", "b".repeat(64));
+    parents[5].deleted = true;
+    await connect();
+    assert.equal(fields["#fs-collection-pdfs"].hidden, false);
+    await fields["#fs-collection-pdfs"].onclick();
+    const rows = fields["#fs-pdfs"].children;
+    assert.deepEqual(rows.map(row => row.children[0].checked), [true, false, true, true]);
+    uncheck(2);
+    answers.push(false, true);
+    await fields["#fs-export"].onclick();
+    assert.deepEqual(posts, []);
+    assert.deepEqual(calls, []);
+    await fields["#fs-export"].onclick();
+    assert.deepEqual(posts.map(body => body.external.key), ["PARENT00", "PARENT04"]);
+    const paths = fields["#fs-jobs"].value.split("\n");
+    assert.equal(paths.length, 2);
+    assert.equal(fields["#fs-batch-info"].hidden, false);
+    const file = fields["#fs-batch"].value;
+    assert.match(file, /^\/profile\/fridica-scholar-jobs\/batch-[0-9a-f-]+\.json$/);
+    const [, , data, options] = calls.find(([name, path]) => name === "writeUTF8" && path === file);
+    assert.deepEqual(options, { mode: "create" });
+    assert.deepEqual(JSON.parse(data), {
+        format: "scholar.zotero-batch/1",
+        jobs: paths.map((folder, i) => ({
+            job: path.posix.basename(folder),
+            source: {
+                manager: "zotero", library: "users/25", key: ["PARENT00", "PARENT04"][i],
+                attachment_key: ["PDFKEY30", "PDFKEY38"][i], version: 7,
+                paper_id: papers.get(["10.1234/x", "10.1234/other"][i]).id,
+                doi: ["10.1234/x", "10.1234/other"][i],
+            },
+            sha256: ["a", "b"][i].repeat(64),
+        })),
+    });
+    assert.deepEqual(calls.find(([name, path]) => name === "setPermissions" && path === file),
+        ["setPermissions", file, 0o600]);
+});
+
+test("a collection containing one indexed paper requires an opt-in and still exports a batch", async () => {
+    const { fields, parent, connect, answers, posts } = pdfPanel(1, { collection: true });
+    parent.getTags = () => [{ tag: "Indexed" }];
+    await connect();
+    await fields["#fs-collection-pdfs"].onclick();
+    assert.equal(fields["#fs-export"].disabled, true);
+    const [box] = fields["#fs-pdfs"].children[0].children;
+    box.checked = true;
+    box.onchange();
+    assert.equal(fields["#fs-export"].disabled, false);
+    answers.push(true);
+    await fields["#fs-export"].onclick();
+    assert.equal(posts.length, 1);
+    assert.match(fields["#fs-batch"].value, /\/batch-[0-9a-f-]+\.json$/);
+});
+
+test("the progress bar counts parents while scanning and only matched papers during sync and export", async () => {
+    const progress = [];
+    function snapshot(stage) {
+        const bar = fields["#fs-work-bar"];
+        progress.push([stage, bar.value, bar.max, fields["#fs-work-progress"].hidden]);
+    }
+    const { context, fields, pages, choose, connect, answers } = pdfPanel(3, {
+        respond(body, paper) {
+            snapshot("sync");
+            return Response.json(paper);
+        },
+    });
+    const worker = context.Zotero.PDFWorker;
+    const read = worker.getFullText;
+    worker.getFullText = (...args) => { snapshot("scan"); return read(...args); };
+    const copy = context.IOUtils.copy;
+    context.IOUtils.copy = (...args) => { snapshot("copy"); return copy(...args); };
+    pages.set(32, "");
+    pages.set(33, "DOI: 10.1234/unrelated");
+    await connect();
+    await choose();
+    assert.equal(fields["#fs-work-progress"].hidden, true);
+    answers.push(true);
+    await fields["#fs-export"].onclick();
+    assert.equal(fields["#fs-work-progress"].hidden, true);
+    assert.deepEqual(progress, [
+        ["scan", 0, 3, false], ["scan", 1, 3, false], ["scan", 1, 3, false], ["scan", 2, 3, false],
+        ["sync", 0, 2, false], ["sync", 1, 2, false],
+        ["copy", 0, 2, false], ["copy", 1, 2, false],
+    ]);
+});
+
+test("closing the dialog during a scan stops before the next paper", async () => {
+    const { context, fields, calls, choose, posts } = pdfPanel(3);
+    const scanned = [];
+    context.Zotero.PDFWorker.getFullText = async id => {
+        scanned.push(id);
+        fields["#fs-close"].onclick();
+        return { text: "DOI: 10.1234/x" };
+    };
+    await choose();
+    assert.deepEqual(scanned, [30]);
+    assert.deepEqual(posts, []);
+    assert.deepEqual(calls, []);
+    assert.equal(fields["#fs-pdfs"].children.length, 0);
+});
+
+async function exportedBatch() {
+    const panel = pdfPanel(2);
+    const { context, fields, choose, answers } = panel;
+    const files = new Map();
+    const modified = new Map();
+    const symlinks = new Set();
+    const reads = [];
+    const { stat, writeUTF8 } = context.IOUtils;
+    context.Zotero.File.pathToFile = file => ({
+        isSymlink: () => symlinks.has(file), parent: { isSymlink: () => false },
+    });
+    Object.assign(context.IOUtils, {
+        getChildren: async dir => [...files.keys()].filter(p => path.dirname(p) === dir),
+        stat: async file => ({ ...await stat(file), lastModified: modified.get(file) ?? 50 }),
+        async writeUTF8(file, data, options) {
+            await writeUTF8(file, data, options);
+            files.set(file, JSON.parse(data));
+        },
+        async readJSON(file) {
+            reads.push(file);
+            if (!files.has(file)) throw new Error("Not found");
+            return wire(files.get(file));
+        },
+    });
+    await choose();
+    answers.push(true);
+    await fields["#fs-export-local"].onclick();
+    await new Promise(resolve => setImmediate(resolve));
+    const manifest = fields["#fs-batch"].value;
+    const jobs = fields["#fs-jobs"].value.split("\n");
+    function index(i) {
+        const receipt = { parse_id: crypto.randomUUID(), source_sha256: files.get(manifest).jobs[i].sha256 };
+        files.set(jobs[i] + "/indexed.json", receipt);
+        return receipt;
+    }
+    return { ...panel, files, symlinks, modified, reads, manifest, jobs, index };
+}
+
+test("indexing progress survives closing and reopening the panel and follows the existing tag poll", async () => {
+    const { context, fields, open, index, posts } = await exportedBatch();
+    function check(view, count) {
+        assert.equal(view["#fs-index-progress"].hidden, false);
+        assert.equal(view["#fs-index-bar"].max, 2);
+        assert.equal(view["#fs-index-bar"].value, count);
+        assert.match(view["#fs-index-label"].textContent, new RegExp("Indexed " + count + " of 2"));
+    }
+    check(fields, 0);
+    let poll;
+    context.ChromeUtils = { importESModule: () => ({
+        setInterval(callback) { poll = callback; return callback; },
+        clearInterval() { poll = null; },
+    }) };
+    const stop = context.watchPDFTags();
+    await new Promise(resolve => setImmediate(resolve));
+    index(0);
+    await poll();
+    check(fields, 1);
+    fields["#fs-close"].onclick();
+    index(1);
+    await poll();
+    check(fields, 1);
+    const reopened = open();
+    await new Promise(resolve => setImmediate(resolve));
+    check(reopened, 2);
+    assert.deepEqual(posts, []);
+    stop();
+    assert.equal(poll, null);
+});
+
+test("local batches store the canonical DOI and older batches without it still show progress", async () => {
+    const { context, files, jobs, manifest, index } = await exportedBatch();
+    for (const [i, entry] of files.get(manifest).jobs.entries()) {
+        const source = files.get(jobs[i] + "/source.json");
+        assert.equal(source.doi, "10.1234/x");
+        assert.equal(source.paper_id, undefined);
+        assert.deepEqual(entry.source, source);
+        delete source.doi;
+        if (i === 1) source.paper_id = crypto.randomUUID();
+        entry.source = wire(source);
+        index(i);
+    }
+    assert.deepEqual(wire(await context.latestBatchProgress()), { indexed: 2, total: 2 });
+});
+
+test("the newest valid batch counts only matching receipts and ignores unsafe or stale files", async () => {
+    const { context, files, symlinks, modified, reads, jobs, manifest, index } = await exportedBatch();
+    const progress = async () => wire(await context.latestBatchProgress());
+    const root = path.dirname(manifest);
+    const older = root + "/batch-" + crypto.randomUUID() + ".json";
+    const invalid = root + "/batch-" + crypto.randomUUID() + ".json";
+    const linked = root + "/batch-" + crypto.randomUUID() + ".json";
+    const [first] = files.get(manifest).jobs;
+    files.set(older, { format: "scholar.zotero-batch/1", jobs: [first] });
+    files.set(linked, files.get(older));
+    symlinks.add(linked);
+    modified.set(older, 10);
+    modified.set(invalid, 60);
+    modified.set(linked, 70);
+    index(0);
+    const receipt = index(1);
+    for (const entries of [
+        [{ ...first, job: "../" + first.job }],
+        [{ ...first, source: { manager: "zotero" } }],
+        [{ ...first, source: { ...first.source, paper_id: "invalid" } }],
+        [{ ...first, source: { ...first.source, doi: "" } }],
+        [{ ...first, source: { ...first.source, doi: "not-a-doi" } }],
+        [{ ...first, source: { ...first.source, doi: "https://doi.org/10.1234/X" } }],
+        [first, { ...first, job: path.basename(jobs[1]) }],
+        [first, { ...first, source: { ...first.source, key: "OTHER001" } }],
+    ]) {
+        files.set(invalid, { format: "scholar.zotero-batch/1", jobs: entries });
+        assert.deepEqual(await progress(), { indexed: 2, total: 2 });
+    }
+    assert.equal(reads.includes(linked), false);
+    assert.ok(reads.every(p => p.startsWith(root + "/")));
+    const pending = { indexed: 1, total: 2 };
+    for (const target of [jobs[1], jobs[1] + "/source.json", jobs[1] + "/indexed.json"]) {
+        symlinks.add(target);
+        assert.deepEqual(await progress(), pending);
+        symlinks.delete(target);
+    }
+    for (const mismatch of [{ parse_id: "invalid" }, { source_sha256: "b".repeat(64) }]) {
+        files.set(jobs[1] + "/indexed.json", { ...receipt, ...mismatch });
+        assert.deepEqual(await progress(), pending);
+    }
+    files.set(jobs[1] + "/indexed.json", receipt);
+    files.get(jobs[1] + "/source.json").version++;
+    assert.deepEqual(await progress(), pending);
+    assert.equal(await context.latestBatchProgress(AbortSignal.abort()), null);
+});
+
+test("a failed collection manifest write rolls back the new jobs and leaves no paths to import", async () => {
+    const { context, fields, connect, answers, calls } = pdfPanel(2, { collection: true });
+    await connect();
+    await fields["#fs-collection-pdfs"].onclick();
+    const write = context.IOUtils.writeUTF8;
+    context.IOUtils.writeUTF8 = async (file, ...args) => {
+        if (file.includes("/batch-")) throw new Error("disk full");
+        return write(file, ...args);
+    };
+    answers.push(true);
+    await fields["#fs-export"].onclick();
+    const jobs = calls.filter(([name, path]) => name === "makeDirectory" && path.includes("/scholar-"));
+    assert.equal(jobs.length, 2);
+    for (const [, job] of jobs) {
+        assert.deepEqual(calls.find(([name, path]) => name === "remove" && path === job),
+            ["remove", job, { recursive: true }]);
+    }
+    assert.equal(fields["#fs-status"].className, "error");
+    assert.equal(fields["#fs-work-progress"].hidden, true);
+    assert.equal(fields["#fs-batch"].value, "");
+    assert.equal(fields["#fs-jobs"].value, "");
+});
+
+test("an unreadable PDF falls through to the next match and an unmatched parent never syncs", async () => {
+    const { fields, choose, pages, calls, connect, answers, posts } = pdfPanel(2);
+    pages.set(30, new Error("encrypted"));
+    pages.set(32, "DOI: 10.1234/other");
+    pages.set(33, "");
+    await connect();
+    await choose();
+    assert.equal(fields["#fs-skipped"].hidden, false);
+    assert.equal(fields["#fs-skipped"].children.length, 1);
+    assert.match(fields["#fs-skipped"].children[0].textContent, /Paper.*\s\w+/);
+    assert.equal(fields["#fs-pdfs"].children.length, 1);
+    answers.push(true);
+    await fields["#fs-export"].onclick();
+    assert.deepEqual(posts.map(body => body.external.key), ["PARENT00"]);
+    assert.deepEqual(calls.filter(([name]) => name === "copy").map(([, path]) => path), ["/local/31"]);
+    assert.deepEqual(calls.filter(([name]) => name === "writeUTF8").map(([, , source]) =>
+        JSON.parse(source).attachment_key), ["PDFKEY31"]);
+});
+
+test("a rescan with no verified PDFs clears the previous selection and blocks both export paths", async () => {
+    const { fields, choose, pages, calls, connect, answers, posts } = pdfPanel();
+    await choose();
+    assert.equal(fields["#fs-export-local"].disabled, false);
+    pages.set(30, "DOI: 10.1234/wrong");
+    pages.set(31, "");
+    await choose();
+    assert.equal(fields["#fs-skipped"].hidden, false);
+    assert.equal(fields["#fs-pdfs"].children.length, 0);
+    assert.equal(fields["#fs-export-local"].disabled, true);
+    answers.push(true);
+    await fields["#fs-export-local"].onclick();
+    await connect();
+    assert.equal(fields["#fs-export"].disabled, true);
+    await fields["#fs-export"].onclick();
+    assert.deepEqual(posts, []);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(answers, [true]);
+});
+
+test("a failed sync or unverified Scholar mapping stops the whole export without local fallback", async () => {
+    const external = { manager: "zotero", library: "users/25", key: "PARENT01" };
+    for (const invalid of [
+        null, { id: undefined }, { id: "not-a-uuid" },
+        { doi: undefined }, { doi: "see 10.1234/x" }, { doi: "10.1234/other" },
+        { external_items: [{ ...external, manager: "other" }] },
+        { external_items: [{ ...external, library: "users/99" }] },
+        { external_items: [{ ...external, key: "OTHER001" }] },
+    ]) {
+        const { fields, calls, choose, connect, answers, posts } = pdfPanel(2, {
+            respond(body, paper) {
+                if (body.external.key === "PARENT00") return Response.json(paper);
+                if (!invalid) return Response.json({}, { status: 403 });
+                return Response.json({ ...paper, ...invalid });
+            },
+        });
+        await choose();
         await connect();
         assert.equal(fields["#fs-export"].disabled, false);
         answers.push(true);
@@ -208,11 +964,12 @@ test("a missing paper ID or a failed sync stops the whole export without local f
 });
 
 test("an export membership conflict needs explicit approval before retrying at the observed revision", async () => {
-    const { fields, calls, check, connect, answers, posts } = await pdfPanel(1, body =>
-        body.external.expected_revision === 5 ? Response.json({ id: "paper", authors: [] })
-            : Response.json({ membership_revision: 5 }, { status: 409 }));
+    const { fields, calls, choose, connect, answers, posts } = pdfPanel(1, {
+        respond: (body, paper) => body.external.expected_revision === 5 ? Response.json(paper)
+            : Response.json({ membership_revision: 5 }, { status: 409 }),
+    });
     await connect();
-    check(0);
+    await choose();
     answers.push(true, false);
     await fields["#fs-export"].onclick();
     assert.equal(posts.length, 1);
@@ -224,23 +981,60 @@ test("an export membership conflict needs explicit approval before retrying at t
 });
 
 test("connected export checks all revisions before syncing and rechecks before copying", async () => {
-    const { fields, calls, check, connect, answers, posts, first, second } = await pdfPanel(1, () => {
-        first.version++;
-        return Response.json({ id: "paper", authors: [] });
+    const { fields, calls, choose, connect, answers, posts, first, attachments } = pdfPanel(2, {
+        respond(body, paper) {
+            first.version++;
+            return Response.json(paper);
+        },
     });
     await connect();
-    check(0, 1);
+    await choose();
     answers.push(true, true);
-    second.version++;
+    attachments[2].version++;
     await fields["#fs-export"].onclick();
     assert.equal(fields["#fs-status"].className, "error");
     assert.deepEqual(posts, []);
     assert.deepEqual(calls, []);
-    second.version--;
+    attachments[2].version--;
     await fields["#fs-export"].onclick();
-    assert.equal(posts.length, 1);
+    assert.equal(posts.length, 2);
     assert.equal(fields["#fs-status"].className, "error");
     assert.equal(calls.some(([name]) => name === "copy"), false);
+});
+
+test("a changed parent DOI invalidates the match even before Zotero updates its version", async () => {
+    const { fields, calls, parent, choose, connect, answers, posts } = pdfPanel();
+    await connect();
+    await choose();
+    const original = parent.getField;
+    parent.getField = field => field === "DOI" ? "10.1234/replacement" : original(field);
+    answers.push(true);
+    await fields["#fs-export"].onclick();
+    assert.equal(fields["#fs-status"].className, "error");
+    assert.deepEqual(posts, []);
+    assert.deepEqual(calls, []);
+});
+
+test("local export rechecks DOI validity even if the same identifier is still present", async () => {
+    const { fields, calls, parent, choose, answers } = pdfPanel();
+    await choose();
+    const original = parent.getField;
+    parent.getField = field => field === "DOI" ? "see 10.1234/x" : original(field);
+    answers.push(true);
+    await fields["#fs-export-local"].onclick();
+    assert.equal(fields["#fs-status"].className, "error");
+    assert.equal(calls.some(([name]) => name === "copy"), false);
+});
+
+test("a changed copy with identical size and mtime is removed before writing its binding", async () => {
+    const { context, parent, calls } = pdfFixture();
+    const choices = await context.pdfChoices([parent], "users/25");
+    context.IOUtils.computeHexDigest = async path => (path.endsWith("/input.pdf") ? "b" : "a").repeat(64);
+    await assert.rejects(context.exportPDFs(choices, "/jobs", new AbortController().signal));
+    const [job] = calls.filter(([name]) => name === "makeDirectory").map(([, path]) => path);
+    assert.ok(job);
+    assert.deepEqual(calls.filter(([name]) => name === "remove"), [["remove", job, { recursive: true }]]);
+    assert.equal(calls.some(([name]) => name === "writeUTF8"), false);
 });
 
 test("PDF export separates Zotero Sync from this workstation's client version", async () => {
@@ -270,15 +1064,15 @@ test("PDF export separates Zotero Sync from this workstation's client version", 
 });
 
 test("stale parent or attachment revisions stop export and incomplete jobs are removed", async () => {
-    const { context, parent, second, calls } = pdfFixture();
-    const choices = await context.pdfChoices([parent], "users/25");
+    const { context, parent, parents, attachments, calls } = pdfFixture(2);
+    const choices = await context.pdfChoices(parents, "users/25");
     const run = () => context.exportPDFs(choices, "/private/path", new AbortController().signal);
     parent.version++;
     await assert.rejects(run, /export stopped/);
     assert.deepEqual(calls, []);
     parent.version--;
     context.IOUtils.copy = async source => {
-        if (source === "/local/31") second.dateModified = "2026-12-24 12:45:40";
+        if (source === "/local/32") attachments[2].dateModified = "2026-12-24 12:45:40";
     };
     await assert.rejects(run, /export stopped/);
     const folders = calls.filter(call => call[0] === "makeDirectory").map(call => call[1]);
@@ -298,7 +1092,7 @@ function tagFixture() {
     const job = root + "/scholar-7e9a3c95-2950-4773-8f73-bca3fa134699";
     const digest = "a".repeat(64);
     first.clientVersion = 3;
-    const binding = context.pdfSource(parent, first, "users/25");
+    const binding = { ...context.pdfSource(parent, first, "users/25"), doi: "10.1234/x" };
     const files = new Map([[job + "/source.json", binding]]);
     function notify(stage, override = {}) {
         const file = job + "." + stage + ".json";
@@ -315,7 +1109,6 @@ function tagFixture() {
     });
     context.Zotero.Items.getByLibraryAndKeyAsync = async (id, key) =>
         [parent, first].find(item => item.libraryID === id && item.key === key);
-    context.PathUtils = { ...path.posix, filename: path.posix.basename };
     Object.assign(context.IOUtils, {
         getChildren: async dir => [job, ...[...files.keys()].filter(p => path.dirname(p) === dir)],
         stat: async p => ({ type: [root, job].includes(p) ? "directory" : "regular", size: 500, lastModified: 120 }),
@@ -338,6 +1131,145 @@ test("only an indexing notice adds Indexed to the parent and repeats are harmles
     assert.deepEqual(saves, [["review", "Indexed"]]);
     assert.deepEqual(tags[0], { tag: "review", type: 1 });
     assert.deepEqual([...files.keys()], [job + "/source.json", other]);
+});
+
+test("a connected job accepts only a notice with its bound Scholar paper UUID", async () => {
+    const { context, notify, saves, files, job } = tagFixture();
+    const source = files.get(job + "/source.json");
+    source.paper_id = crypto.randomUUID();
+    const notice = notify("indexed", { source: { ...source, paper_id: crypto.randomUUID() } });
+    await context.applyPDFTags();
+    assert.deepEqual(saves, []);
+    assert.equal(files.has(notice), true);
+    notify("indexed");
+    await context.applyPDFTags();
+    assert.deepEqual(saves, [["review", "Indexed"]]);
+    assert.equal(files.has(notice), false);
+});
+
+test("connected and local indexing notices require the same publication DOI on the current parent", async () => {
+    for (const connected of [true, false]) {
+        const { context, parent, notify, saves, files, job } = tagFixture();
+        if (connected) files.get(job + "/source.json").paper_id = crypto.randomUUID();
+        const notice = notify("indexed");
+        const original = parent.getField;
+        let doi = "10.1234/other";
+        parent.getField = key => key === "DOI" ? doi : original(key);
+        await context.applyPDFTags();
+        assert.deepEqual(saves, []);
+        assert.equal(files.has(notice), true);
+        doi = "https://doi.org/10.1234/X";
+        await context.applyPDFTags();
+        assert.deepEqual(saves, [["review", "Indexed"]]);
+        assert.equal(files.has(notice), false);
+    }
+});
+
+test("a verified Scholar resolution permits an absent Zotero DOI but never a conflicting DOI", async () => {
+    for (const origin of ["library", "crossref", "datacite"]) {
+        const { context, parent, notify, saves, files, job } = tagFixture();
+        const source = files.get(job + "/source.json");
+        Object.assign(source, { paper_id: crypto.randomUUID(), doi_origin: origin });
+        if (origin === "datacite") source.doi = "10.48550/arxiv.2210.12345";
+        const original = parent.getField;
+        let doi = "10.1234/another-paper";
+        parent.getField = name => name === "DOI" ? doi : original(name);
+        const notice = notify("indexed");
+        await context.applyPDFTags();
+        assert.deepEqual(saves, []);
+        assert.equal(files.has(notice), true);
+        doi = "";
+        await context.applyPDFTags();
+        assert.deepEqual(saves, [["review", "Indexed"]]);
+        assert.equal(files.has(notice), false);
+        assert.equal(parent.getField("DOI"), "");
+    }
+});
+
+test("a published preprint requires its original local arXiv DOI before adding Indexed", async () => {
+    const { context, parent, notify, saves, files, job } = tagFixture();
+    const source = files.get(job + "/source.json");
+    Object.assign(source, {
+        doi_origin: "library", paper_id: crypto.randomUUID(), arxiv_doi: "10.48550/arxiv.2501.12345",
+    });
+    const original = parent.getField;
+    let doi;
+    parent.getField = key => key === "DOI" ? doi : original(key);
+    const notice = notify("indexed");
+    for (doi of ["", source.doi, "10.48550/arXiv.2501.12346"]) {
+        await context.applyPDFTags();
+        assert.deepEqual(saves, []);
+        assert.equal(files.has(notice), true);
+    }
+    doi = "https://doi.org/10.48550/arXiv.2501.12345v2";
+    await context.applyPDFTags();
+    assert.deepEqual(saves, [["review", "Indexed"]]);
+    assert.equal(files.has(notice), false);
+});
+
+test("only a verified library publication can carry a separate preprint DOI in batches and notices", () => {
+    const { context, files, job } = tagFixture();
+    const local = files.get(job + "/source.json");
+    const published = {
+        ...local, doi_origin: "library", paper_id: crypto.randomUUID(), arxiv_doi: "10.48550/arxiv.2501.12345",
+    };
+    const valid = source => context.validPDFBatch({
+        format: "scholar.zotero-batch/1",
+        jobs: [{ job: path.basename(job), source, sha256: "a".repeat(64) }],
+    });
+    const { doi, ...current } = local;
+    assert.equal(valid(published), true);
+    for (const change of [
+        { doi_origin: "crossref" }, { doi_origin: "datacite" }, { doi_origin: undefined }, { paper_id: undefined },
+        { arxiv_doi: "2501.12345" }, { arxiv_doi: doi }, { arxiv_doi: published.arxiv_doi + "v1" },
+        { doi: published.arxiv_doi },
+    ]) {
+        const source = wire({ ...published, ...change });
+        assert.equal(valid(source), false);
+        assert.equal(context.matchesLivePDF(source, current, source.arxiv_doi), false);
+    }
+});
+
+test("an absent Zotero DOI requires a trusted origin and bound Scholar paper ID before tagging", async () => {
+    for (const fields of [
+        { paper_id: crypto.randomUUID() }, { doi_origin: "library" },
+        { paper_id: crypto.randomUUID(), doi_origin: "unresolved" },
+        { paper_id: crypto.randomUUID(), doi_origin: "datacite" },
+    ]) {
+        const { context, parent, notify, saves, files, job } = tagFixture();
+        Object.assign(files.get(job + "/source.json"), fields);
+        const original = parent.getField;
+        parent.getField = name => name === "DOI" ? "" : original(name);
+        const notice = notify("indexed");
+        await context.applyPDFTags();
+        assert.deepEqual(saves, []);
+        assert.equal(files.has(notice), true);
+    }
+});
+
+test("indexing notices reject malformed or noncanonical saved DOIs even if both files agree", async () => {
+    for (const doi of ["", "not-a-doi", "10.1234/X", "https://doi.org/10.1234/x"]) {
+        const { context, notify, saves, files, job } = tagFixture();
+        files.get(job + "/source.json").doi = doi;
+        const notice = notify("indexed");
+        await context.applyPDFTags();
+        assert.deepEqual(saves, []);
+        assert.equal(files.has(notice), true);
+    }
+});
+
+test("older indexing notices without a saved DOI work across a Zotero Sync version advance", async () => {
+    for (const connected of [true, false]) {
+        const { context, first, notify, saves, files, job } = tagFixture();
+        const source = files.get(job + "/source.json");
+        delete source.doi;
+        if (connected) source.paper_id = crypto.randomUUID();
+        const notice = notify("indexed");
+        first.version++;
+        await context.applyPDFTags();
+        assert.deepEqual(saves, [["review", "Indexed"]]);
+        assert.equal(files.has(notice), false);
+    }
 });
 
 test("existing Indexed tag keeps its type and requires no save", async () => {
@@ -404,6 +1336,9 @@ test("stale, unrelated or untrusted PDF notices never modify a Zotero item", asy
         ({ context }) => { context.Zotero.File.pathToFile = () => ({ isSymlink: () => true }); },
         ({ files }, signal) => { files.get(signal).source.key = "WRONGKEY"; },
         ({ files }, signal) => { files.get(signal).source.library = "users/99"; },
+        ({ files, job }, signal) => {
+            files.get(signal).source.paper_id = files.get(job + "/source.json").paper_id = "invalid";
+        },
         ({ files }, signal) => { files.get(signal).source_sha256 = ""; },
         ({ files, notify }, signal) => { files.delete(signal); notify("failed"); },
     ]) {

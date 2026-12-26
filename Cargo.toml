@@ -10,11 +10,11 @@ rust-version = "1.89"
 description = "Literature discovery and a shared scholarly library for Zotero and research agents"
 repository = "https://github.com/chengcli/fridica-scholar"
 license = "MIT"
-include = ["build.rs", "src/**", "python/fridica_scholar/p4/**", "migrations/**", "docs/**", "tests/*.rs", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE"]
+include = ["build.rs", "src/**", "python/fridica_scholar/p4/**", "python/fridica_scholar/doi_agent.py", "migrations/**", "docs/**", "tests/*.rs", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE"]
 
 [features]
 default = ["cli", "server"]
-server = ["dep:base64", "dep:sha2", "dep:png", "dep:jsonschema", "dep:reqwest", "dep:sqlx", "dep:axum", "dep:uuid", "dep:subtle", "dep:chrono", "dep:regex", "dep:serde_json", "dep:thiserror", "dep:tokio", "tokio/signal", "tokio/net"]
+server = ["dep:base64", "dep:sha2", "dep:png", "dep:jsonschema", "dep:reqwest", "dep:sqlx", "dep:axum", "dep:uuid", "dep:subtle", "dep:chrono", "dep:regex", "dep:serde_json", "dep:thiserror", "dep:tokio", "tokio/signal", "tokio/sync", "tokio/net"]
 cli = ["sdk", "dep:clap"]
 sdk = ["alphaxiv", "scix", "dep:regex"]
 alphaxiv = ["dep:hosted-mcp-bridge", "dep:rmcp", "dep:anyhow", "dep:serde_json", "dep:tokio"]

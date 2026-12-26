@@ -56,6 +56,11 @@ mod _native {
     }
 
     #[pyfunction]
+    fn publication_doi(value: &str) -> Option<String> {
+        scholar::knowledge::publication_doi(value)
+    }
+
+    #[pyfunction]
     fn paragraph_context(py: Python<'_>, manifest: &str) -> PyResult<String> {
         py.detach(|| {
             let doc = serde_json::from_str(manifest)?;
