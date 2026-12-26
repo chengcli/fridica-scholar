@@ -43,6 +43,17 @@ need local OCR. A production runner must apply the isolation policy below.
 The example runs the extraction pass alone. Use the packaged CLI for
 [targeted recovery and the final integrity audit](README.md#how-the-parser-handles-difficult-pages).
 
+During section recovery, `sections.json` ties each block ID to a physical
+page and a box in displayed PDF points. Each image record has a path,
+the padded crop box, pixel dimensions and SHA-256. Detail views use up to
+360 dpi and context views use up to 144 dpi. The renderer limits each
+side to 3,600 pixels, each PNG to 16 MiB and the pass to 64 blocks and
+128 MiB of images. If rendering fails or exceeds a limit the blocks stay
+flagged. A proposed repair follows the
+[section repair schema](../../python/fridica_scholar/p4/section-repair.schema.json).
+The candidate is checked again against the PDF. Screenshots and proposals
+are temporary evidence and stay outside the portable bundle.
+
 The flags are based on local Codex CLI 0.180.0. Check `codex exec --help`
 on the runner. [Codex non-interactive mode](https://developers.openai.com/codex/noninteractive/)
 accepts instructions on stdin. Its output schema governs the final message.

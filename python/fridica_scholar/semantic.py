@@ -586,6 +586,7 @@ def _refresh_review(folder):
             if report:
                 print(
                     f"Review list ({report['papers']} pending, "
+                    f"{report.get('awaiting_index', 0)} awaiting indexing, "
                     f"{report.get('scan_warnings', 0)} with PDF warnings) {report['path']}",
                     file=sys.stderr,
                 )
@@ -728,7 +729,11 @@ def _run(args):
             doc = parse_pdf(args.pdf, args.bundle, allow_provider=args.allow_provider)
         elif args.command == "repair":
             doc = article.repair_pdf(
-                args.pdf, args.bundle, args.output, allow_provider=args.allow_provider
+                args.pdf,
+                args.bundle,
+                args.output,
+                allow_provider=args.allow_provider,
+                sections_only=args.sections_only,
             )
         else:
             doc = validate_bundle(args.bundle, source=args.pdf)
@@ -828,6 +833,11 @@ def main(argv=None) -> int:
         command.add_argument("pdf", type=Path)
         command.add_argument("bundle", type=Path)
     sub["repair"].add_argument("output", type=Path, help="New output directory")
+    sub["repair"].add_argument(
+        "--sections-only",
+        action="store_true",
+        help="Retry directly from section screenshots, then audit the whole article",
+    )
     for command in (sub["parse"], sub["repair"], ingest):
         command.add_argument(
             "--allow-provider",

@@ -907,6 +907,115 @@ class ZoteroImportTests(unittest.TestCase):
         self.assertEqual(notes.read_text(), "Personal notes")
         self.assertEqual(json.loads(external.read_bytes()), info)
 
+    def complete_retry(
+        self, *, source=None, reference=False, changed_pdf=False, stamp=20, label=None
+    ):
+        job = self.job.with_name(f"scholar-{uuid4()}")
+        job.mkdir()
+        (job / "source.json").write_text(json.dumps(source or self.source))
+        pdf = job / "input.pdf"
+        shutil.copyfile(PDF, pdf)
+        bundle = job / "bundle"
+        doc = article.validate_bundle(EXAMPLE, source=pdf, destination=bundle)
+        if changed_pdf:
+            pdf.write_bytes(pdf.read_bytes() + b"\n")
+            doc["source_sha256"] = hashlib.sha256(pdf.read_bytes()).hexdigest()
+        if reference:
+            doc["pages"][0]["blocks"][6]["method"] = "manual"
+            doc["pages"][0]["blocks"][6]["content"].update(
+                role="reference", text="Author, 1993. M[damaged reference]des."
+            )
+        if label is not None:
+            doc["pages"][0]["blocks"][4]["content"]["labels"][0] = label
+        raw = json.dumps(doc).encode()
+        (bundle / "out/document.json").write_bytes(raw)
+        path = bundle / "receipt.json"
+        receipt = json.loads(path.read_bytes())
+        receipt["manifest_sha256"] = hashlib.sha256(raw).hexdigest()
+        path.write_text(json.dumps(receipt))
+        os.utime(path, (stamp, stamp))
+        return job
+
+    def rebuild_review(self):
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(semantic.main(["review"]), 0)
+        return json.loads(output.getvalue()), (self.job.parent / "review.html").read_text()
+
+    def test_verified_repair_waits_for_matching_indexed_receipt(self):
+        self.partial(self.bundle)
+        os.utime(self.bundle / "receipt.json", (10, 10))
+        info = {
+            "title": "Verified title <clouds>",
+            "doi": "10.1234/clouds",
+            "source": self.source,
+            "source_sha256": hashlib.sha256(PDF.read_bytes()).hexdigest(),
+        }
+        (self.job / "review-metadata.json").write_text(json.dumps(info))
+        new = self.complete_retry(source=dict(self.source, client_version=11012), reference=True)
+        result, html = self.rebuild_review()
+        self.assertEqual((result["papers"], result["pages"], result["invalid"]), (0, 0, 0))
+        self.assertEqual(result["awaiting_index"], 1)
+        self.assertIn("Repaired · awaiting indexing (1)", html)
+        self.assertIn("Verified title &lt;clouds&gt;", html)
+        self.assertIn(info["doi"], html)
+        self.assertIn(f"{new.name}/bundle/out/document.json", html)
+        self.assertIn(f'href="{new.name}/"', html)
+        self.assertIn("zotero://select/library/items/PARENT23", html)
+        self.assertIn("[damaged reference]", html)
+        self.assertNotIn("p1b4", html)
+        self.assertFalse((new / "indexed.json").exists())
+        indexed = self.job.with_name(f"scholar-{uuid4()}")
+        indexed.mkdir()
+        shutil.copyfile(self.job / "source.json", indexed / "source.json")
+        for digest, count in (("0" * 64, 1), (info["source_sha256"], 0)):
+            notice = {"parse_id": str(uuid4()), "source_sha256": digest}
+            (indexed / "indexed.json").write_text(json.dumps(notice))
+            result, html = self.rebuild_review()
+            self.assertEqual(result.get("awaiting_index", 0), count)
+            self.assertEqual(new.name in html, bool(count))
+            self.assertNotIn("p1b4", html)
+        self.assertTrue((self.bundle / "out/document.json").is_file())
+        self.request.assert_not_called()
+        self.provider.assert_not_called()
+
+    def test_unreadable_figure_cannot_clear_a_partial_with_a_complete_receipt(self):
+        self.partial(self.bundle)
+        os.utime(self.bundle / "receipt.json", (10, 10))
+        for label in ("[unreadable]", "[damaged reference]"):
+            job = self.complete_retry(label=label)
+            with self.assertRaisesRegex(article.ArticleError, "Unresolved content"):
+                article.validate_bundle(job / "bundle")
+        result, html = self.rebuild_review()
+        self.assertEqual((result["papers"], result["pages"], result["invalid"]), (1, 1, 2))
+        self.assertNotIn("awaiting_index", result)
+        self.assertIn("p1b4", html)
+
+    def test_older_unrelated_or_unverified_repairs_cannot_hide_a_partial(self):
+        self.partial(self.bundle)
+        os.utime(self.bundle / "receipt.json", (10, 10))
+        self.complete_retry(stamp=5)
+        self.complete_retry(stamp=10)
+        self.complete_retry(changed_pdf=True)
+        for key, value in (
+            ("library", "groups/42"),
+            ("key", "PARENT24"),
+            ("attachment_key", "ATTACH24"),
+        ):
+            self.complete_retry(source=dict(self.source, **{key: value}))
+        damaged = self.complete_retry()
+        (damaged / "bundle/out/document.json").write_text("{}")
+        linked = self.complete_retry()
+        (linked / "input.pdf").unlink()
+        (linked / "input.pdf").symlink_to(PDF)
+        result, html = self.rebuild_review()
+        self.assertEqual((result["papers"], result["pages"], result["invalid"]), (1, 1, 2))
+        self.assertNotIn("awaiting_index", result)
+        self.assertIn(f"{self.job.name}/bundle/out/document.json", html)
+        self.assertIn("p1b4", html)
+        self.assertNotIn("Repaired · awaiting indexing", html)
+        self.assertNotIn(damaged.name, html)
+        self.assertNotIn(linked.name, html)
+
     def test_single_partial_clears_only_after_matching_reexport_is_indexed(self):
         self.partial(self.bundle)
         report = self.job.parent / "review.html"

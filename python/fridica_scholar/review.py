@@ -114,8 +114,27 @@ in Zotero, then export again.</p>
 <a href="{job.name}/input.pdf">Exported PDF</a></nav></article>"""
 
 
-def _card(job, source, doc):
+def _repaired_card(job, source, doc, original):
     title, doi = _metadata(job, source, doc)
+    if original[0] != source["key"]:
+        title = original[0]
+    doi = doi or original[1]
+    damaged = any(
+        layers._DAMAGED in block["content"].get("text", "")
+        for page in doc["pages"]
+        for block in page["blocks"]
+        if block["content"].get("role") == "reference"
+    )
+    note = "<p>Bibliography damage is marked [damaged reference].</p>" if damaged else ""
+    return f"""<article>
+<h3>{escape(title)}</h3><div>{escape(doi or "DOI unavailable")}</div>{note}
+<nav><a href="{_zotero_link(source)}">Show in Zotero</a>
+<a href="{job.name}/bundle/out/document.json">Repaired parse</a>
+<a href="{job.name}/">Job folder</a></nav></article>"""
+
+
+def _card(job, source, doc, metadata):
+    title, doi = metadata
     item = _zotero_link(source)
     pdf = f"{job.name}/input.pdf"
     out = f"{job.name}/bundle/out"
@@ -197,6 +216,7 @@ def write(folder, read_job, *, automatic=False):
     indexed_parents = {}
     warnings = {}
     partials = {}
+    complete = []
     invalid = 0
     for job in folder.glob("scholar-*"):
         if job.is_symlink() or not job.is_dir():
@@ -226,17 +246,44 @@ def write(folder, read_job, *, automatic=False):
             if not has_receipt:
                 continue
             info = json.loads(article._read(receipt, 64 * 1024))
+            if info["status"] == "complete":
+                complete.append((receipt.stat().st_mtime_ns, job, key, source))
+                continue
             if info["status"] != "partial":
                 continue
             doc = article.validate_bundle(bundle, source=job / "input.pdf", allow_partial=True)
             ident = (*key, doc["source_sha256"])
             revision = (receipt.stat().st_mtime_ns, job.name)
             if ident not in partials or revision > partials[ident][0]:
-                partials[ident] = revision, _card(job, source, doc)
+                metadata = _metadata(job, source, doc)
+                partials[ident] = revision, _card(job, source, doc, metadata), metadata
         except article.MissingPDFSupport:
             raise
         except (OSError, ValueError, TypeError, KeyError, RecursionError):
             # A damaged export must not hide other papers or introduce unverified links.
+            invalid += 1
+
+    # A complete retry may supersede older flags only for the exact PDF.
+    # Avoid opening pending bundles unrelated to an unresolved attachment.
+    pending = partials.keys() - indexed
+    attachments = {ident[:3] for ident in pending}
+    repaired = {}
+    for stamp, job, key, source in sorted(complete, reverse=True):
+        if key not in attachments:
+            continue
+        try:
+            pdf = job / "input.pdf"
+            digest = hashlib.sha256(article._read(pdf, article._MAX_BYTES)).hexdigest()
+            ident = (*key, digest)
+            if ident not in pending or ident in repaired or stamp <= partials[ident][0][0]:
+                continue
+            doc = article.validate_bundle(job / "bundle", source=pdf)
+            if doc["source_sha256"] != digest or layers._PENDING in doc["producer"]["tools"]:
+                raise ValueError("Unverified repair")
+            repaired[ident] = _repaired_card(job, source, doc, partials[ident][2])
+        except article.MissingPDFSupport:
+            raise
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
             invalid += 1
 
     scans = []
@@ -247,14 +294,14 @@ def write(folder, read_job, *, automatic=False):
         except (OSError, ValueError, TypeError, KeyError, RecursionError):
             invalid += 1
 
-    cards = [card for key, (_, card) in sorted(partials.items()) if key not in indexed]
+    cards = [partials[key][1] for key in sorted(pending - repaired.keys())]
     incomplete = [
         card
         for parent, ((stamp, _), card) in sorted(warnings.items())
         if stamp > indexed_parents.get(parent, 0)
     ]
     papers = len(cards) + len(incomplete)
-    if automatic and not papers and not scans and not invalid and not path.exists():
+    if automatic and not papers and not repaired and not scans and not invalid and not path.exists():
         return None
     pages = sum(count for count, _ in cards)
     warning = f"<p>Omitted {invalid} unverified jobs.</p>" if invalid else ""
@@ -276,9 +323,18 @@ def write(folder, read_job, *, automatic=False):
             + "".join(incomplete)
             + "</section>"
         )
+    if repaired:
+        section += (
+            f"<section><h2>Repaired · awaiting indexing ({len(repaired)})</h2>"
+            "<p>These local repairs passed validation. Indexing has yet to be confirmed.</p>"
+            + "".join(repaired[key] for key in sorted(repaired))
+            + "</section>"
+        )
     if section and cards:
         section += "<h2>Partial parses</h2>"
     summary = f"{paper_count} pending · {page_count}"
+    if repaired:
+        summary += f" · {len(repaired)} awaiting indexing"
     if scans:
         summary += f" · {len(scans)} with PDF warnings"
     html = (
@@ -291,6 +347,8 @@ def write(folder, read_job, *, automatic=False):
     )
     zotero.write_private(path, html.encode())
     report = {"path": str(path), "papers": papers, "pages": pages, "invalid": invalid}
+    if repaired:
+        report["awaiting_index"] = len(repaired)
     if incomplete:
         report["incomplete"] = len(incomplete)
     if scans:

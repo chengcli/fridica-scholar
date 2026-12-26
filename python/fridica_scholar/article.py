@@ -270,6 +270,19 @@ def validate_bundle(root, *, source=None, allow_partial=False, destination=None)
     except OSError:
         raise ArticleError("Missing or unreadable bundle file or source PDF") from None
     _require(allow_partial or not partial, "Partial article requires review")
+    if not partial:
+        from . import layers
+
+        # A saved bundle can predate the current recovery passes. Check nested
+        # content before a complete receipt can replace a warning or be uploaded.
+        _require(
+            not any(
+                layers._unresolved(block, allow_reference_damage=True)
+                for page in doc["pages"]
+                for block in page["blocks"]
+            ),
+            "Unresolved content in complete article",
+        )
     return doc
 
 
@@ -414,13 +427,13 @@ def _execute(job, timeout, *, cancel=None, prompt_name="parse-pdf.md", result="r
         raise ArticleError("Could not start the Codex CLI") from None
 
 
-def _run_codex(job, timeout, *, cancel=None, resume=False):
+def _run_codex(job, timeout, *, cancel=None, resume=False, sections_only=False):
     """Only subprocesses and byte-level checks run on parser threads."""
     from . import layers
 
     if not resume:
         _execute(job, timeout, cancel=cancel)
-    return layers.process(job, timeout, cancel, resume=resume)
+    return layers.process(job, timeout, cancel, resume=resume, sections_only=sections_only)
 
 
 @dataclass(frozen=True)
@@ -505,7 +518,9 @@ def parse_pdf(
         return staged.publish(_run_codex(staged.job, timeout))
 
 
-def repair_pdf(source, bundle, output, *, allow_provider=False, timeout=_PARSE_TIMEOUT):
+def repair_pdf(
+    source, bundle, output, *, allow_provider=False, timeout=_PARSE_TIMEOUT, sections_only=False
+):
     """Revisit a validated partial parse in isolation. Never modify the saved job."""
     _require(
         not Path(output).resolve().is_relative_to(Path(bundle).resolve()),
@@ -516,4 +531,6 @@ def repair_pdf(source, bundle, output, *, allow_provider=False, timeout=_PARSE_T
     ) as staged:
         _, partial = _validate(Path(bundle), staged.job / "input.pdf", staged.job)
         _require(partial, "Expected a partial bundle for repair")
-        return staged.publish(_run_codex(staged.job, timeout, resume=True))
+        return staged.publish(
+            _run_codex(staged.job, timeout, resume=True, sections_only=sections_only)
+        )

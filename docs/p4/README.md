@@ -90,7 +90,7 @@ the parent and confirm the new export. The local dry run checks files only.
 
 Each approved PDF occupies one parser slot. Its passes run in order. Each
 Codex call gets a fresh workspace and a separate 30-minute timeout. A clean
-parse takes two calls. Difficult pages can bring the total to four. This
+parse takes two calls. Difficult pages can bring the total to five. This
 can increase provider usage. All calls use the same provider permission.
 
 1. [Extract](../../python/fridica_scholar/p4/parse-pdf.md) every physical
@@ -101,11 +101,18 @@ can increase provider usage. All calls use the same provider permission.
    OCR where available. Keep signs, units and printed errors.
 3. [Inspect visually](../../python/fridica_scholar/p4/recover-visual.md)
    only where problems remain. Separate panels, rotate labels and examine
-   enlarged crops of the original PDF. The two recovery passes can change
-   content in flagged blocks. They cannot change page images, block IDs,
-   boxes, reading order or table structure. Page-only failures, missing
-   renders and layout issues need review or a fresh extraction.
-4. [Audit independently](../../python/fridica_scholar/p4/audit-pdf.md)
+   enlarged crops of the original PDF.
+4. [Transcribe sections from screenshots](../../python/fridica_scholar/p4/recover-sections.md)
+   for blocks that still have issues. Scholar renders a detailed crop and a
+   wider view of each region directly from the PDF. The agent uses the page
+   number and coordinates to inspect the original section, including
+   captions, and can isolate individual panels or rows. A box can change
+   only for a geometry flag. The auditor gets fresh screenshots at the
+   proposed location on the same page.
+   Reading order, continuation links, table structure and page images stay
+   fixed. Missing renders, page-only failures and incorrect reading order
+   require review or a fresh extraction.
+5. [Audit independently](../../python/fridica_scholar/p4/audit-pdf.md)
    even if the first pass was clean. A fresh agent compares the candidate
    with the PDF and page images and checks each proposed repair. Scholar
    requires matching file hashes, coverage of every page and edit, an
@@ -114,6 +121,13 @@ can increase provider usage. All calls use the same provider permission.
    or invalid audit discards proposed edits and leaves a temporary tool
    flag on page one. Recheck the source before relying on scientific
    details. An agent can miss errors.
+
+Bibliography damage alone can pass the audit when the original reference
+entry had only an unreadable-text flag. The screenshot pass may replace
+an existing `[unreadable]` span with `[damaged reference]` while preserving
+every other character. The auditor must confirm the visible text and the
+damage. This exception excludes in-text citations, captions and scientific
+content.
 
 The local validator checks the final bundle against the source PDF before
 publication. Only complete bundles can enter the upload queue. The portable
@@ -139,6 +153,10 @@ Each entry shows the title and DOI when available. Compare flagged blocks
 with the saved page images or the exported PDF. A failed page may have no
 image. The list also links to the Zotero item and the local JSON manifest.
 Scholar keeps partial results on disk and skips upload and **Indexed** tagging.
+When a newer, complete local bundle passes validation for the same
+attachment and identical PDF bytes, **Repaired · awaiting indexing**
+replaces the old flags. The entry links to the new job and notes any
+explicitly marked bibliography damage.
 If you export and index the same Zotero attachment with identical PDF bytes,
 the older partial job drops off the list. Its files remain in its job folder.
 
@@ -157,6 +175,10 @@ again and submit the result for embedding. If it remains partial, the
 list shows the latest validated attempt for that attachment and source
 hash. For a standalone PDF, supply its path, a partial bundle path and a
 new output path in the same order.
+
+If text and visual recovery have already run, add `--sections-only` to
+`repair` to go straight to screenshots and another whole-paper audit.
+The CLI removes temporary screenshots when that pass finishes.
 
 Run `fridica-scholar review` to rebuild the list offline without credentials.
 For multiple or custom profiles, specify the jobs folder.
