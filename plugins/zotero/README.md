@@ -169,7 +169,7 @@ Scholar server may store their contents, run the following command.
 fridica-scholar import --batch "$BATCH" --allow-provider
 ```
 
-Keep Zotero and the private connection open. The companion uses two local
+Keep Zotero and the private connection open. The companion uses four local
 parser threads by default. Each can send one approved PDF to Codex at a
 time. A shorter paper can finish before an earlier one, and the final
 report follows the original selection order. The GPU worker can embed

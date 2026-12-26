@@ -548,7 +548,7 @@ def _batch_item(args, job, entry):
 
 
 _BATCH_ERRORS = (OSError, HTTPException, RuntimeError, ValueError, KeyError, TypeError)
-_PARSER_SLOTS = 2
+_PARSER_SLOTS = 4
 _INDEXING_SLOTS = 2
 
 
@@ -564,7 +564,7 @@ def _batch_errors(row):
 
 @contextmanager
 def _batch_signals():
-    # The two Codex processes run in separate POSIX sessions. Give the batch
+    # Codex processes run in separate POSIX sessions. Give the batch
     # the same chance to stop them on termination as on a keyboard interrupt.
     def terminate(signum, _frame):
         raise SystemExit(128 + signum)
@@ -757,7 +757,9 @@ def main(argv=None) -> int:
     target = ingest.add_mutually_exclusive_group()
     target.add_argument("job", type=Path, nargs="?", help="Defaults to the only pending Zotero job")
     target.add_argument(
-        "--batch", type=Path, help="Import a Zotero batch with up to two concurrent PDF extractions"
+        "--batch",
+        type=Path,
+        help=f"Import a Zotero batch with up to {_PARSER_SLOTS} concurrent PDF extractions",
     )
     ingest.add_argument(
         "--dry-run", action="store_true", help="Check a batch locally without parsing or uploading"

@@ -750,28 +750,28 @@ class ZoteroImportTests(unittest.TestCase):
         self.provider.assert_not_called()
         self.assertFalse(self.indexed.exists())
 
-    def test_two_parsers_refill_the_free_slot_before_the_slow_first_job_finishes(self):
-        other = self.make_batch(count=3)
-        pair = Barrier(2, timeout=5)
-        second_done, third_started = Event(), Event()
+    def test_four_parsers_refill_the_free_slot_before_the_slow_first_job_finishes(self):
+        second = self.make_batch(count=5)
+        fifth = self.job.parent / self.entries[4]["job"]
+        first_four = Barrier(4, timeout=5)
+        fifth_started = Event()
         workers = set()
 
         def parse(job, timeout, *, cancel):
             self.assertIsNot(current_thread(), main_thread())
             workers.add(current_thread())
             parent = self.parents[job]
-            if parent in (self.job, other):
-                pair.wait()
-            if parent == self.job:
-                self.assertTrue(third_started.wait(timeout=5))
-                raise article.ArticleError("failed extraction")
-            if parent == other:
-                self.extract(job, timeout)
-                second_done.set()
+            if parent == fifth:
+                self.assertTrue((second / "bundle/receipt.json").is_file())
+                fifth_started.set()
             else:
-                self.assertTrue(second_done.is_set())
-                third_started.set()
-                self.extract(job, timeout)
+                first_four.wait()
+                # Only the second job can free a slot for the fifth.
+                if parent != second:
+                    self.assertTrue(fifth_started.wait(timeout=5))
+                if parent == self.job:
+                    raise article.ArticleError("failed extraction")
+            self.extract(job, timeout)
 
         ids = {entry["source"]["key"]: str(uuid4()) for entry in self.entries}
         sources = {ids[e["source"]["key"]]: e["source"] for e in self.entries}
@@ -786,12 +786,12 @@ class ZoteroImportTests(unittest.TestCase):
         self.provider.side_effect = parse
         self.request.side_effect = request
         result = self.run_batch("--allow-provider", exit_code=1)
-        self.assertEqual(len(workers), 2)
-        self.assertEqual(len(self.parents), 3)
+        self.assertEqual(len(workers), 4)
+        self.assertEqual(len(self.parents), 5)
         self.assertTrue(all(not job.exists() for job in self.parents))
         self.assertEqual([row["key"] for row in result["jobs"]], list(ids))
         self.assertEqual(
-            [row["status"] for row in result["jobs"]], ["failed", "pending", "pending"]
+            [row["status"] for row in result["jobs"]], ["failed"] + ["pending"] * 4
         )
         self.assertIn("failed extraction", result["jobs"][0]["error"])
         self.assertEqual([r["parse_id"] for r in result["jobs"][1:]], list(ids.values())[1:])
@@ -811,25 +811,26 @@ class ZoteroImportTests(unittest.TestCase):
         self.assertEqual(stopped.exception.code, 128 + signal.SIGTERM)
         self.assertEqual(handlers[signal.SIGTERM], signal.SIG_DFL)
 
-    def test_batch_interrupt_stops_other_parser_before_releasing_its_workspace(self):
-        self.make_batch(count=3)
-        other_running, stopped = Event(), Event()
+    def test_batch_interrupt_stops_all_parsers_before_releasing_their_workspaces(self):
+        self.make_batch(count=5)
+        first_four = Barrier(4, timeout=5)
+        stopped = set()
 
         def parse(job, timeout, *, cancel):
+            first_four.wait()
             if self.parents[job] == self.job:
-                self.assertTrue(other_running.wait(timeout=5))
                 raise KeyboardInterrupt
-            other_running.set()
             if cancel.wait(timeout=5) and (job / "input.pdf").exists():
-                stopped.set()
+                stopped.add(self.parents[job].name)
 
         self.provider.side_effect = parse
         with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()) as output:
             code = semantic.main(["import", "--batch", str(self.batch), "--allow-provider"])
         self.assertEqual(code, 130)
         self.assertEqual(output.getvalue(), "")
-        self.assertTrue(stopped.is_set())
-        self.assertEqual(self.provider.call_count, 2)
+        self.assertEqual(stopped, {entry["job"] for entry in self.entries[1:4]})
+        self.assertEqual(self.provider.call_count, 4)
+        self.assertEqual(len(self.parents), 4)
         self.assertTrue(all(not job.exists() for job in self.parents))
         self.request.assert_not_called()
         for entry in self.entries:

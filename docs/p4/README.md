@@ -66,7 +66,7 @@ For a [collection batch](../../plugins/zotero/README.md#batch-export-a-collectio
 set `BATCH` to the batch path shown by the plugin. Verify the files with
 `fridica-scholar import --batch "$BATCH" --dry-run`. If approved for all
 listed papers, run `fridica-scholar import --batch "$BATCH" --allow-provider`.
-By default, the companion uses two parser threads for a batch. Each runs
+By default, the companion uses four parser threads for a batch. Each runs
 Codex on one PDF in a separate temporary directory. As each extraction
 finishes, the main thread validates and uploads its bundle. The server
 queues it for embedding while parsing continues. Up to two uploads can
