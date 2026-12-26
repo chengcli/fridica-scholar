@@ -55,7 +55,8 @@ review the latest state before trying again.
 
 1. Select regular parent items in one library and open **Tools → Scholar
    authors…**. Connect to the Scholar server you will use for import.
-2. Choose **Export selected PDFs…**. Review the preselected match for each
+2. Choose **Export selected PDFs…**. This starts [automatic DOI lookup](#how-the-plugin-matches-pdfs)
+   for papers missing a valid DOI. Review the preselected match for each
    paper and uncheck any paper you want to leave out. The list shows the
    filename, attachment key and reason for each match.
 3. Choose **Sync and export checked PDFs** and confirm. The plugin sends
@@ -65,7 +66,7 @@ review the latest state before trying again.
    parent. After all parents sync, the plugin creates
    a private `fridica-scholar-jobs/scholar-<uuid>` folder inside your Zotero
    profile for each PDF. It saves the copy as `input.pdf` and records the
-   publication DOI, Scholar `paper_id`, Zotero identifiers and attachment
+   canonical DOI, Scholar `paper_id`, Zotero identifiers and attachment
    versions in `source.json`.
    The panel shows each job path.
 4. Keep Zotero open and enable its local API for account and group libraries.
@@ -107,11 +108,25 @@ folder until Zotero adds **Indexed**.
 
 ### How the plugin matches PDFs
 
-PDF export requires a valid publication DOI in the parent item's **DOI**
-field. The plugin lists papers with missing or invalid DOIs under skipped
-papers before reading any PDF. Scholar treats a `10.48550/arXiv.*` DOI as
-an arXiv identifier. You can still use **Sync selection** for papers without
-a publication DOI.
+An explicit DOI in Zotero's **DOI** field lets the plugin check PDFs
+directly, even when disconnected. An arXiv DOI such as
+`10.48550/arXiv.2501.12345` counts. A bare arXiv ID such as `2501.12345`
+can help identify a paper but does not qualify by itself.
+
+If the DOI is missing or invalid, a connected selection or collection scan
+automatically asks Scholar for a DOI **before you review the list**. Scholar
+checks PostgreSQL first. If no DOI is saved, the server can send a
+[limited citation](#metadata-sent-to-scholar) to a Codex research sub-agent
+for live web search. Scholar independently checks the proposed DOI against
+Crossref for published articles or DataCite for arXiv papers. See the
+[server requirements and verification rules](../../docs/library.md#automatic-doi-lookup).
+
+The list shows each suggested DOI and its source. The preview is read-only.
+Confirm **Sync and export checked PDFs** to save checked matches in Scholar.
+Zotero's DOI field stays unchanged. If Scholar already has a journal DOI for
+the same arXiv paper, the export uses that DOI and keeps the paper's UUID.
+Ambiguous, conflicting or unavailable results are skipped. You can still
+use **Sync selection** for metadata-only papers.
 
 The plugin reads the first page of each local stored PDF with Zotero's PDF
 worker. It looks for a matching DOI, arXiv ID or distinctive full title in
@@ -132,7 +147,8 @@ the metadata before retrying. The matching step runs locally before export.
    authors…** and connect to Scholar. No row selection is needed.
 2. Choose **Batch export “Astrophysics”…**. The plugin scans the papers
    directly in that collection, including rows outside the current search.
-   Already **Indexed** papers start unchecked. You can check one to process
+   [DOI lookup](#how-the-plugin-matches-pdfs) runs during the scan, including
+   for **Indexed** papers. These start unchecked. You can check one to process
    it again. Other collections work the same way.
 3. Review the matches and skipped papers, then confirm **Sync and export
    checked PDFs**. Copy the **Batch path**. A multi-paper export from a
@@ -218,11 +234,21 @@ locally appear separately. They are read-only and never imported automatically.
 
 ## Metadata sent to Scholar
 
+For a missing or invalid DOI, the plugin sends Scholar the title, year,
+journal, first author, available arXiv ID, manager, library, parent key and
+version. The preview excludes tags, collections, notes, attachments and
+other authors. Only the title, first author's surname, year, journal and
+optional arXiv ID go to Codex for web research. Scholar checks the public
+citation with Crossref or the proposed arXiv DOI with DataCite. No Scholar
+tokens, Zotero keys or PDFs accompany those external requests.
+
 Both **Sync selection** and **Sync and export checked PDFs** send the same
 fields. Each request includes a title, available year, journal, DOI and explicitly
-labelled arXiv or bibcode values in Extra. It also sends names from creators
-whose role is author, the item's key, version, UTC modification timestamp,
-collection keys and tag names. Scholar uses these names for local suggestions.
+labelled arXiv or bibcode values in Extra. For an arXiv DOI the plugin
+sends the stable DOI and keeps the revision in the arXiv ID. A confirmed
+PDF export includes any DOI found during the scan. Sync also sends author
+names, the item's key, version, UTC modification timestamp, collection
+keys and tag names. Scholar uses these names for local suggestions.
 The plugin omits files, abstracts, notes, other creator roles, internal
 creator IDs and the rest of Extra.
 

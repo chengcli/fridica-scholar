@@ -65,7 +65,7 @@ class ZoteroVersionTests(unittest.TestCase):
         self.response.read.side_effect = [json.dumps(r).encode() for r in (self.parent, self.pdf)]
 
     def test_indexing_uses_publication_doi_from_live_parent(self):
-        for doi in (None, "", "10.12/bad", "10.1234/a b", "doi:10.48550/arXiv.2501.12345"):
+        for doi in (None, "", "10.12/bad", "10.1234/a b", "doi:10.48550/arXiv.bad"):
             with self.subTest(doi=doi), patch.dict(self.parent["data"], DOI=doi):
                 self.records()
                 with self.assertRaises(zotero.MissingDOI):
@@ -95,6 +95,48 @@ class ZoteroVersionTests(unittest.TestCase):
                 self.client.upload(EXAMPLE, binding, pdf=PDF)
                 self.assertEqual(self.request.call_args.args[2]["source"], portable)
                 self.assertEqual(binding, dict(portable, client_version=local))
+
+    def test_arxiv_doi_qualifies_with_or_without_a_linked_journal_doi(self):
+        arxiv = "10.48550/arxiv.2501.12345"
+        self.parent["data"]["DOI"] = "https://doi.org/10.48550/arXiv.2501.12345v2"
+        source = dict(self.source, doi=arxiv, paper_id=str(uuid4()))
+        self.records()
+        self.client.upload(EXAMPLE, source, pdf=PDF, require_doi=True)
+        self.assertEqual(self.request.call_args.args[2]["source"]["doi"], arxiv)
+        source.update(doi="10.1000/published", doi_origin="library", arxiv_doi=arxiv)
+        self.records()
+        self.client.upload(EXAMPLE, source, pdf=PDF, require_doi=True)
+        portable = self.request.call_args.args[2]["source"]
+        self.assertEqual(portable["doi"], "10.1000/published")
+        self.assertNotIn("arxiv_doi", portable)
+        with self.assertRaises(ValueError):
+            semantic._source(dict(source, doi_origin="crossref"))
+        self.parent["data"]["DOI"] = "10.48550/arXiv.2601.55555"
+        self.records()
+        with self.assertRaisesRegex(ValueError, "DOI changed"):
+            self.client.upload(EXAMPLE, source, pdf=PDF, require_doi=True)
+
+    def test_resolved_doi_bound_to_scholar_uuid_survives_blank_zotero_field(self):
+        for origin in ("library", "crossref", "datacite"):
+            doi = "10.48550/arxiv.2501.12345" if origin == "datacite" else "10.1234/paper"
+            portable = dict(SOURCE, paper_id=str(uuid4()), doi=doi)
+            with self.assertRaisesRegex(ValueError, "UUID and DOI"):
+                semantic._source(
+                    dict(portable, doi_origin="datacite" if origin != "datacite" else "crossref")
+                )
+            source = dict(portable, client_version=11011, doi_origin=origin)
+            self.records()
+            self.client.upload(EXAMPLE, source, pdf=PDF, require_doi=True)
+            self.assertEqual(self.request.call_args.args[2]["source"], portable)
+            with patch.dict(self.parent["data"], DOI="10.1234/other"):
+                self.records()
+                with self.assertRaisesRegex(ValueError, "DOI changed"):
+                    self.client.upload(EXAMPLE, source, pdf=PDF, require_doi=True)
+        for missing in ("doi", "paper_id"):
+            with self.assertRaisesRegex(ValueError, "UUID and DOI"):
+                semantic._source({k: v for k, v in source.items() if k != missing})
+        with self.assertRaisesRegex(ValueError, "UUID and DOI"):
+            semantic._source(dict(source, doi_origin="untrusted"))
 
     def test_stale_or_unrelated_attachment_stops_before_reservation(self):
         for changed in (
@@ -560,7 +602,7 @@ class ZoteroImportTests(unittest.TestCase):
             {"source": dict(second["source"], key=self.source["key"])},
             {"source": dict(second["source"], key="invalid\nkey")},
             {"source": dict(second["source"], library="users/..")},
-            {"source": dict(second["source"], doi="10.48550/arxiv.1234.56789")},
+            {"source": dict(second["source"], doi="10.48550/arxiv.invalid")},
             {"source": dict(second["source"], paper_id="invalid")},
             {"source": "source.json"},
             {"sha256": "bad"},

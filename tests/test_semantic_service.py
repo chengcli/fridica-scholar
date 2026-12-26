@@ -399,13 +399,12 @@ class SemanticServiceTests(ServiceFixture):
             (hit,) = self.reader.search("Ntotal")["results"]
             self.assertEqual((hit["paper_id"], hit["doi"]), (paper_id, None))
 
-            # Scholar treats the arXiv DOI alias as a preprint identifier.
-            paper.update(doi="10.48550/arXiv.2501.12345", external={**ITEM, "version": 2})
+            paper.update(arxiv_id="2501.12345", external={**ITEM, "version": 2})
             self.metadata.import_paper(paper)
             self.assertFalse(self.reader._request("GET", path)["embedding_eligible"])
             self.assertIsNone(self.worker.work_once(encoder))
 
-            paper.update(doi="https://doi.org/10.1000/Study", external={**ITEM, "version": 3})
+            paper.update(doi="10.48550/arXiv.2501.12345")
             self.assertEqual(self.metadata.import_paper(paper)["id"], paper_id)
             status = self.reader._request("GET", path)
             self.assertTrue(status["embedding_eligible"])
@@ -413,8 +412,14 @@ class SemanticServiceTests(ServiceFixture):
             for result in (status, job):
                 self.assertEqual(result["parse_id"], parse)
                 self.assertEqual(result["paper_id"], paper_id)
-                self.assertEqual(result["doi"], "10.1000/study")
+                self.assertEqual(result["doi"], "10.48550/arxiv.2501.12345")
             self.assertEqual(self.metadata.paper(job["paper_id"])["doi"], job["doi"])
+            paper.update(doi="https://doi.org/10.1000/Study", external={**ITEM, "version": 3})
+            self.assertEqual(self.metadata.import_paper(paper)["id"], paper_id)
+            status = self.reader._request("GET", path)
+            self.assertEqual(status["doi"], "10.1000/study")
+            self.assertTrue(status["embedding_ready"])
+            self.assertIsNone(self.worker.work_once(encoder))
 
     @PGVECTOR
     def test_missing_doi_blocks_inflight_work_but_preserves_committed_vectors(self):

@@ -136,6 +136,58 @@ class ServiceFixture(unittest.TestCase):
 
 
 class ServiceTests(ServiceFixture):
+    def test_reference_manager_can_omit_a_doi_held_by_scholar(self):
+        item = {
+            "title": "Library paper",
+            "external": {
+                "manager": "zotero",
+                "library": "users/1",
+                "key": "ABC12345",
+                "version": 1,
+            },
+        }
+        with self.server() as url:
+            db = scholar.Library(url, self.curator)
+            agent = scholar.Library(url, self.agent)
+            route = "papers/resolve-doi"
+            with self.rejected(403):
+                agent._request("POST", route, item)
+            # Insufficient evidence cannot trigger an external search or create a record.
+            hint = db._request("POST", route, item)
+            self.assertEqual(hint, {"doi": None, "paper_id": None, "origin": "unresolved"})
+            self.assertEqual(db.papers(), [])
+            paper = db.import_paper(item)
+            enriched = db.import_paper(dict(item, doi="10.1000/Study"))
+            self.assertEqual(enriched["id"], paper["id"])
+            self.assertEqual(db.import_paper(item)["doi"], "10.1000/study")
+            with self.rejected(409):
+                db._request("POST", route, dict(item, title="Different suggestion"))
+            hint = db._request("POST", route, item)
+            self.assertEqual(
+                hint, {"doi": "10.1000/study", "paper_id": paper["id"], "origin": "library"}
+            )
+            with self.rejected(409):
+                db.import_paper(dict(item, doi="10.1000/different"))
+            self.assertEqual(db.paper(paper["id"])["title"], item["title"])
+
+    def test_resolve_by_preprint_across_libraries_and_reject_different_owners(self):
+        with self.server() as url:
+            db = scholar.Library(url, self.curator)
+            title = "Gravity waves in giant planet atmospheres"
+            original = db.import_paper(
+                dict(title=title, arxiv_id="2401.12345v2", doi="10.1234/paper")
+            )
+            external = dict(manager="zotero", library="users/1", key="ABC12345", version=1)
+            hint = dict(title=title, arxiv_id="2401.12345", external=external)
+            route = "papers/resolve-doi"
+            result = db._request("POST", route, hint)
+            self.assertEqual(
+                result, {"doi": "10.1234/paper", "paper_id": original["id"], "origin": "library"}
+            )
+            db.import_paper(dict(title=title, external=external, doi="10.1234/unrelated"))
+            with self.rejected(409):
+                db._request("POST", route, hint)
+
     def test_workstation_health_uses_only_the_api(self):
         client_env = {
             key: value

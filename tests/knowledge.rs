@@ -116,7 +116,7 @@ async fn preprint_versions_and_publication_share_a_paper(pool: PgPool) -> Result
     draft.external = Some(item("user:1", "drafts", "read"));
     let first = store.import(draft.clone(), "reader").await?;
     assert_eq!(first.arxiv_id.as_deref(), Some("2501.12345"));
-    assert_eq!(first.doi, None);
+    assert_eq!(first.doi.as_deref(), Some("10.48550/arxiv.2501.12345"));
     let mut publication = paper("10.1000/winds");
     publication.title = "Published winds".into();
     publication.arxiv_id = Some("arXiv:2501.12345v2".into());
@@ -136,10 +136,60 @@ async fn preprint_versions_and_publication_share_a_paper(pool: PgPool) -> Result
     preprints.sort_unstable();
     assert_eq!(preprints, ["2501.12345v1", "2501.12345v2"]);
     draft.external.as_mut().unwrap().version += 1;
-    assert_eq!(
-        store.import(draft, "reader").await?.title,
-        publication.title
-    );
+    let replayed = store.import(draft, "reader").await?;
+    assert_eq!(replayed.title, publication.title);
+    assert_eq!(replayed.doi, publication.doi);
+    assert_eq!(ids(&store, Filter::default()).await?, [first.id]);
+    Ok(())
+}
+
+#[sqlx::test]
+#[ignore = "requires PostgreSQL"]
+async fn same_item_can_gain_an_arxiv_doi_then_a_journal_doi(pool: PgPool) -> Result<()> {
+    let store = Store::from_pool(pool);
+    let mut draft = paper("10.48550/arXiv.2501.12345v1");
+    draft.external = Some(item("user:1", "papers", "read"));
+    let mut bare = draft.clone();
+    bare.doi = None;
+    bare.arxiv_id = Some("2501.12345v1".into());
+    let first = store.import(bare, "reader").await?;
+    assert_eq!(first.doi, None);
+    let preprint = store.import(draft.clone(), "reader").await?;
+    assert_eq!(preprint.id, first.id);
+    assert_eq!(preprint.doi.as_deref(), Some("10.48550/arxiv.2501.12345"));
+
+    // The same native revision may be enriched without repeating the preprint ID.
+    let mut journal = draft.clone();
+    journal.doi = Some("10.1000/winds".into());
+    let published = store.import(journal.clone(), "reader").await?;
+    assert_eq!(published.id, first.id);
+    assert_eq!(published.doi, journal.doi);
+    assert_eq!(published.arxiv_id, first.arxiv_id);
+    assert_eq!(published.versions.len(), 2);
+    let events = store.history(first.id).await?.len();
+    for input in [draft.clone(), journal] {
+        let result = store.import(input, "reader").await?;
+        assert_eq!(result.id, first.id);
+        assert_eq!(result.doi, published.doi);
+    }
+    assert_eq!(store.history(first.id).await?.len(), events);
+    let next = store
+        .import(paper("10.48550/arXiv.2501.12345v2"), "reader")
+        .await?;
+    assert_eq!(next.id, first.id);
+    assert_eq!(next.doi, published.doi);
+    draft.external.as_mut().unwrap().version += 1;
+    for doi in ["10.48550/arXiv.2501.54321", "10.1000/other"] {
+        draft.doi = Some(doi.into());
+        assert!(matches!(
+            store.import(draft.clone(), "reader").await,
+            Err(Error::Conflict(_))
+        ));
+    }
+    let stored = store.paper(first.id).await?;
+    assert_eq!(stored.doi, published.doi);
+    assert_eq!(stored.arxiv_id, first.arxiv_id);
+    assert_eq!(stored.versions.len(), 3);
     assert_eq!(ids(&store, Filter::default()).await?, [first.id]);
     Ok(())
 }

@@ -77,11 +77,16 @@ The [P4 guide](p4/README.md)
 covers setup and validation. AWS deployment and relevance evaluation on a
 representative library remain open. The original v0.6.0 release predates P4.
 
+This checkout adds [automatic DOI lookup](library.md#automatic-doi-lookup)
+to connected Zotero scans. Scholar checks saved records first, then uses
+Codex web research and independent Crossref or DataCite verification for
+eligible citations. A confirmed export saves the DOI in PostgreSQL.
+
 | Phase | Available now | Rollout checks |
 | --- | --- | --- |
 | P4.1 · Parse | Match one PDF per paper from a Zotero selection or [collection batch](../plugins/zotero/README.md#batch-export-a-collection). Give Codex CLI [tool-selection instructions](../python/fridica_scholar/p4/parse-pdf.md) and validate the [article format](p4/contract.md). | Two different producers supply the same worker interface. Every page, equation, figure and table is accounted for or flagged for review. |
 | P4.2 · Store | Use library-scoped authorization, immutable revisions and [PostgreSQL storage](p4/storage.md) for parsed content, page pixels and vectors. | A restored library can be re-embedded with no PDF or parser access. Unauthorized clients cannot see private results. |
-| P4.3 · Embed | Embed only articles whose [paper UUID maps to a publication DOI](p4/storage.md#resolve-an-article-uuid-to-its-doi). Preserve visual and writing style, individual evidence and whole-article vectors with local text and vision-language encoders. | No silent truncation. A model change or newly synced DOI reuses the accepted parse. Measure GPU memory, throughput and storage. |
+| P4.3 · Embed | Embed only articles whose [paper UUID maps to a published or arXiv DOI](p4/storage.md#resolve-an-article-uuid-to-its-doi). Preserve visual and writing style, individual evidence and whole-article vectors with local text and vision-language encoders. | No silent truncation. A model change or newly synced DOI reuses the accepted parse. Measure GPU memory, throughput and storage. |
 | P4.4 · Retrieve | Combine exact identifiers, lexical search and vector retrieval. Optionally rerank evidence with a local vision-language model. | Measure Recall@10, nDCG@10, evidence locations and latency. Preserve exact IDs and lexical fallback. |
 
 Start the pilot with authorized synthetic and openly licensed material.

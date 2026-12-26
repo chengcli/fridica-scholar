@@ -17,7 +17,7 @@ function match(text, fields = {}) {
     return plugin.matchPDF(plugin.pdfIdentity({ getField: key => metadata[key] || "" }), text);
 }
 
-test("PDF eligibility follows the server's publication DOI rules", () => {
+test("PDF eligibility follows the server's DOI rules", () => {
     for (const prefix of ["", "DOI: ", "https://doi.org/", "http://doi.org/", "https://dx.doi.org/", "HTTP://DX.DOI.ORG/"]) {
         assert.equal(plugin.publicationDOI(" " + prefix + "10.1234/AbC "), "10.1234/abc");
     }
@@ -27,10 +27,21 @@ test("PDF eligibility follows the server's publication DOI rules", () => {
     assert.equal(plugin.publicationDOI("10.1234/ÉTUDE"), "10.1234/Étude");
     for (const doi of [
         "", "10.123/abc", "10.1234567890/abc", "10.1234/", "10.1234/a b", "10.1234/a\u007fb",
-        "see 10.1234/abc", "doi:https://doi.org/10.1234/abc", "https://doi.org/10.48550/arXiv.2301.01001",
+        "see 10.1234/abc", "doi:https://doi.org/10.1234/abc",
         "10.1234/" + "é".repeat(1021),
     ]) {
         assert.equal(plugin.publicationDOI(doi), "");
+    }
+});
+
+test("only a complete arXiv DOI qualifies, and its revision is separate from its canonical identity", () => {
+    assert.equal(plugin.publicationDOI("https://doi.org/10.48550/arXiv.2501.12345v2"), "10.48550/arxiv.2501.12345");
+    assert.equal(plugin.publicationDOI("doi:10.48550/arXiv.Astro-PH/0405001v12"), "10.48550/arxiv.astro-ph/0405001");
+    assert.equal(plugin.publicationDOI("10.48550/arXiv.0704.0001"), "10.48550/arxiv.0704.0001");
+    for (const value of ["2501.12345v2", "arXiv:2501.12345", "https://arxiv.org/abs/2501.12345",
+        "10.48550/arXiv.", "10.48550/arxiv.2501.123", "10.48550/arxiv.2501.12345v",
+        "10.48550/arxiv.2501.12345.pdf", "10.48550/arxiv.arxiv:2501.12345"]) {
+        assert.equal(plugin.publicationDOI(value), "");
     }
 });
 
@@ -53,6 +64,10 @@ test("arXiv preprints match by base ID across revisions and Zotero fields", () =
         assert.equal(match(title + " arXiv:2301.01002", fields), null);
     }
     assert.equal(match("arXiv:astro-ph/0405001v2", { extra: "arXiv: astro-ph/0405001" }), "arXiv ID");
+    const header = "DOI: 10.1234/journal\nhttps://doi.org/10.48550/arXiv.2301.01001v2";
+    assert.equal(match(header, { DOI: "10.48550/arXiv.2301.01001" }), "arXiv ID");
+    assert.equal(match(header, { DOI: "10.1234/journal" }), "DOI");
+    assert.equal(match(title + "\n" + header, { DOI: "10.48550/arXiv.2301.01002" }), null);
 });
 
 test("distinctive titles tolerate formatting and word breaks without partial matching", () => {

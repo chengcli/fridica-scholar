@@ -160,6 +160,15 @@ async fn import(
     db.import(input, role.actor()).await.map(Json)
 }
 
+async fn resolve_doi(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Json(input): Json<PaperInput>,
+) -> Result<Json<serde_json::Value>> {
+    role.curator()?;
+    super::ingest::resolve_doi(&db, input).await.map(Json)
+}
+
 async fn add_affiliation(
     State(db): State<Store>,
     Extension(role): Extension<Role>,
@@ -239,6 +248,7 @@ pub fn router(db: Store, access: Access) -> Router {
             }),
         )
         .route("/v1/papers", post(import))
+        .route("/v1/papers/resolve-doi", post(resolve_doi))
         .route(
             "/v1/papers/{id}/citations",
             post(add_citation).get(|State(db): State<Store>, Path(id): Path<Uuid>| async move {

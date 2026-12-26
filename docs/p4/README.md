@@ -5,9 +5,15 @@ supplies a PDF, a parser produces a versioned article, and a separate
 local worker builds the index. You can replace the encoder without parsing
 again or retrieving the original PDF. Existing metadata clients keep working.
 
-New embeddings require a publication DOI on the Scholar paper. Zotero skips
-items without one before examining the PDFs. Scholar records
-`10.48550/arXiv.*` as an arXiv identifier. An arXiv ID alone does not qualify.
+New embeddings require a DOI on the Scholar paper. A published DOI or
+an explicit arXiv DOI such as `10.48550/arXiv.2501.12345` qualifies.
+A bare arXiv ID does not qualify. During connected Zotero scans,
+Scholar checks PostgreSQL for missing DOIs before automatically sending
+eligible citations to a [server-side Codex lookup](../library.md#automatic-doi-lookup).
+Crossref or DataCite must verify the result. This preview runs before PDF
+selection and sends no PDF content. Confirming the export saves the DOI
+in Scholar and leaves the Zotero DOI field unchanged.
+
 Independent parsing, uploads and lexical search still work without a DOI.
 Adding the DOI to an existing record makes its current parse eligible on
 the next worker poll. Previously committed embeddings are preserved.
@@ -72,9 +78,9 @@ reuse the bundle. Once indexing is confirmed, the companion signals Zotero
 to add **Indexed**, removes the verified parse and deletes the job's exported
 `input.pdf` copy. The original Zotero attachment, binding and indexing receipt
 remain intact. Pending or failed imports keep the local files for retry.
-If a paper has lost its DOI since export, the companion reports
-`missing_publication_doi` and keeps the files. Correct the DOI and sync
-the parent before retrying. The local dry run checks files only.
+If a required DOI is missing at import, the companion reports
+`missing_publication_doi` and keeps the files. Connect to Scholar, rescan
+the parent and confirm the new export. The local dry run checks files only.
 
 ### Check and review each step
 
@@ -103,11 +109,15 @@ fridica-scholar upload "$JOB/bundle" --source "$JOB/source.json" --pdf "$JOB/inp
 Keep the returned parse `id` for deletion. The client sends the manifest,
 receipt, verified page PNGs and source binding. The original PDF stays local.
 Connected Zotero exports bind the job to a `paper_id` and canonical `doi`.
-The companion rechecks the DOI in Zotero and the server checks both fields
-against the parent before accepting a new upload. Update the server and
-companion before installing the new plugin. Other managers and older jobs
-can omit either field. The server always resolves the parent and uses its
-stored DOI for indexing.
+The companion rejects a conflicting live DOI. For a DOI supplied by Scholar,
+the local `doi_origin` records `library`, `crossref` or `datacite` and Zotero
+can keep its DOI field blank. If Zotero has an arXiv DOI and Scholar already
+knows the corresponding journal DOI, the binding uses the journal DOI and
+keeps `arxiv_doi` locally to check the original Zotero value. The server
+checks the UUID and DOI against the parent before accepting a new upload.
+Update the server and companion before installing the new plugin.
+Other managers and older jobs can omit either field. The server always
+resolves the parent and uses its stored DOI for indexing.
 
 ```json
 {"manager":"zotero","library":"groups/42","key":"ABC12345","attachment_key":"ATTACH01","version":2}

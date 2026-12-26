@@ -6,7 +6,9 @@ use sqlx::{postgres::PgPoolOptions, types::Json, PgPool};
 use uuid::Uuid;
 
 mod authors;
+mod crossref;
 mod discovery;
+mod doi_agent;
 mod openalex;
 pub mod paragraphs;
 mod trajectory;

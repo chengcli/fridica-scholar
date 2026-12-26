@@ -76,7 +76,7 @@ def _source(value):
         fields.add("client_version")
     if (
         not isinstance(value, dict)
-        or not fields <= value.keys() <= fields | {"paper_id", "doi"}
+        or not fields <= value.keys() <= fields | {"paper_id", "doi", "doi_origin", "arxiv_doi"}
         or type(value["version"]) is not int
         or value["version"] < 0
         or not all(
@@ -87,9 +87,26 @@ def _source(value):
     ):
         raise ValueError("Invalid source binding")
     if "doi" in value and _native.publication_doi(value["doi"]) != value["doi"]:
-        raise ValueError("Expected a canonical publication DOI in the source binding")
+        raise ValueError("Expected a canonical DOI in the source binding")
     if "paper_id" in value and str(UUID(value["paper_id"])) != value["paper_id"]:
         raise ValueError("Expected a canonical paper UUID in the source binding")
+    if "doi_origin" in value and (
+        value["manager"] != "zotero"
+        or value["doi_origin"] not in ("library", "crossref", "datacite")
+        or not {"paper_id", "doi"} <= value.keys()
+        or (
+            value["doi_origin"] != "library"
+            and (value["doi_origin"] == "datacite") != value["doi"].startswith("10.48550/arxiv.")
+        )
+    ):
+        raise ValueError("Expected a Scholar paper UUID and DOI for a resolved Zotero job")
+    if "arxiv_doi" in value and (
+        value.get("doi_origin") != "library"
+        or value["doi"].startswith("10.48550/arxiv.")
+        or not value["arxiv_doi"].startswith("10.48550/arxiv.")
+        or _native.publication_doi(value["arxiv_doi"]) != value["arxiv_doi"]
+    ):
+        raise ValueError("Expected an arXiv DOI linked to the published paper")
     return value
 
 
@@ -213,7 +230,11 @@ class SemanticLibrary(Library):
                 zotero.check_source(
                     binding, pdf, expected_sha256=doc["source_sha256"], require_doi=require_doi
                 )
-            portable = {k: v for k, v in binding.items() if k != "client_version"}
+            portable = {
+                k: v
+                for k, v in binding.items()
+                if k not in ("client_version", "doi_origin", "arxiv_doi")
+            }
             upload = self._request(
                 "POST",
                 "content/uploads",

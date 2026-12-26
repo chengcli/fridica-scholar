@@ -138,11 +138,9 @@ def check_source(source, pdf, *, expected_sha256=None, require_doi=False):
         raise ValueError("Zotero client version changed. Review and export the PDF again.")
     if require_doi or "doi" in source:
         doi = _native.publication_doi(parent.get("DOI") or "")
-        if not doi:
-            raise MissingDOI(
-                "Add a publication DOI to the Zotero parent and sync it before indexing."
-            )
-        if "doi" in source and source["doi"] != doi:
+        if not doi and ("doi_origin" not in source or "arxiv_doi" in source):
+            raise MissingDOI("Connect to Scholar and rescan the paper to resolve its DOI.")
+        if doi and "doi" in source and doi != source.get("arxiv_doi", source["doi"]):
             raise ValueError("Zotero DOI changed. Review and export the PDF again.")
     return {
         "synced_version": source["version"],

@@ -109,8 +109,9 @@ function openPanel(window) {
         return node;
     };
     const controller = new window.AbortController();
-    const signal = () => window.AbortSignal.any([controller.signal, window.AbortSignal.timeout(30000)]);
-    const request = (method, path, body) => session.request(method, path, body, signal());
+    const signal = (ms = 30000) => window.AbortSignal.any([controller.signal, window.AbortSignal.timeout(ms)]);
+    const request = (method, path, body) => session.request(method, path, body,
+        signal(path === "papers/resolve-doi" ? 165000 : undefined));
     let papers = [];
     let authors = [];
     let draft;
@@ -230,13 +231,13 @@ function openPanel(window) {
         updateActions();
     }
 
-    function syncItems(parents, onSynced) {
+    function syncItems(parents, onSynced, choices) {
         if (libraryName(libraryID) !== library) throw new Error("Library changed. Reopen Scholar.");
         return syncSelection(request, parents, payload => window.confirm(
             payload.title + " (" + payload.external.key + ")\n\n"
             + "Scholar has different collections or tags at the same Zotero version and time. "
             + "Replace Scholar's saved collections and tags with this Zotero copy?"
-        ), onSynced);
+        ), onSynced, choices);
     }
 
     async function sync() {
@@ -280,7 +281,7 @@ function openPanel(window) {
         const choices = await pdfChoices(parents, library, controller.signal, (item, reason) => {
             skippedCount++;
             skipped.append(element("li", (item.getField("title") || item.key) + " — " + reason));
-        }, workProgress("Checking PDFs", parents.length));
+        }, workProgress("Checking PDFs", parents.length), session ? request : null);
         if (controller.signal.aborted) return;
         collectionBatch = wholeCollection;
         skipped.hidden = !skippedCount;
@@ -331,7 +332,7 @@ function openPanel(window) {
                 await syncItems(parents, (count, paper) => {
                     choices[count - 1] = bindPDFPaper(choices[count - 1], paper);
                     progress(count);
-                });
+                }, choices);
             }
             catch (error) {
                 throw new Error(error.message + " No PDF jobs created. Earlier metadata changes may have been saved.");
@@ -554,6 +555,7 @@ function openPanel(window) {
     }
 
     function showSession() {
+        field("doi-info").hidden = !session;
         field("login").hidden = !!session;
         field("session").hidden = !session;
         field("endpoint").textContent = session?.server || "";

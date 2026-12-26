@@ -1,13 +1,18 @@
 "use strict";
 
-// Validate the entire Zotero field as in knowledge/ingest.rs. Scholar stores
-// 10.48550/arXiv.* as a preprint ID, leaving the publication DOI empty.
+// Keep the arXiv revision in metadata, while comparing and binding the stable DOI.
+function parseDOI(value) {
+    if (typeof value !== "string") return null;
+    const doi = value.trim().replace(/^(?:https?:\/\/(?:dx\.)?doi\.org\/|doi:)/i, "").trim()
+        .replace(/[A-Z]/g, c => c.toLowerCase()); // matches Rust's to_ascii_lowercase
+    if (!/^10\.\d{4,9}\/[^\s\p{Cc}]+$/u.test(doi) || new TextEncoder().encode(doi).length > 2048) return null;
+    if (!doi.startsWith("10.48550/arxiv.")) return { doi };
+    const base = pdfArxiv(doi);
+    return base ? { doi: "10.48550/arxiv." + base, arxiv: doi.slice("10.48550/arxiv.".length) } : null;
+}
+
 function publicationDOI(value) {
-    if (typeof value !== "string") return "";
-    const doi = value.trim().replace(/^(?:https?:\/\/(?:dx\.)?doi\.org\/|doi:)/i, "").trim();
-    if (!/^10\.\d{4,9}\/[^\s\p{Cc}]+$/u.test(doi) || /^10\.48550\/arxiv\./i.test(doi)
-        || new TextEncoder().encode(doi).length > 2048) return "";
-    return doi.replace(/[A-Z]/g, c => c.toLowerCase()); // matches Rust's to_ascii_lowercase
+    return parseDOI(value)?.doi || "";
 }
 
 // Only inspect the paper's first page. Never use a filename, the attachment
@@ -19,17 +24,18 @@ function pdfDOI(value) {
 }
 
 function pdfArxiv(value) {
-    return value.toLowerCase().match(/^(?:arxiv\s*:\s*)?((?:[a-z.-]+\/\d{7}|\d{4}\.\d{4,5}))(?:v\d+)?\b/)?.[1] || "";
+    if (typeof value !== "string") return "";
+    return value.trim().toLowerCase()
+        .match(/^(?:arxiv\s*:\s*|10\.48550\/arxiv\.)?([a-z.-]+\/\d{7}|\d{4}\.\d{4,5})(?:v\d+)?$/)?.[1] || "";
 }
 
-function pdfIdentity(item) {
-    const doi = pdfDOI(item.getField("DOI") || "");
-    const preprint = doi.startsWith("10.48550/arxiv.");
+function pdfIdentity(item, doi = publicationDOI(item.getField("DOI"))) {
+    const preprint = pdfArxiv(doi);
     const archive = /^arxiv$/i.test(item.getField("repository")) ? item.getField("archiveID") : "";
     return {
         title: item.getField("title", false, true).trim(),
         doi: preprint ? "" : doi,
-        arxiv: pdfArxiv(preprint ? doi.slice("10.48550/arxiv.".length) : archive || extraArxiv(item) || ""),
+        arxiv: preprint || pdfArxiv(archive || extraArxiv(item)),
     };
 }
 
@@ -39,7 +45,7 @@ function pdfWords(text) {
         .replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 
-function matchPDF(identity, text) {
+function matchPDF(identity, text, printedDOIs) {
     if (!identity.title || typeof text !== "string") return null;
     // Stop before prose and references. Publisher headers sometimes print
     // the DOI twice, once in a URL and again in a recommended citation.
@@ -54,13 +60,15 @@ function matchPDF(identity, text) {
     const arxivs = new Set();
     for (const [raw] of header.matchAll(/\b10\.\d{4,9}\/[^\s"<>]+/gu)) {
         const doi = pdfDOI(raw);
-        if (doi.startsWith("10.48550/arxiv.")) arxivs.add(pdfArxiv(doi.slice("10.48550/arxiv.".length)));
+        if (doi.startsWith("10.48550/arxiv.")) arxivs.add(pdfArxiv(doi));
         else dois.add(doi);
     }
     for (const [, id] of header.matchAll(/\barxiv(?:\s*:\s*|\.org\/(?:abs|pdf)\/)([\w./-]+)/gi)) {
-        const arxiv = pdfArxiv(id);
+        const arxiv = pdfArxiv(id.replace(/(?:\.pdf)?\.*$/i, ""));
         if (arxiv) arxivs.add(arxiv);
     }
+    // When a preprint is matched, Scholar may only reveal its journal DOI at sync.
+    if (printedDOIs) printedDOIs.push(...dois);
     // A conflicting publication identifier vetoes even a matching title.
     const conflicts = (id, found) => id && found.size && (found.size !== 1 || !found.has(id));
     if (conflicts(identity.doi, dois) || conflicts(identity.arxiv, arxivs)) return null;
