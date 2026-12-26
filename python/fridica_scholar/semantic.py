@@ -530,7 +530,15 @@ def _import_batch(args):
         finally:
             cancel.set()
 
-    summary = dict(total=len(rows), ready=0, skipped=0, indexed=0, pending=0, failed=0, jobs=rows)
+    summary = {
+        "total": len(rows),
+        "ready": 0,
+        "skipped": 0,
+        "indexed": 0,
+        "pending": 0,
+        "failed": 0,
+        "jobs": rows,
+    }
     for row in rows:
         summary[row["status"]] += 1
     return summary
