@@ -40,7 +40,7 @@ class ProgressTests(unittest.TestCase):
         stack.enter_context(patch.dict(os.environ, {"SCHOLAR_CONTENT_TOKEN": "secret"}, clear=True))
         stack.enter_context(patch.object(zotero, "check_source"))
         self.provider = stack.enter_context(
-            patch.object(article, "_run_codex", side_effect=self.parse)
+            patch.object(article, "_run_provider", side_effect=self.parse)
         )
         self.api = stack.enter_context(
             patch.object(semantic.SemanticLibrary, "_request", side_effect=self.request)

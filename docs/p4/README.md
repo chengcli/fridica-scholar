@@ -23,7 +23,7 @@ flowchart LR
     Z["Zotero export or another manager"] --> E["Local identity and PDF checks"]
     E --> L["Extract and retry unresolved blocks"]
     L --> U["Assess uncertain figures and equations"]
-    U --> P["Independent Codex integrity audit"]
+    U --> P["Independent integrity audit"]
     P --> B["Validated article and page PNGs"]
     B --> A["Private Scholar API"]
     A <--> D[("PostgreSQL with pgvector")]
@@ -59,6 +59,39 @@ page images that can reproduce the paper. Only proceed for material approved
 for this provider and destination. For local-only parsing supply another
 producer's compatible bundle.
 
+### Choose the provider
+
+Codex is the default. To parse with [Claude Code](https://code.claude.com/docs/en/headless)
+instead, install its CLI, sign in once by running `claude`, and add
+`--provider claude` to `parse`, `repair`, `import` or `review --serve`.
+Set `SCHOLAR_PDF_PROVIDER=claude` to select it for every command in a
+shell. The flag takes precedence over the variable.
+
+```sh
+fridica-scholar import --batch "$BATCH" --allow-provider --provider claude
+```
+
+`--allow-provider` always applies to the selected provider. **With Claude,
+Anthropic receives the article content** through the account signed in to
+the CLI. Obtain permission for that provider before switching. Every pass
+counts against the account's usage. Set `SCHOLAR_CLAUDE_MODEL` to a model
+name or alias to override the CLI's default model.
+
+Both providers get the same instructions, schemas, validation and
+independent audit. A rerun skips indexed jobs and reuses saved parses, so
+only PDFs without a parse go to the newly selected provider. When a
+provider's usage limit is exhausted, its remaining papers report an
+extraction failure and keep their exported PDFs for such a rerun.
+
+Each Claude call runs `claude --print` in restricted safe mode with no
+saved session, user settings, memory, plugins, MCP servers, subagents or
+web tools. Shell commands run in Claude Code's sandbox. Writes stay in the
+job directory, network requests are denied and the call fails if the
+sandbox cannot start. Linux needs `bubblewrap` and `socat` for it. Scholar
+forwards only `HOME`, `PATH`, `USER`, `LOGNAME` and `CLAUDE_CONFIG_DIR`.
+An `ANTHROPIC_API_KEY` in your shell never reaches the CLI or its tools,
+so sign-in comes from the CLI's own credential store.
+
 With one pending job in a standard Zotero profile, run the following command.
 
 ```sh
@@ -70,7 +103,7 @@ set `BATCH` to the batch path shown by the plugin. Verify the files with
 `fridica-scholar import --batch "$BATCH" --dry-run`. If approved for all
 listed papers, run `fridica-scholar import --batch "$BATCH" --allow-provider`.
 By default, the companion uses four parser threads for a batch. Each runs
-Codex on one PDF in a separate temporary directory. As each extraction
+the selected provider on one PDF in a separate temporary directory. As each extraction
 finishes, the main thread validates and uploads its bundle. The server
 queues it for embedding while parsing continues. Up to two uploads can
 await confirmation at once. The companion reports results in batch order
@@ -96,7 +129,7 @@ the parent and confirm the new export. The local dry run checks files only.
 ### How the parser handles difficult pages
 
 Each approved PDF occupies one parser slot. Its passes run in order. Each
-Codex call gets a fresh workspace and a separate 30-minute timeout. A clean
+provider call gets a fresh workspace and a separate 30-minute timeout. A clean
 parse takes two calls. Difficult pages incur extra calls for recovery,
 assessment and sometimes a second audit. All use the same provider permission.
 
@@ -174,8 +207,8 @@ also start there. **Accepted uncertainty** shows audited repairs with
 unknown or inferred details preserved.
 
 For automatic recovery of existing and newly reported partials, keep
-Zotero open and run this command instead. It permits the configured Codex
-provider to process the papers in this profile.
+Zotero open and run this command instead. It permits the
+[selected provider](#choose-the-provider) to process the papers in this profile.
 
 ```sh
 fridica-scholar review --serve --allow-provider --auto-retry
@@ -216,7 +249,7 @@ fridica-scholar review --serve --allow-provider --index-repairs "$BATCH"
 ```
 
 This command runs retries you request in the review window. Adding
-`--auto-retry` also allows Codex to process partials **across the profile**.
+`--auto-retry` also allows the provider to process partials **across the profile**.
 The upload permission applies only to the named batch. Its manifest must
 contain the Scholar paper UUID and DOI for each entry. A local-only export
 needs a new connected scan before it can use this option.

@@ -565,7 +565,7 @@ class ZoteroImportTests(unittest.TestCase):
         stack.enter_context(patch.object(zotero, "check_source"))
         self.parser = stack.enter_context(patch.object(semantic, "parse_pdf"))
         self.provider = stack.enter_context(
-            patch.object(article, "_run_codex", side_effect=self.extract)
+            patch.object(article, "_run_provider", side_effect=self.extract)
         )
         self.request = stack.enter_context(patch.object(semantic.SemanticLibrary, "_request"))
 

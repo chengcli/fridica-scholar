@@ -6,7 +6,7 @@ const labels = {
     open: "Open", replace: "Needs a better PDF", retry: "Agent retry",
     accept: "Audit requested", confirmed: "Source checked",
 };
-let items = [], shown = [], paper, group = "human", canRetry = false;
+let items = [], shown = [], paper, group = "human", canRetry = false, provider = "Codex";
 let region, zoom, saving = false, timer, filter = "";
 
 function text(tag, value, cls = "") {
@@ -129,8 +129,8 @@ function updateAction() {
     el("save").textContent = !immediate ? "Save decision"
         : choice === "accept" ? "Save and request audit" : "Save and request retry";
     el("policy").textContent = paper.readonly ? paper.note || "No further review needed."
-        : immediate && paper.index_repair ? "Codex will check the paper. Scholar will upload successful repairs for indexing. Notes stay local."
-        : immediate ? "This sends article content to Codex. Repairs and notes stay local."
+        : immediate && paper.index_repair ? `${provider} will check the paper. Scholar will upload successful repairs for indexing. Notes stay local.`
+        : immediate ? `This sends article content to ${provider}. Repairs and notes stay local.`
         : request ? "Saved locally for later processing. This action does not start a retry or index the paper."
         : "Decisions are saved locally. Zotero attachments stay unchanged.";
 }
@@ -232,6 +232,7 @@ async function load(refresh = false) {
         const id = location.hash.slice(1);
         items = result.items;
         canRetry = result.can_retry;
+        provider = result.provider || provider;
         group = items.find(item => item.id === id)?.group || group;
         select(id);
     } catch {

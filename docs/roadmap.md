@@ -92,6 +92,11 @@ paper only after recovery and audit leave unresolved issues. A reviewer
 can request a retry and [enable indexing for one batch](p4/README.md#index-repairs-from-one-batch).
 The companion keeps the original partial for comparison.
 
+PDF parsing can run on [Codex or Claude Code](p4/README.md#choose-the-provider)
+with the same instructions, validation and audit. Compare their partial
+rates and uncertainty on the same reviewed pages before mixing providers
+in a relevance evaluation.
+
 Each collection import has a [live local dashboard](p4/progress.md).
 Once the AWS database is online, connect an authenticated view to the
 versioned snapshots and reconcile indexing with PostgreSQL. Keep local

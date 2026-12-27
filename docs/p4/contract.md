@@ -1,4 +1,4 @@
-# Article format and Codex handoff
+# Article format and agent handoff
 
 This is the data contract for [P4](README.md). A producer can be
 Codex CLI, another parser or a human-assisted workflow. An embedding worker
@@ -61,6 +61,25 @@ The agent writes the much larger article separately with local tools.
 An independent validator must check those files. The receipt alone cannot
 certify them.
 
+To hand the same job to [Claude Code](README.md#choose-the-provider),
+replace the `codex exec` command with the one below. It prints a JSON
+envelope. The schema-checked receipt is its `structured_output` field. An
+envelope with `is_error` set, or without that object, is a failed run.
+Remove the `.claude` folder the CLI can leave in the job before validating.
+
+```sh
+  claude --print --output-format json --json-schema "$(cat receipt.schema.json)" \
+    --no-session-persistence --restricted --safe-mode --strict-mcp-config \
+    --disable-slash-commands --permission-mode dontAsk \
+    --tools Bash,Read,Write,Edit,Glob,Grep --allowedTools Bash,Read,Write,Edit,Glob,Grep \
+    --settings '{"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false,"failIfUnavailable":true},"permissions":{"blockReadsOutsideWorkingDirectories":true,"blockWritesOutsideWorkingDirectories":true},"disableClaudeAiConnectors":true}' \
+    < parse-pdf.md > envelope.json
+```
+
+These flags are based on local Claude Code 2.1.358. Check `claude --help`
+on the runner. Its sandbox restricts shell commands and is not a complete
+security boundary, so the isolation policy below applies to both CLIs.
+
 **Privacy boundary.** A local CLI can send PDF-derived text, images and tool
 output to its configured model provider. Obtain permission for that processing
 and separately for storing full content in Scholar. If remote processing is
@@ -68,9 +87,9 @@ disallowed, use an approved local provider or another local producer of this
 format. A local embedding model does not make the extraction step private.
 
 Use an isolated account or container with pinned, patched tools, a clean
-Codex configuration, no unrelated hooks, MCP connections or secrets and
+agent CLI configuration, no unrelated hooks, MCP connections or secrets and
 no outbound network for child tools. Allow only the approved model transport
-for Codex itself. Keep prompts, tool traces and working files private. Enforce
+for the CLI itself. Keep prompts, tool traces and working files private. Enforce
 read-only inputs and time, memory, page, pixel and byte budgets externally.
 Workspace-write, file modes and `--ephemeral` alone do not impose these
 boundaries. Treat all producer output as untrusted. Remove scratch space

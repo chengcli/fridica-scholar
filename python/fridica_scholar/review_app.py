@@ -10,6 +10,7 @@ from importlib.resources import files
 from uuid import uuid4
 
 from . import (
+    article,
     progress,
     review,
     review_cases,
@@ -52,6 +53,8 @@ class App:
             self.indexer = RepairIndex(self.folder, index_repairs)
         self.read_job = read_job
         self.provider = allow_provider
+        # Name the selected agent CLI once. An unknown choice stops the review at startup.
+        self.label = article.provider_label()
         self.auto = auto_retry
         self.lock = threading.Condition()
         self.cases = {}
@@ -104,6 +107,7 @@ class App:
                     "items": items,
                     "refreshing": self.refreshing or (self.refresh and not self.active),
                     "can_retry": self.provider,
+                    "provider": self.label,
                     "error": self.error,
                 }
                 return "application/json", json.dumps(data, allow_nan=False).encode()

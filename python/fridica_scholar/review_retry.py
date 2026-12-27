@@ -100,7 +100,10 @@ def run(job, source, source_sha256, manifest_sha256, *, accept, allow_provider, 
     """Publish a new managed job only after rechecking the original and the decision."""
     from . import review, semantic
 
-    _require(allow_provider is True, "Explicit permission is required to send PDF content to Codex")
+    _require(
+        allow_provider is True,
+        f"Explicit permission is required to send PDF content to {article.provider_label()}",
+    )
     job = semantic._managed_job(job)
     original = job / "bundle"
 

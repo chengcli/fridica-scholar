@@ -1,16 +1,19 @@
-"""Exercise the article contract with synthetic evidence and an offline Codex double."""
+"""Exercise the article contract with synthetic evidence and offline Codex and Claude doubles."""
 
 import hashlib
+import io
 import json
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from threading import Event
 from unittest.mock import patch
@@ -38,6 +41,10 @@ class ArticleTests(unittest.TestCase):
         self.targets = []
         self.repairs = {}
         self.audit = {}
+        self.envelope = {}
+        self.model = None
+        self.plant = lambda path: None
+        self.addCleanup(article.select_provider, None)
 
     def save(self, status="complete", data=None):
         data = data if data is not None else json.dumps(self.doc).encode()
@@ -204,6 +211,63 @@ class ArticleTests(unittest.TestCase):
         schema = command[command.index("--output-schema") + 1]
         self.assertEqual(schema, result.replace(".json", ".schema.json"))
         self.assertTrue((cwd / schema).is_file())
+        self.respond(cwd, input, prompt, result)
+
+    def claude(self, command, *, cwd, input, env, stdout, **kwargs):
+        self.assertEqual(command[:4], ["claude", "--print", "--output-format", "json"])
+        for flag in (
+            "--no-session-persistence",
+            "--restricted",
+            "--safe-mode",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+        ):
+            self.assertIn(flag, command)
+        self.assertEqual(command[command.index("--permission-mode") + 1], "dontAsk")
+        tools = command[command.index("--tools") + 1]
+        self.assertEqual(tools, command[command.index("--allowedTools") + 1])
+        self.assertEqual(set(tools.split(",")), {"Bash", "Read", "Write", "Edit", "Glob", "Grep"})
+        settings = json.loads(command[command.index("--settings") + 1])
+        self.assertEqual(
+            settings["sandbox"],
+            {
+                "enabled": True,
+                "autoAllowBashIfSandboxed": True,
+                "allowUnsandboxedCommands": False,
+                "failIfUnavailable": True,
+            },
+        )
+        self.assertTrue(all(settings["permissions"].values()))
+        self.assertEqual(len(settings["permissions"]), 2)
+        self.assertTrue(settings["disableClaudeAiConnectors"])
+        self.assertEqual("--model" in command, bool(self.model))
+        if self.model:
+            self.assertEqual(command[command.index("--model") + 1], self.model)
+        self.assertTrue(kwargs["check"])
+        self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
+        (prompt,) = cwd.glob("*.md")
+        self.passes.append(prompt.name)
+        self.assertEqual(input, prompt.read_bytes())
+        self.assertTrue(set(env) <= {"PATH", "HOME", "USER", "LOGNAME", "CLAUDE_CONFIG_DIR"})
+        self.assertEqual((cwd / "input.pdf").read_bytes(), self.source.read_bytes())
+        schema = json.loads(command[command.index("--json-schema") + 1])
+        (name,) = (
+            p.name for p in cwd.glob("*.schema.json") if json.loads(p.read_bytes()) == schema
+        )
+        result = name.replace(".schema.json", ".json")
+        self.respond(cwd, input, prompt, result)
+        # Claude returns the object in its envelope. The CLI also leaves a state folder.
+        reply = json.loads((cwd / result).read_bytes())
+        (cwd / result).unlink()
+        (cwd / ".claude").mkdir()
+        (cwd / ".claude/.cc-writes").write_text("state")
+        envelope = {"type": "result", "subtype": "success", "is_error": False}
+        envelope.update(result=json.dumps(reply), structured_output=reply)
+        envelope.update(self.envelope)
+        self.plant(cwd / result)
+        stdout.write(json.dumps(envelope).encode())
+
+    def respond(self, cwd, input, prompt, result):
         if prompt.name == "parse-pdf.md":
             self.assertEqual(result, "receipt.json")
             self.assertIn(b"scholar.article/1", input)
@@ -272,6 +336,154 @@ class ArticleTests(unittest.TestCase):
             self.assertFalse(any(p.exists() for p in workspaces))
         self.assertEqual({p.name for p in self.output.iterdir()}, {"receipt.json", "out"})
         self.assertEqual(validate_bundle(self.output, source=self.source), self.doc)
+
+    def test_claude_runs_sandboxed_and_saves_only_the_checked_reply(self):
+        self.assertEqual(article.select_provider("claude"), "claude")
+        secrets = {"SCHOLAR_TOKEN": "private", "ANTHROPIC_API_KEY": "private", "USER": "reader"}
+        with (
+            patch.dict(os.environ, secrets),
+            patch("fridica_scholar.article.subprocess.run", side_effect=self.claude) as run,
+        ):
+            with self.assertRaisesRegex(ArticleError, "permission.*Claude"):
+                parse_pdf(self.source, self.output)
+            run.assert_not_called()
+            self.assertEqual(parse_pdf(self.source, self.output, allow_provider=True), self.doc)
+            self.assertEqual(self.passes, ["parse-pdf.md", "audit-pdf.md"])
+            self.assertEqual(run.call_args.kwargs["env"]["USER"], "reader")
+            workspaces = {call.kwargs["cwd"] for call in run.call_args_list}
+            self.assertEqual(len(workspaces), 2)
+            self.assertFalse(any(p.exists() for p in workspaces))
+        self.assertEqual({p.name for p in self.output.iterdir()}, {"receipt.json", "out"})
+        self.assertEqual(validate_bundle(self.output, source=self.source), self.doc)
+
+    def test_claude_recovery_layers_match_codex(self):
+        article.select_provider("claude")
+        self.repairs["recover-text.md"] = [self.damaged_equation()]
+        with patch.object(subprocess, "run", side_effect=self.claude):
+            parsed = parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertEqual(self.passes, ["parse-pdf.md", "recover-text.md", "audit-pdf.md"])
+        self.assertEqual(self.targets, [["p1b4"]])
+        self.assertEqual(list(self.changes), ["p1b4"])
+        self.assertEqual(parsed["pages"][0]["state"], "ok")
+
+    def test_claude_failed_or_malformed_reply_is_never_admitted(self):
+        article.select_provider("claude")
+        for envelope in (
+            {"is_error": True},
+            {"is_error": None},
+            {"structured_output": None},
+            {"structured_output": ["complete"]},
+        ):
+            self.envelope = envelope
+            with (
+                self.subTest(envelope=envelope),
+                patch("fridica_scholar.article.subprocess.run", side_effect=self.claude) as run,
+                self.assertRaisesRegex(ArticleError, "Claude PDF extraction failed"),
+            ):
+                parse_pdf(self.source, self.output, allow_provider=True)
+            self.assertFalse(run.call_args.kwargs["cwd"].exists())
+            self.assertFalse(self.output.exists())
+        for reply in (b"", b"not JSON", b"[]", b'"complete"'):
+            with (
+                self.subTest(reply=reply),
+                patch(
+                    "fridica_scholar.article.subprocess.run",
+                    side_effect=lambda *a, stdout, reply=reply, **k: stdout.write(reply),
+                ),
+                self.assertRaisesRegex(ArticleError, "Claude PDF extraction failed"),
+            ):
+                parse_pdf(self.source, self.output, allow_provider=True)
+            self.assertFalse(self.output.exists())
+        for exc, error in (
+            (subprocess.TimeoutExpired("claude", 1), "Claude PDF extraction timed out"),
+            (subprocess.CalledProcessError(1, "claude"), "Claude PDF extraction failed"),
+            (FileNotFoundError(), "Could not start the Claude CLI"),
+        ):
+            with (
+                self.subTest(exception=exc),
+                patch("fridica_scholar.article.subprocess.run", side_effect=exc),
+                self.assertRaisesRegex(ArticleError, error),
+            ):
+                parse_pdf(self.source, self.output, allow_provider=True)
+            self.assertFalse(self.output.exists())
+
+    def test_claude_reply_never_follows_a_planted_link(self):
+        article.select_provider("claude")
+        external = self.job.parent / "external"
+        external.write_bytes(b"private")
+        self.plant = lambda path: path.symlink_to(external)
+        with patch("fridica_scholar.article.subprocess.run", side_effect=self.claude):
+            self.assertEqual(parse_pdf(self.source, self.output, allow_provider=True), self.doc)
+        self.assertEqual(external.read_bytes(), b"private")
+        self.plant = lambda path: path.mkdir()
+        with (
+            patch("fridica_scholar.article.subprocess.run", side_effect=self.claude),
+            self.assertRaisesRegex(ArticleError, "Claude PDF extraction failed"),
+        ):
+            parse_pdf(self.source, self.job.parent / "second", allow_provider=True)
+        self.assertFalse((self.job.parent / "second").exists())
+
+    def test_provider_selection(self):
+        self.assertEqual(article.select_provider(None), "codex")
+        with patch.dict(os.environ, {"SCHOLAR_PDF_PROVIDER": " Claude "}):
+            self.assertEqual(article.provider_label(), "Claude")
+            self.assertEqual(article.select_provider("codex"), "codex")
+            self.assertEqual(article.select_provider(None), "claude")
+        for name in ("gemini", "Claude", ""):
+            with self.subTest(name=name), self.assertRaisesRegex(ArticleError, "Unknown PDF"):
+                article.select_provider(name)
+        with (
+            patch.dict(os.environ, {"SCHOLAR_PDF_PROVIDER": "gemini"}),
+            patch("fridica_scholar.article.subprocess.run") as run,
+            self.assertRaisesRegex(ArticleError, "Unknown PDF provider"),
+        ):
+            parse_pdf(self.source, self.output, allow_provider=True)
+        run.assert_not_called()
+        self.assertEqual(article.provider_label(), "Codex")
+
+    def test_cli_selects_claude_and_its_model(self):
+        from fridica_scholar import semantic
+
+        self.model = "claude-opus-5-6"
+        args = ["parse", str(self.source), str(self.output), "--allow-provider"]
+        with (
+            patch.dict(os.environ, {"SCHOLAR_CLAUDE_MODEL": self.model}),
+            patch("fridica_scholar.article.subprocess.run", side_effect=self.claude),
+            redirect_stdout(io.StringIO()) as out,
+        ):
+            self.assertEqual(semantic.main([*args, "--provider", "claude"]), 0)
+        self.assertEqual(json.loads(out.getvalue())["page_count"], 1)
+        self.assertEqual(self.passes, ["parse-pdf.md", "audit-pdf.md"])
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as err:
+            semantic.main([*args, "--provider", "gemini"])
+        self.assertEqual(err.exception.code, 2)
+
+    @unittest.skipUnless(os.name == "posix", "requires an executable script")
+    def test_batch_claude_reply_larger_than_a_pipe_is_captured(self):
+        article.select_provider("claude")
+        fake = self.job.parent / "bin/claude"
+        fake.parent.mkdir()
+        fake.write_text(f"""#!{sys.executable} -I
+import json, os, sys
+from pathlib import Path
+assert sys.stdin.buffer.read() == Path("parse-pdf.md").read_bytes()
+assert "SCHOLAR_TOKEN" not in os.environ
+os.mkdir(".claude")
+reply = {{"status": "complete", "padding": "x" * 300000}}
+json.dump({{"is_error": False, "structured_output": reply}}, sys.stdout)
+""")
+        fake.chmod(0o700)
+        with (
+            patch.dict(os.environ, PATH=str(fake.parent), SCHOLAR_TOKEN="private"),
+            article._stage_pdf(
+                self.source, self.output, allow_provider=True, expected_sha256=None
+            ) as staged,
+        ):
+            article._execute(staged.job, 10, cancel=Event())
+            reply = json.loads((staged.job / "receipt.json").read_bytes())
+            self.assertEqual((reply["status"], len(reply["padding"])), ("complete", 300000))
+            self.assertFalse((staged.job / ".claude").exists())
+            self.assertEqual(stat.S_IMODE((staged.job / "receipt.json").stat().st_mode), 0o600)
 
     def repair(self, index):
         block = self.blocks[index]
@@ -1019,7 +1231,7 @@ class ArticleTests(unittest.TestCase):
             patch.object(subprocess, "Popen") as start,
             self.assertRaisesRegex(ArticleError, "cancelled"),
         ):
-            article._run_codex(self.job, 1800, cancel=cancel)
+            article._run_provider(self.job, 1800, cancel=cancel)
         start.assert_not_called()
 
     @unittest.skipUnless(os.name == "posix", "requires POSIX process groups")
@@ -1034,7 +1246,7 @@ class ArticleTests(unittest.TestCase):
             process = launch.return_value.__enter__.return_value
             process.poll.return_value = None
             with self.assertRaisesRegex(ArticleError, "timed out"):
-                article._run_codex(staged.job, 0, cancel=Event())
+                article._run_provider(staged.job, 0, cancel=Event())
             self.assertTrue(launch.call_args.kwargs["start_new_session"])
             kill.assert_called_once_with(process.pid, signal.SIGKILL)
         self.assertFalse(staged.job.exists())
@@ -1070,7 +1282,7 @@ os.wait()
             ThreadPoolExecutor(max_workers=1) as pool,
         ):
             ready = staged.job / "ready"
-            future = pool.submit(article._run_codex, staged.job, 10, cancel=cancel)
+            future = pool.submit(article._run_provider, staged.job, 10, cancel=cancel)
             deadline = time.monotonic() + 5
             try:
                 while not ready.exists() and not future.done() and time.monotonic() < deadline:

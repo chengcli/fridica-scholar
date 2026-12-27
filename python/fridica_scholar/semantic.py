@@ -43,7 +43,7 @@ COMMANDS = {
     "import": "Parse, upload and track a Zotero job or an exported batch",
     "review": "Rebuild the private Zotero review report or start an interactive local review",
     "check-zotero": "Check a local Zotero export without uploading",
-    "parse": "Extract, repair and independently audit a local PDF with Codex CLI",
+    "parse": "Extract, repair and independently audit a local PDF with Codex or Claude Code CLI",
     "repair": "Retry unresolved blocks and audit a partial bundle in a new directory",
     "validate": "Check a local article bundle",
     "upload": "Send a validated article to Scholar",
@@ -491,7 +491,9 @@ def _batch_jobs(path):
 
 def _check_parse_source(args, job, source, digest):
     if not args.allow_provider:
-        raise ValueError("Use --allow-provider to permit Codex to process the PDF")
+        raise ValueError(
+            f"Use --allow-provider to permit {article.provider_label()} to process the PDF"
+        )
     if not source["library"].startswith("local/"):
         with zotero.record_pdf_warning(_managed_job(job)):
             zotero.check_source(source, job / "input.pdf", expected_sha256=digest, require_doi=True)
@@ -612,7 +614,7 @@ def _batch_errors(row):
 
 @contextmanager
 def _batch_signals():
-    # Codex processes run in separate POSIX sessions. Give the batch
+    # Agent CLI processes run in separate POSIX sessions. Give the batch
     # the same chance to stop them on termination as on a keyboard interrupt.
     def terminate(signum, _frame):
         raise SystemExit(128 + signum)
@@ -679,7 +681,7 @@ def _import_batch(args):
                 submit_indexing(job, entry, row, doc)
             dashboard.result(job, row)
 
-    # Parser threads run Codex and check its JSON and PNG evidence. All PyMuPDF
+    # Parser threads run the agent CLI and check its JSON and PNG evidence. All PyMuPDF
     # inspection, publication and upload validation stay on the calling thread.
     # On interruption both pools must exit before their workspaces disappear.
     with (
@@ -712,7 +714,7 @@ def _import_batch(args):
                             )
                         )
                         future = parsers.submit(
-                            article._run_codex, stage.job, article._PARSE_TIMEOUT, cancel=cancel
+                            article._run_provider, stage.job, article._PARSE_TIMEOUT, cancel=cancel
                         )
                         parsing[future] = job, entry, row, stage, workspace
                     elif row["status"] in ("upload", "queued"):
@@ -881,7 +883,12 @@ def main(argv=None) -> int:
         command.add_argument(
             "--allow-provider",
             action="store_true",
-            help="Permit the Codex provider to receive article content",
+            help="Permit the selected provider to receive article content",
+        )
+        command.add_argument(
+            "--provider",
+            choices=sorted(article._PROVIDERS),
+            help="Agent CLI that parses PDFs. Defaults to SCHOLAR_PDF_PROVIDER, then codex",
         )
     check = sub["check-zotero"]
     check.add_argument("--source", type=Path, required=True, help="Exported source.json")
@@ -948,6 +955,8 @@ def main(argv=None) -> int:
     if args.command == "import" and args.dry_run and not args.batch:
         parser.error("--dry-run requires --batch")
     try:
+        if getattr(args, "provider", None):
+            article.select_provider(args.provider)
         result = _run(args)
         print(json.dumps(result, allow_nan=False))
         if args.command == "import" and args.batch and result["failed"]:

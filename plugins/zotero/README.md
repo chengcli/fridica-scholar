@@ -191,6 +191,9 @@ Scholar server may store their contents, run the following command.
 fridica-scholar import --batch "$BATCH" --allow-provider
 ```
 
+To use Claude Code instead, add `--provider claude` after checking that
+[Anthropic may receive the PDFs](../../docs/p4/README.md#choose-the-provider).
+
 Keep Zotero and the private connection open. The companion uses four local
 parser threads by default. Each handles one approved PDF at a time,
 including [recovery and an independent audit](../../docs/p4/README.md#how-the-parser-handles-difficult-pages).

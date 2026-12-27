@@ -59,6 +59,20 @@ class ReviewAppTests(unittest.TestCase):
         data = {"id": item["id"], "version": item["version"], "decision": decision, "note": note}
         return self.app.post("/decision", data)["item"]
 
+    def test_review_names_the_provider_that_receives_content(self):
+        self.addCleanup(article.select_provider, None)
+        for name, label in (("codex", "Codex"), ("claude", "Claude")):
+            article.select_provider(name)
+            self.load(allow_provider=True)
+            data = json.loads(self.app.get("/items")[1])
+            self.assertEqual((data["can_retry"], data["provider"]), (True, label))
+        article.select_provider(None)
+        with (
+            patch.dict("os.environ", {"SCHOLAR_PDF_PROVIDER": "gemini"}),
+            self.assertRaisesRegex(ValueError, "Unknown PDF provider"),
+        ):
+            self.load(allow_provider=True)
+
     def test_local_note_survives_restart_and_rejects_stale_form_or_revision(self):
         item = self.load()
         self.assertEqual(item["group"], "agent")
