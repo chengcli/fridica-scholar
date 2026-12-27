@@ -21,14 +21,31 @@ from . import (
 )
 
 
-def _allowed(case, choice):
-    if case.item["readonly"]:
+def _allowed(case, choice, ignore=()):
+    item = case.item
+    if item["readonly"]:
         return False
+    if ignore:
+        # A reviewer may leave out only what this review showed them.
+        shown = {f["block"] or f"p{f['page']}" for f in item["flags"] if f["page"]}
+        shown.update(f"p{f['page']}" for f in item["flags"] if f["page"])
+        if (
+            not item["ignorable"]
+            or choice not in ("approve", "retry", "accept")
+            or len(set(ignore)) != len(ignore)
+            or not shown.issuperset(ignore)
+        ):
+            return False
     if choice in ("open", "replace"):
         return True
-    if case.item.get("reimport") or not case.manifest:
+    if item.get("reimport") or not case.manifest:
         return choice == "confirmed"
-    return choice == "retry" or (choice == "accept" and case.item["eligible"])
+    if choice == "approve":
+        left = {*ignore}
+        return item["acceptable"] and all(
+            region in left or region.split("b")[0] in left for region in item["blockers"]
+        )
+    return choice == "retry" or (choice == "accept" and item["eligible"])
 
 
 def _attempt(folder, case):
@@ -61,6 +78,7 @@ class App:
         self.pending = {}
         self.active = None
         self.failed = set()
+        self.resume = True
         self.deferred = {}
         self.refresh = True
         self.refreshing = False
@@ -80,8 +98,10 @@ class App:
         item = review_cases.state(self.folder, case)
         item["index_repair"] = bool(self.indexer and self.indexer.matches(case))
         if case.key in self.failed:
+            # The reviewer sees only their own queue. Return what they asked for and did not get.
             item.update(
-                group="agent", reason="Recovery did not complete. The evidence is unchanged."
+                group=case.item["group"],
+                reason="Recovery did not complete. The evidence is unchanged.",
             )
         elif case.key == self.active:
             item.update(
@@ -91,6 +111,14 @@ class App:
             item.update(group="agent", reason="Waiting for the local recovery worker.")
         elif case.key in self.deferred and not os.path.lexists(_attempt(self.folder, case)):
             item.update(group="agent", reason="Waiting to verify the current PDF with Zotero.")
+        elif (
+            item["group"] == "agent"
+            and item["decision"] == "open"
+            and _allowed(case, "retry")
+            and (not self.auto or os.path.lexists(_attempt(self.folder, case)))
+        ):
+            # Nothing in this session will pick the paper up again.
+            item["waiting"] = True
         return item
 
     def get(self, path):
@@ -128,16 +156,22 @@ class App:
                 return {"refreshing": True}
             if path != "/decision":
                 raise KeyError
-            if set(data) != {"id", "version", "decision", "note"} or not all(
-                isinstance(v, str) for v in data.values()
+            ignore = data.get("ignore", [])
+            data = {k: v for k, v in data.items() if k != "ignore"}
+            if (
+                set(data) != {"id", "version", "decision", "note"}
+                or not all(isinstance(v, str) for v in data.values())
+                or not isinstance(ignore, list)
+                or len(ignore) > 256
+                or not all(isinstance(region, str) for region in ignore)
             ):
                 raise ValueError("Invalid decision")
             case = self.cases[data["id"]]
             choice, note = data["decision"], data["note"]
             note.encode("utf-8")
-            if not _allowed(case, choice) or len(note) > 1000 or not case.current():
+            if not _allowed(case, choice, ignore) or len(note) > 1000 or not case.current():
                 raise ValueError("Invalid decision or stale evidence")
-            run = choice in ("retry", "accept") and self.provider
+            run = choice == "approve" or (choice in ("retry", "accept") and self.provider)
             if run and (case.key == self.active or case.key in self.pending):
                 raise ValueError("Already queued")
             with progress._lock(self.folder):
@@ -146,23 +180,52 @@ class App:
                 version = uuid4().hex
                 zotero._write_json(
                     self.folder / f"review-decision-{case.key}.json",
-                    dict(data, format=review_cases.FORMAT, version=version),
+                    dict(
+                        data,
+                        format=review_cases.FORMAT,
+                        version=version,
+                        queued=bool(run),
+                        ignore=ignore,
+                    ),
                 )
             self.failed.discard(case.key)
             self.deferred.pop(case.key, None)
             self.pending.pop(case.key, None)
             if run:
-                self.pending[case.key] = (version, choice == "accept")
+                self.pending[case.key] = (version, choice)
             self.refresh = True
             self.lock.notify()
             return {"item": self._item(case)}
 
+    def _requeue(self):
+        # A restart must not drop a request this computer already accepted for processing.
+        for case in self.cases.values():
+            try:
+                saved = review_cases.record(self.folder, case.key)
+            except (ValueError, KeyError, TypeError, OSError, RecursionError):
+                continue
+            choice = saved["decision"]
+            if (
+                saved["queued"]
+                and choice in ("retry", "accept", "approve")
+                and (choice == "approve" or self.provider)
+                and _allowed(case, choice, saved["ignore"])
+            ):
+                self.pending.setdefault(case.key, (saved["version"], choice))
+
     def _next(self):
+        if self.resume and self.stamp is not None:
+            self.resume = False
+            self._requeue()
         while self.pending:
-            key = next(iter(self.pending))
-            version, accept = self.pending.pop(key)
+            # An acceptance is local and immediate. Never hold it behind a provider request.
+            key = next(
+                (k for k, (_, choice) in self.pending.items() if choice == "approve"),
+                next(iter(self.pending)),
+            )
+            version, choice = self.pending.pop(key)
             if key in self.cases:
-                return self.cases[key], version, accept
+                return self.cases[key], version, choice
         if not self.auto:
             return
         for case in self.cases.values():
@@ -178,9 +241,9 @@ class App:
                 continue
             # A closed Zotero instance must not consume the automatic attempt.
             self.deferred[case.key] = time.monotonic() + 300
-            return case, decision["version"], False, True
+            return case, decision["version"], "retry", True
 
-    def _recover(self, case, version, accept, automatic=False):
+    def _recover(self, case, version, choice, automatic=False):
         def current():
             with self.lock:
                 return (
@@ -204,15 +267,19 @@ class App:
                 if os.path.lexists(path):
                     return None
                 zotero._write_json(path, {"id": case.key, "manifest": case.manifest})
-        job = review_retry.run(
-            case.job,
-            case.source,
-            case.pdf_hash,
-            case.manifest,
-            accept=accept,
-            allow_provider=self.provider,
-            still_current=current,
-        )
+        binding = (case.job, case.source, case.pdf_hash, case.manifest)
+        # The decision version checked by current() binds these regions to this request.
+        ignore = [] if automatic else review_cases.record(self.folder, case.key)["ignore"]
+        if choice == "approve":
+            job = review_retry.approve(*binding, still_current=current, ignore=ignore)
+        else:
+            job = review_retry.run(
+                *binding,
+                accept=choice == "accept",
+                allow_provider=self.provider,
+                still_current=current,
+                ignore=ignore,
+            )
         if self.indexer and job is not None:
             try:
                 self.indexer.submit(case, job, current)

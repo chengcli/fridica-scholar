@@ -55,8 +55,10 @@ class ReviewAppTests(unittest.TestCase):
         (item,) = json.loads(self.app.get("/items")[1])["items"]
         return item
 
-    def decide(self, item, decision, note=""):
+    def decide(self, item, decision, note="", ignore=None):
         data = {"id": item["id"], "version": item["version"], "decision": decision, "note": note}
+        if ignore is not None:
+            data["ignore"] = ignore
         return self.app.post("/decision", data)["item"]
 
     def test_review_names_the_provider_that_receives_content(self):
@@ -195,6 +197,100 @@ class ReviewAppTests(unittest.TestCase):
         (fresh / "review-exhaustion.json").unlink()
         self.assertEqual(self.load(allow_provider=True, auto_retry=True)["group"], "agent")
         self.assertIsNone(self.app._next())
+
+    def escalate(self):
+        """Leave the paper with a person after one complete, unsuccessful recovery."""
+        self.load(allow_provider=True, auto_retry=True)
+        audit = {
+            "source_sha256": self.doc["source_sha256"],
+            "checked_pages": [1],
+            "checked_repairs": [],
+            "verdict": "review",
+            "findings": [{"page": 1, "block_id": "p1b5", "issue": "visual"}],
+        }
+        replies = [{"repairs": []}] * 3 + [{"assessments": []}, audit]
+        with (
+            patch.object(zotero, "check_source"),
+            patch.object(layers, "_pass", side_effect=replies),
+        ):
+            self.app._recover(*self.app._next())
+        return self.load()
+
+    def test_reviewer_accepts_the_extraction_without_a_provider(self):
+        waiting = self.load()
+        self.assertTrue(waiting["waiting"])
+        self.assertFalse(waiting["acceptable"])
+        with self.assertRaises(ValueError):
+            self.decide(waiting, "approve")
+        self.assertNotIn("waiting", self.load(allow_provider=True, auto_retry=True))
+        item = self.escalate()
+        self.assertEqual((item["group"], item["acceptable"]), ("human", True))
+        self.assertNotIn("waiting", item)
+        saved = self.decide(item, "approve", "Matches the source")
+        self.assertEqual((saved["group"], saved["decision"]), ("agent", "approve"))
+        with patch.object(article, "_execute") as provider:
+            fresh = self.app._recover(*self.app._next())
+        provider.assert_not_called()
+        self.assertEqual(
+            json.loads((fresh / "bundle/receipt.json").read_text())["status"], "complete"
+        )
+        accepted = self.load()
+        self.assertTrue(accepted["readonly"])
+        self.assertEqual(accepted["reason"], "Accepted by the reviewer. Awaiting indexing.")
+        self.assertNotEqual(accepted["group"], "human")
+        self.assertIn("Human review (0)", (self.folder / "review.html").read_text())
+
+    def test_reviewer_ignores_only_regions_this_review_showed(self):
+        waiting = self.load()
+        self.assertFalse(waiting["ignorable"])
+        with self.assertRaises(ValueError):
+            self.decide(waiting, "retry", ignore=["p1b5"])
+        item = self.escalate()
+        self.assertEqual((item["ignorable"], item["blockers"], item["ignore"]), (True, [], []))
+        for choice, ignore in (
+            ("approve", ["p1b1"]),
+            ("approve", ["p2"]),
+            ("approve", ["p1b5", "p1b5"]),
+            ("approve", "p1b5"),
+            ("approve", [5]),
+            ("replace", ["p1b5"]),
+        ):
+            with self.subTest(choice=choice, ignore=ignore), self.assertRaises(ValueError):
+                self.decide(item, choice, ignore=ignore)
+        saved = self.decide(item, "approve", ignore=["p1b5"])
+        self.assertEqual(saved["ignore"], ["p1b5"])
+        self.load()
+        fresh = self.app._recover(*self.app._next())
+        doc = json.loads((fresh / "bundle/out/document.json").read_text())
+        self.assertEqual(len(doc["pages"][0]["blocks"]), len(self.doc["pages"][0]["blocks"]) - 1)
+        self.assertNotIn("figure", {b["content"]["kind"] for b in doc["pages"][0]["blocks"]})
+
+    def test_restart_keeps_queued_requests_and_failures_return_to_the_reviewer(self):
+        item = self.escalate()
+        self.decide(item, "approve")
+        self.load()
+        self.app.pending = {"other": ("1", "retry"), **self.app.pending}
+        self.app.cases["other"] = self.app.cases[item["id"]]
+        case, _, choice = self.app._next()
+        self.assertEqual((case.key, choice), (item["id"], "approve"))
+        self.assertEqual(self.app._next()[2], "retry")
+        self.assertIsNone(self.app._next())
+        self.load(allow_provider=True)
+        self.decide(self.decide(self.app._item(case), "open"), "retry")
+        self.load()
+        self.assertIsNone(self.app._next())
+        self.load(allow_provider=True)
+
+        def fail(*args, **options):
+            self.app.stopped = True
+            raise ValueError("offline")
+
+        with patch.object(review_app.review_retry, "run", side_effect=fail) as run:
+            self.app.work()
+        run.assert_called_once()
+        (failed,) = json.loads(self.app.get("/items")[1])["items"]
+        self.assertEqual((failed["group"], failed["decision"]), ("human", "retry"))
+        self.assertIn("did not complete", failed["reason"])
 
     def test_audited_uncertainty_is_readonly_and_does_not_upload(self):
         item = self.load(allow_provider=True)

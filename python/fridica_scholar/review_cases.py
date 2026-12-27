@@ -14,17 +14,22 @@ FORMAT = "scholar.review-decision/1"
 def record(folder, key):
     path = folder / f"review-decision-{key}.json"
     if not os.path.lexists(path):
-        return {"version": "0", "decision": "open", "note": ""}
+        return {"version": "0", "decision": "open", "note": "", "queued": False, "ignore": []}
     data = json.loads(article._read(path, 16384), object_pairs_hook=article._object)
     if (
         data["format"] != FORMAT
         or data["id"] != key
-        or data["decision"] not in ("open", "confirmed", "replace", "retry", "accept")
+        or data["decision"] not in ("open", "confirmed", "replace", "retry", "accept", "approve")
         or not isinstance(data["note"], str)
         or not isinstance(data["version"], str)
     ):
         raise ValueError("Invalid saved decision")
-    return {k: data[k] for k in ("version", "decision", "note")}
+    saved = {k: data[k] for k in ("version", "decision", "note")}
+    ignore = data.get("ignore", [])
+    if not isinstance(ignore, list) or not all(isinstance(region, str) for region in ignore):
+        raise ValueError("Invalid saved decision")
+    # Set only for a request the review session accepted for processing.
+    return dict(saved, queued=data.get("queued") is True, ignore=ignore)
 
 
 def state(folder, case):
@@ -50,6 +55,8 @@ def state(folder, case):
         item.update(
             group="agent", reason="Request saved. Submit in a provider-enabled review to run it."
         )
+    elif decision == "approve":
+        item.update(group="agent", reason="Accepted by the reviewer. Preparing it for indexing.")
     return item
 
 
@@ -102,6 +109,9 @@ class Case:
             "pdf": f"pdf/{key}" if pdf_hash else None,
             "flags": [],
             "eligible": False,
+            "acceptable": False,
+            "ignorable": False,
+            "blockers": [],
             "group": "agent",
             "reason": "Source check pending. No manual review requested.",
             "readonly": False,
@@ -237,6 +247,8 @@ def article_case(job, source, doc, metadata, link, manifest, *, repaired=False):
         else:
             case.flag("The repair passed validation and is ready for import.", ["repaired"])
         item.update(readonly=True, reason="Repaired and audited. Awaiting indexing.")
+        if review_retry.ACCEPTED in doc["producer"]["tools"]:
+            item["reason"] = "Accepted by the reviewer. Awaiting indexing."
     elif item.get("reimport"):
         item["reason"] = "A page image is missing. A fresh extraction is required."
     elif layers._PENDING in doc["producer"]["tools"]:
@@ -244,8 +256,13 @@ def article_case(job, source, doc, metadata, link, manifest, *, repaired=False):
     else:
         item["eligible"] = review_retry.eligible(doc)
         if review_retry.exhausted(job, case.pdf_hash, manifest, doc):
+            blockers = review_retry.blocking(doc)
             item.update(
                 group="human",
+                # With blockers, acceptance needs the reviewer to leave those regions out.
+                acceptable=review_retry.acceptable(doc, blockers),
+                ignorable=True,
+                blockers=blockers,
                 reason="Recovery and audit could not resolve all regions. Check the source below.",
             )
     return case

@@ -226,3 +226,147 @@ class ReviewRetryTests(unittest.TestCase):
         ):
             review_retry.run(**dict(self.args, still_current=Mock(side_effect=[True, False])))
         self.assertEqual(list(self.job.parent.iterdir()), [self.job])
+
+    def approve(self, **changes):
+        args = {k: v for k, v in self.args.items() if k not in ("accept", "allow_provider")}
+        return review_retry.approve(**dict(args, **changes))
+
+    def test_reviewer_acceptance_clears_flags_without_a_provider_or_content_change(self):
+        original = (self.job / "bundle/out/document.json").read_bytes()
+        with patch.object(article, "_execute") as provider:
+            fresh = self.approve()
+        provider.assert_not_called()
+        self.assertEqual((self.job / "bundle/out/document.json").read_bytes(), original)
+        doc = article.validate_bundle(fresh / "bundle", source=fresh / "input.pdf")
+        self.assertEqual(doc["producer"]["tools"][-1], review_retry.ACCEPTED)
+        for page, before in zip(doc["pages"], json.loads(original)["pages"]):
+            self.assertEqual((page["state"], page["issues"]), ("ok", []))
+            self.assertEqual(
+                [b["content"] for b in page["blocks"]], [b["content"] for b in before["blocks"]]
+            )
+        self.assertEqual(json.loads((fresh / "source.json").read_text()), self.source)
+        self.assertEqual(
+            json.loads((fresh / "review-metadata.json").read_text())["source_sha256"],
+            self.doc["source_sha256"],
+        )
+        for stale in ({"manifest_sha256": "0" * 64}, {"still_current": lambda: False}):
+            with self.assertRaises(ValueError):
+                self.approve(**stale)
+        self.assertEqual(len(list(self.job.parent.glob("scholar-*"))), 2)
+
+    def test_reviewer_cannot_accept_missing_or_unaudited_content(self):
+        self.assertTrue(review_retry.acceptable(self.doc))
+
+        def changed(edit):
+            doc = json.loads(json.dumps(self.doc))
+            edit(doc, doc["pages"][0])
+            return doc
+
+        def placeholder(doc, page):
+            block = next(b for b in page["blocks"] if b["content"]["kind"] == "text")
+            block["content"]["text"] = "Zonal [unreadable] winds"
+
+        def equation(doc, page):
+            block = next(b for b in page["blocks"] if b["content"]["kind"] == "equation")
+            block["content"]["latex"] = None
+
+        for edit in (
+            placeholder,
+            equation,
+            lambda doc, page: page["issues"].append("limit"),
+            lambda doc, page: page.update(blocks=[]),
+            lambda doc, page: doc["producer"]["tools"].append(layers._PENDING),
+        ):
+            self.assertFalse(review_retry.acceptable(changed(edit)))
+        (self.job / "bundle/out/document.json").write_bytes(
+            json.dumps(changed(placeholder)).encode()
+        )
+        with self.assertRaises(ValueError):
+            self.approve()
+        self.assertEqual(len(list(self.job.parent.glob("scholar-*"))), 1)
+
+    def save(self, doc):
+        raw = json.dumps(doc).encode()
+        (self.job / "bundle/out/document.json").write_bytes(raw)
+        receipt = json.loads((self.job / "bundle/receipt.json").read_text())
+        receipt["manifest_sha256"] = hashlib.sha256(raw).hexdigest()
+        (self.job / "bundle/receipt.json").write_text(json.dumps(receipt))
+        return receipt["manifest_sha256"]
+
+    def test_reviewer_leaves_out_a_region_or_page_outside_the_article(self):
+        before = [b["content"] for b in self.page["blocks"]]
+        fresh = self.approve(ignore=["p1b5"])
+        doc = article.validate_bundle(fresh / "bundle", source=fresh / "input.pdf")
+        (page,) = doc["pages"]
+        self.assertEqual([b["id"] for b in page["blocks"]][3:5], ["p1b4", "p1b5"])
+        self.assertEqual([b["content"] for b in page["blocks"]], before[:4] + before[5:])
+        self.assertEqual(
+            doc["producer"]["tools"][-2:], [review_retry.IGNORED, review_retry.ACCEPTED]
+        )
+        # A paper needs content. An unknown region never widens what is left out.
+        for ignore in (["p1"], ["p1b99"], ["p2"]):
+            self.assertFalse(review_retry.acceptable(self.doc, ignore))
+            with self.assertRaises(ValueError):
+                self.approve(ignore=ignore)
+
+        text = next(b for b in self.page["blocks"] if b["content"]["kind"] == "text")
+        text["content"]["text"] = "Cover [unreadable] page"
+        text["issues"] = ["unreadable"]
+        self.page["issues"].append("unreadable")
+        self.assertEqual(review_retry.blocking(self.doc), [text["id"]])
+        self.assertFalse(review_retry.acceptable(self.doc))
+        self.assertTrue(review_retry.acceptable(self.doc, [text["id"]]))
+        fresh = self.approve(manifest_sha256=self.save(self.doc), ignore=[text["id"]])
+        doc = article.validate_bundle(fresh / "bundle", source=fresh / "input.pdf")
+        self.assertNotIn("[unreadable]", json.dumps(doc))
+
+    def test_ignored_regions_keep_references_between_retained_blocks_valid(self):
+        blocks = self.page["blocks"]
+        texts = [b for b in blocks if b["content"]["kind"] == "text"]
+        first, second, third = texts[0], texts[1], texts[2]
+        third["continues"] = second["id"]
+        attribute = {
+            "name": "caption",
+            "status": "observed",
+            "value": "Bands",
+            "sources": [second["id"], third["id"]],
+            "reason": "Stated nearby",
+        }
+        blocks[4]["attributes"] = [attribute]
+        kept = review_retry._ignored(self.doc, [first["id"]])["pages"][0]["blocks"]
+        self.assertEqual([b["id"] for b in kept], [f"p1b{n}" for n in range(1, len(blocks))])
+        moved = {b["id"]: kept[i]["id"] for i, b in enumerate(b for b in blocks if b is not first)}
+        self.assertEqual(kept[blocks.index(third) - 1]["continues"], moved[second["id"]])
+        figure = kept[3]
+        self.assertEqual(
+            figure["attributes"][0]["sources"], [moved[second["id"]], moved[third["id"]]]
+        )
+        dropped = review_retry._ignored(self.doc, [second["id"]])["pages"][0]["blocks"]
+        self.assertNotIn("continues", next(b for b in dropped if b["content"] == third["content"]))
+        with self.assertRaises(ValueError):
+            review_retry._ignored(self.doc, [second["id"], third["id"]])
+        self.assertEqual(third["continues"], second["id"])
+
+    def test_retry_never_sends_ignored_content_and_skips_the_agent_when_nothing_is_left(self):
+        text = next(b for b in self.page["blocks"] if b["content"]["kind"] == "text")
+        text["issues"] = ["order"]
+        self.page["issues"].append("order")
+        args = dict(self.args, accept=False, manifest_sha256=self.save(self.doc))
+        seen = []
+
+        def reply(job, doc, data, prompt, context, timeout, cancel):
+            seen.append(json.dumps(doc))
+            if prompt == "audit-pdf.md":
+                report = {"checked_pages": [1], "checked_repairs": [], "verdict": "pass"}
+                return dict(report, source_sha256=doc["source_sha256"], findings=[])
+            return {"assessments": []} if prompt == "understand.md" else {"repairs": []}
+
+        with patch.object(layers, "_pass", side_effect=reply):
+            review_retry.run(**args, ignore=["p1b5"])
+        self.assertTrue(seen)
+        self.assertFalse(any("Three horizontal bars" in doc for doc in seen))
+        with patch.object(layers, "_pass") as provider:
+            fresh = review_retry.run(**args, ignore=["p1b5", text["id"]])
+        provider.assert_not_called()
+        doc = article.validate_bundle(fresh / "bundle", source=fresh / "input.pdf")
+        self.assertEqual(len(doc["pages"][0]["blocks"]), len(self.page["blocks"]) - 2)

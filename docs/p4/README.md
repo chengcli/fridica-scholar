@@ -200,13 +200,27 @@ save decisions** in `review.html`. The session listens on this computer only.
 Keep the launcher and browser address private. Stop the session with Ctrl+C.
 Local notes and decisions survive a restart.
 
-The first tab, **Human review**, contains only papers with unresolved
-questions after all applicable recovery passes and a whole-paper audit.
-Each remaining block needs a record of completed attempts against that
-exact content. Untried cases, missing pages, unavailable tools and incomplete
-audits stay in **Agent review**. Older partials without a record of recovery
-also start there. **Accepted uncertainty** shows audited repairs with
-unknown or inferred details preserved.
+The page shows one queue, **Human review**. It contains only papers with
+unresolved questions after all applicable recovery passes and a whole-paper
+audit. Each remaining block needs a record of completed attempts against that
+exact content. Untried cases, missing pages, unavailable tools, incomplete
+audits and audited repairs stay with the agent. They appear only as a count
+below the list, which also says how many wait for another attempt.
+
+Choose **Accept and next** when the extracted content matches the source.
+Scholar clears the flags, saves a complete copy and opens the next paper.
+The content is unchanged and nothing is sent to the provider. The manifest
+records `fridica-scholar/human-accepted` among its tools. Acceptance is
+unavailable while a page is missing or the extraction holds an unreadable
+placeholder. Request another retry or replace the PDF in that case.
+
+Choose **Ignore this region** or **Ignore page** for flagged content outside
+the article, such as a journal cover page. Then accept the paper or request
+a retry. Scholar removes ignored content from the new copy before anything
+else happens, so the provider never receives it and the index never holds it.
+The manifest records `fridica-scholar/human-ignored`. Ignoring a region with
+missing or unreadable content makes acceptance available again. Only regions
+and pages that the review shows can be ignored.
 
 For automatic recovery of existing and newly reported partials, keep
 Zotero open and run this command instead. It permits the
@@ -221,16 +235,17 @@ recovery cycle per source and PDF digest. A temporary Zotero outage defers
 that check. Explicit requests take priority over the next automatic job.
 Omit `--auto-retry` to run only requests submitted in this session. Without
 `--allow-provider`, the session saves decisions locally. Submit a saved
-request again in a provider-enabled session to start it.
+request again in a provider-enabled session to start it. A request that a
+session accepted for processing resumes after a restart.
 
 Select a flagged region to compare its page image with extracted content.
 Save a paper-level decision and an optional private note. Notes never go
 to the provider.
 
-- **Readable · request retry** asks the agent to revisit the extraction.
-- **Accept uncertainty** requests an attribute assessment and independent
-  audit. It is available only for intact figures and equations with no
-  remaining structural issues.
+- **Request another retry** asks the agent to revisit the extraction.
+- **Source is unclear** requests an attribute assessment and independent
+  audit that records unreadable details as unknown. It is available only
+  for intact figures and equations with no remaining structural issues.
 - **Needs a better PDF** pauses automatic recovery for that copy. Replace
   the attachment in Zotero and export the new PDF.
 - **Source checked** records an attachment check. Rescan in Zotero to
