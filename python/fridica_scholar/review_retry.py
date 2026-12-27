@@ -17,6 +17,26 @@ ACCEPTED = "fridica-scholar/human-accepted"
 IGNORED = "fridica-scholar/human-ignored"
 CORRECTED = "fridica-scholar/human-corrected"
 MAX_TEXT = 8000
+# Automatic recovery attempts for one PDF. After these the paper goes to a person.
+TRIES = 2
+
+
+def attempt(folder, source, pdf_hash):
+    # A new partial must never start an unbounded chain of provider requests.
+    identity = json.dumps([source, pdf_hash], sort_keys=True).encode()
+    return folder / f"review-attempt-{hashlib.sha256(identity).hexdigest()}.json"
+
+
+def tries(path):
+    """Automatic attempts already used. A record from before the count stands for one."""
+    if not os.path.lexists(path):
+        return 0
+    try:
+        used = json.loads(article._read(path, 65536)).get("tries", 1)
+        return used if type(used) is int and 0 < used < TRIES else TRIES
+    except (OSError, ValueError, AttributeError, RecursionError):
+        # An unreadable record must not reopen the chain.
+        return TRIES
 
 
 def _required(doc):

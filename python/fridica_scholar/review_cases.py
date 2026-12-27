@@ -269,23 +269,41 @@ def article_case(job, source, doc, metadata, link, manifest, *, repaired=False):
     else:
         item["eligible"] = review_retry.eligible(doc)
         if review_retry.exhausted(job, case.pdf_hash, manifest, doc):
-            blockers = review_retry.blocking(doc)
-            # Offer the whole text of a flagged paragraph, so a correction replaces all of it.
-            texts = {
-                block["id"]: block["content"]["text"]
-                for page in doc["pages"]
-                for block in page["blocks"]
-                if block["content"]["kind"] == "text"
-                and len(block["content"]["text"]) <= review_retry.MAX_TEXT
-            }
-            for flag in item["flags"]:
-                flag["text"] = texts.get(flag["block"])
-            item.update(
-                group="human",
-                # With blockers, acceptance needs the reviewer to leave those regions out.
-                acceptable=review_retry.acceptable(doc, blockers),
-                ignorable=True,
-                blockers=blockers,
-                reason="Recovery and audit could not resolve all regions. Check the source below.",
+            _present(
+                item,
+                doc,
+                "Recovery and audit could not resolve all regions. Check the source below.",
             )
+    path = review_retry.attempt(job.parent, case.source, case.pdf_hash)
+    if (
+        item["group"] == "agent"
+        and not repaired
+        and not item.get("reimport")
+        and review_retry.tries(path) >= review_retry.TRIES
+    ):
+        # Nothing automatic is left to run. A paper must not wait where nobody sees it.
+        _present(item, doc, "Automatic recovery did not finish. Check the source below.")
     return case
+
+
+def _present(item, doc, reason):
+    """Give a reviewer what they need to accept, leave out or correct each flagged region."""
+    blockers = review_retry.blocking(doc)
+    # Offer the whole text of a flagged paragraph, so a correction replaces all of it.
+    texts = {
+        block["id"]: block["content"]["text"]
+        for page in doc["pages"]
+        for block in page["blocks"]
+        if block["content"]["kind"] == "text"
+        and len(block["content"]["text"]) <= review_retry.MAX_TEXT
+    }
+    for flag in item["flags"]:
+        flag["text"] = texts.get(flag["block"])
+    item.update(
+        group="human",
+        # With blockers, acceptance needs the reviewer to leave those regions out.
+        acceptable=review_retry.acceptable(doc, blockers),
+        ignorable=True,
+        blockers=blockers,
+        reason=reason,
+    )

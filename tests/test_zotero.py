@@ -1517,6 +1517,63 @@ class ZoteroImportTests(unittest.TestCase):
             self.assertFalse((job / "indexed.json").exists())
             self.assertFalse(job.with_suffix(".indexed.json").exists())
 
+    def test_batch_stops_at_a_provider_outage_and_the_next_run_continues(self):
+        other = self.make_batch(6)
+        article.validate_bundle(EXAMPLE, source=other / "input.pdf", destination=other / "bundle")
+        outage = article.ProviderUnavailable("Claude is unavailable: You've hit your limit")
+        self.provider.side_effect = outage
+        parse_id = str(uuid4())
+        manifest = json.loads((EXAMPLE / "receipt.json").read_bytes())["manifest_sha256"]
+        status = dict(
+            self.entries[1]["source"],
+            parse_id=parse_id,
+            source_sha256=self.entries[1]["sha256"],
+            manifest_sha256=manifest,
+            embedding_ready=False,
+        )
+        self.request.side_effect = [{"ready": True, "id": parse_id}, status]
+        result = self.run_batch("--allow-provider", exit_code=1)
+        self.assertEqual(result["stopped"], str(outage))
+        # A saved parse still uploads. No further paper goes to the provider.
+        self.assertEqual(
+            [row["status"] for row in result["jobs"]], ["skipped", "pending", *["skipped"] * 4]
+        )
+        self.assertEqual((result["failed"], result["skipped"], result["total"]), (0, 5, 6))
+        waiting = [row for row in result["jobs"] if row["status"] == "skipped"]
+        self.assertEqual({row["reason"] for row in waiting}, {"provider_unavailable"})
+        self.assertFalse(any("error" in row for row in result["jobs"]))
+        self.assertEqual(self.provider.call_count, semantic._PARSER_SLOTS)
+        (snapshot,) = self.job.parent.glob("progress-*.json")
+        saved = json.loads(snapshot.read_text())
+        self.assertEqual(saved["state"], "interrupted")
+        self.assertEqual(saved["counts"]["failed"], 0)
+        for entry in self.entries:
+            self.assertTrue((self.job.parent / entry["job"] / "input.pdf").exists())
+        self.provider.reset_mock(side_effect=True)
+        self.provider.side_effect = self.extract
+        self.request.side_effect = RuntimeError("offline")
+        result = self.run_batch("--allow-provider", exit_code=1)
+        self.assertNotIn("stopped", result)
+        # Only the papers left out go to the provider. Their parses are saved for upload.
+        self.assertEqual(self.provider.call_count, 5)
+        self.assertEqual(result["skipped"], 0)
+
+    def test_batch_stops_when_the_provider_gives_up_on_papers_in_a_row(self):
+        self.make_batch(6)
+        self.provider.side_effect = article.ProviderFailure("Codex PDF extraction failed")
+        with patch.object(semantic, "_OUTAGE_STREAK", 3):
+            result = self.run_batch("--allow-provider", exit_code=1)
+        self.assertEqual(result["stopped"], "Codex gave up on 3 papers in a row")
+        self.assertEqual(result["failed"] + result["skipped"], 6)
+        self.assertGreaterEqual(result["failed"], 3)
+        self.assertLess(self.provider.call_count, 6)
+        self.provider.reset_mock()
+        self.provider.side_effect = ValueError("bad paper")
+        with patch.object(semantic, "_OUTAGE_STREAK", 3):
+            result = self.run_batch("--allow-provider", exit_code=1)
+        self.assertNotIn("stopped", result)
+        self.assertEqual((result["failed"], self.provider.call_count), (6, 6))
+
     def test_batch_continues_after_failure_reuses_pending_bundle_and_skips_indexed(self):
         other = self.make_batch()
         digest = self.entries[0]["sha256"]

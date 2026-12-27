@@ -81,9 +81,16 @@ alias, or `SCHOLAR_CLAUDE_EFFORT` to `low`, `high`, `xhigh` or `max`.
 
 Both providers get the same instructions, schemas, validation and
 independent audit. A rerun skips indexed jobs and reuses saved parses, so
-only PDFs without a parse go to the newly selected provider. When a
-provider's usage limit is exhausted, its remaining papers report an
-extraction failure and keep their exported PDFs for such a rerun.
+only PDFs without a parse go to the newly selected provider.
+
+When the provider refuses work for a reason no paper can change, such as an
+exhausted usage limit or a lost sign-in, the import stops and prints the
+provider's own message. Papers already with the agent may still finish.
+The rest are reported as skipped with the reason `provider_unavailable`,
+the result carries the message under `stopped`, and the command exits with
+status 1. The import also stops when the provider gives up on eight papers
+in a row. Run the same batch again to continue: it parses only the papers
+that were left out.
 
 Each Claude call runs `claude --print` in restricted safe mode with no
 saved session, user settings, memory, plugins, MCP servers, subagents or
@@ -205,7 +212,9 @@ unresolved questions after all applicable recovery passes and a whole-paper
 audit. Each remaining block needs a record of completed attempts against that
 exact content. Untried cases, missing pages, unavailable tools, incomplete
 audits and audited repairs stay with the agent. They appear only as a count
-below the list, which also says how many wait for another attempt.
+below the list, which also says how many wait for another attempt. A paper
+that used both automatic attempts without a result joins the queue too, so
+none waits where nobody sees it.
 
 Choose **Accept and next** when the extracted content matches the source.
 Scholar clears the flags, saves a complete copy and opens the next paper.
@@ -238,9 +247,16 @@ Zotero open and run this command instead. It permits the
 fridica-scholar review --serve --allow-provider --auto-retry
 ```
 
-Scholar checks the live Zotero attachment before starting one automatic
-recovery cycle per source and PDF digest. A temporary Zotero outage defers
-that check. Explicit requests take priority over the next automatic job.
+Scholar checks the live Zotero attachment before starting an automatic
+recovery cycle. Each source and PDF digest gets at most two, and the second
+runs only when the first ended without a result. A temporary Zotero outage
+defers that check. Explicit requests take priority over the next automatic job.
+
+When the provider reports a usage limit or a lost sign-in, the session
+pauses recovery, shows the provider's message below the list and asks again
+after five minutes, then at doubling intervals up to an hour. The outage
+does not use up an automatic attempt, and a retry you requested stays
+queued. Accepting, ignoring and correcting keep working meanwhile.
 Omit `--auto-retry` to run only requests submitted in this session. Without
 `--allow-provider`, the session saves decisions locally. Submit a saved
 request again in a provider-enabled session to start it. A request that a

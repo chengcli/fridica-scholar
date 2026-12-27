@@ -572,6 +572,9 @@ def _batch_item(args, job, entry):
 
 _BATCH_ERRORS = (OSError, HTTPException, RuntimeError, ValueError, KeyError, TypeError)
 _PARSER_SLOTS = 4
+# This many requests abandoned in a row means the agent CLI is down, whatever it printed.
+_OUTAGE_STREAK = 2 * _PARSER_SLOTS
+_UNAVAILABLE = "provider_unavailable"
 _INDEXING_SLOTS = 2
 
 
@@ -608,6 +611,9 @@ def _batch_errors(row):
         yield
     except zotero.MissingDOI:
         row.update(status="skipped", reason="missing_publication_doi")
+    except article.ProviderUnavailable:
+        # Nothing is wrong with this paper. The next run parses it.
+        row.update(status="skipped", reason=_UNAVAILABLE)
     except _BATCH_ERRORS as exc:
         row.update(status="failed", error=str(exc))
 
@@ -635,6 +641,8 @@ def _import_batch(args):
     parsing = {}
     pending = {}
     cancel = Event()
+    halted = []
+    streak = 0
 
     def collect_indexed():
         done, _ = wait(pending, return_when=FIRST_COMPLETED)
@@ -671,15 +679,30 @@ def _import_batch(args):
                 collect_indexed()
             if done & parsing.keys():
                 break
+        nonlocal streak
         for future in done & parsing.keys():
             job, entry, row, stage, workspace = parsing.pop(future)
+            problem = future.exception()
+            streak = streak + 1 if isinstance(problem, article.ProviderFailure) else 0
             with _batch_errors(row):
                 try:
                     doc = stage.publish(future.result())
                 finally:
                     workspace.close()
                 submit_indexing(job, entry, row, doc)
-            dashboard.result(job, row)
+            if isinstance(problem, article.ProviderUnavailable):
+                halt(str(problem))
+            elif streak == _OUTAGE_STREAK:
+                halt(f"{article.provider_label()} gave up on {streak} papers in a row")
+            if row.get("reason") != _UNAVAILABLE:
+                dashboard.result(job, row)
+
+    def halt(reason):
+        # Papers already with the agent may still finish. No new paper is sent.
+        if not halted:
+            halted.append(reason)
+            dashboard.halted = True
+            print(f"{reason}. The import stops here.", file=sys.stderr, flush=True)
 
     # Parser threads run the agent CLI and check its JSON and PNG evidence. All PyMuPDF
     # inspection, publication and upload validation stay on the calling thread.
@@ -694,13 +717,16 @@ def _import_batch(args):
     ):
         try:
             for index, (job, entry) in enumerate(jobs.items(), 1):
-                if len(parsing) == _PARSER_SLOTS:
+                if len(parsing) == _PARSER_SLOTS and not halted:
                     collect_parsed()
                 row = {"job": job.name, "key": entry["source"]["key"]}
                 rows.append(row)
                 print(f"[{index}/{len(jobs)}] {row['key']}", file=sys.stderr, flush=True)
                 with _batch_errors(row):
                     row.update(_batch_item(args, job, entry))
+                    if row["status"] == "parse" and halted:
+                        # Saved parses still upload. Only new extractions wait for the next run.
+                        raise article.ProviderUnavailable(halted[0])
                     if row["status"] == "parse":
                         dashboard.update(job, "parsing")
                         _check_parse_source(args, job, entry["source"], entry["sha256"])
@@ -719,7 +745,8 @@ def _import_batch(args):
                         parsing[future] = job, entry, row, stage, workspace
                     elif row["status"] in ("upload", "queued"):
                         submit_indexing(job, entry, row)
-                dashboard.result(job, row)
+                if row.get("reason") != _UNAVAILABLE:
+                    dashboard.result(job, row)
             while parsing:
                 collect_parsed()
             while pending:
@@ -738,6 +765,9 @@ def _import_batch(args):
     }
     for row in rows:
         summary[row["status"]] += 1
+    if halted:
+        # Running the same batch again continues with the papers left out here.
+        summary["stopped"] = halted[0]
     return summary
 
 
@@ -959,7 +989,7 @@ def main(argv=None) -> int:
             article.select_provider(args.provider)
         result = _run(args)
         print(json.dumps(result, allow_nan=False))
-        if args.command == "import" and args.batch and result["failed"]:
+        if args.command == "import" and args.batch and (result["failed"] or "stopped" in result):
             return 1
         return 0
     except KeyboardInterrupt:

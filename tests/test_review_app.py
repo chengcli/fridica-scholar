@@ -1,10 +1,13 @@
 """Exercise the private review workspace with a synthetic paper and no live services."""
 
 import hashlib
+import io
 import json
 import shutil
 import tempfile
+import time
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
@@ -196,7 +199,79 @@ class ReviewAppTests(unittest.TestCase):
         self.decide(saved, "open")
         (fresh / "review-exhaustion.json").unlink()
         self.assertEqual(self.load(allow_provider=True, auto_retry=True)["group"], "agent")
+        # An attempt that ended without a result gets one more. Then a person decides.
+        again = self.app._next()
+        self.assertTrue(again[3])
+        with (
+            patch.object(zotero, "check_source"),
+            patch.object(review_app.review_retry, "run", side_effect=ValueError("no result")),
+            self.assertRaises(ValueError),
+        ):
+            self.app._recover(*again)
+        stuck = self.load(allow_provider=True, auto_retry=True)
+        self.assertEqual(
+            (stuck["group"], stuck["reason"]),
+            ("human", "Automatic recovery did not finish. Check the source below."),
+        )
+        self.assertTrue(stuck["ignorable"])
         self.assertIsNone(self.app._next())
+        self.assertIn("Human review (1)", (self.folder / "review.html").read_text())
+
+    def test_provider_outage_pauses_recovery_without_spending_the_attempt(self):
+        outage = article.ProviderUnavailable("Claude is unavailable: You've hit your limit")
+        self.load(allow_provider=True, auto_retry=True)
+        task = self.app._next()
+        for used in (0, 1):
+            record = review_app._attempt(self.folder, task[0])
+            if used:
+                # A record from before attempts were counted stands for one of them.
+                record.write_text(json.dumps({"id": task[0].key, "manifest": task[0].manifest}))
+            with (
+                self.subTest(used=used),
+                patch.object(zotero, "check_source"),
+                patch.object(article, "_execute", side_effect=outage) as provider,
+                self.assertRaises(article.ProviderUnavailable),
+            ):
+                self.app._recover(*task)
+            provider.assert_called_once()
+            self.assertEqual(review_app.review_retry.tries(record), used)
+            # No copy of the unchanged partial is published.
+            self.assertEqual([p.name for p in self.folder.glob("scholar-*")], [self.job.name])
+            self.assertFalse(list(self.folder.glob(".review-*")))
+        with redirect_stderr(io.StringIO()) as log:
+            self.app._pause(str(outage), task)
+        self.assertIn("hit your limit", log.getvalue())
+        self.assertEqual(json.loads(self.app.get("/items")[1])["outage"], str(outage))
+        self.assertIsNone(self.app._next())
+        later = time.monotonic() + review_app._PAUSE + 1
+        with patch("time.monotonic", return_value=later):
+            self.assertIsNone(json.loads(self.app.get("/items")[1])["outage"])
+            self.assertEqual(self.app._next()[0].key, task[0].key)
+        with (
+            patch.object(zotero, "check_source"),
+            patch.object(review_app.review_retry, "run", return_value=None),
+        ):
+            self.app._recover(*task)
+        self.assertEqual(review_app.review_retry.tries(record), 2)
+        self.assertEqual((self.app.outage, self.app.backoff), (None, review_app._PAUSE))
+
+    def test_outage_keeps_a_requested_retry_queued_and_acceptance_working(self):
+        item = self.escalate()
+        self.load(allow_provider=True)
+        self.decide(self.app._item(self.app.cases[item["id"]]), "retry")
+        task = self.app._next()
+        self.assertEqual(len(task), 3)
+        with redirect_stderr(io.StringIO()):
+            self.app._pause("Codex is unavailable: usage limit", task)
+            self.app._pause("Codex is unavailable: usage limit", task)
+        self.assertEqual(self.app.backoff, 4 * review_app._PAUSE)
+        self.assertIsNone(self.app._next())
+        self.assertEqual(self.app._item(task[0])["reason"], "Waiting for the local recovery worker.")
+        self.app.pending["accepted"] = ("1", "approve")
+        self.app.cases["accepted"] = task[0]
+        self.assertEqual(self.app._next()[2], "approve")
+        with patch("time.monotonic", return_value=time.monotonic() + 2 * review_app._PAUSE + 1):
+            self.assertEqual(self.app._next()[1:], task[1:])
 
     def escalate(self):
         """Leave the paper with a person after one complete, unsuccessful recovery."""

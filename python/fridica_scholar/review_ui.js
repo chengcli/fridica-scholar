@@ -315,6 +315,10 @@ async function load(refresh = false) {
         const result = await request("items");
         if (result.error) error("Could not refresh all items. Check the local companion and try again.");
         if (result.refreshing) timer = setTimeout(() => load(), 2500);
+        el("outage").hidden = !result.outage;
+        el("outage").textContent = result.outage
+            ? result.outage + ". Recovery is paused and resumes on its own. You can still accept, ignore and correct."
+            : "";
         if (saving || dirty()) return;
         if (result.refreshing && (items.length || !result.items.length)) return;
         const index = Math.max(0, shown.indexOf(paper));

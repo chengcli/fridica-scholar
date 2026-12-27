@@ -406,6 +406,85 @@ class ArticleTests(unittest.TestCase):
                 parse_pdf(self.source, self.output, allow_provider=True)
             self.assertFalse(self.output.exists())
 
+    def test_provider_outage_is_named_and_other_output_stays_unread(self):
+        article.select_provider("claude")
+        limit = "You've hit your 5-hour limit · resets 11:40am"
+        for envelope, error, message in (
+            ({"is_error": True, "result": limit}, article.ProviderUnavailable, limit),
+            (
+                {"is_error": True, "result": "Not logged in · Please run /login\n" + "x" * 300},
+                article.ProviderUnavailable,
+                "^Claude is unavailable: Not logged in · Please run /login x{166}$",
+            ),
+            # Only the CLI's own error is read. A reply can quote the article.
+            ({"is_error": True, "result": "private text"}, article.ProviderFailure, "failed$"),
+            ({"is_error": True, "result": ["usage limit"]}, article.ProviderFailure, "failed$"),
+            (
+                {"structured_output": None, "result": "private text on a rate limit"},
+                article.ProviderFailure,
+                "failed$",
+            ),
+        ):
+            self.envelope = envelope
+            with (
+                self.subTest(envelope=envelope),
+                patch("fridica_scholar.article.subprocess.run", side_effect=self.claude),
+                self.assertRaisesRegex(error, message),
+            ):
+                parse_pdf(self.source, self.output, allow_provider=True)
+            self.assertFalse(self.output.exists())
+
+        article.select_provider("codex")
+        transcript = "user\nprivate text on a usage limit\n"
+        for tail, error, message in (
+            (
+                "ERROR: You\u2019ve hit your usage limit. Try again at Jan 2nd.\n",
+                article.ProviderUnavailable,
+                "^Codex is unavailable: You\u2019ve hit your usage limit. Try again at Jan 2nd.$",
+            ),
+            ("ERROR: stream ended early\n", article.ProviderFailure, "^Codex PDF extraction failed$"),
+            ("ERROR: usage limit\ncodex\nprivate\n", article.ProviderFailure, "failed$"),
+            ("", article.ProviderFailure, "failed$"),
+        ):
+
+            def refuse(command, *, stderr, stdout, tail=tail, **kwargs):
+                self.assertEqual(stdout, subprocess.DEVNULL)
+                stderr.write((transcript * 400 + tail).encode())
+                raise subprocess.CalledProcessError(1, "codex")
+
+            with (
+                self.subTest(tail=tail),
+                patch("fridica_scholar.article.subprocess.run", side_effect=refuse),
+                self.assertRaisesRegex(error, message),
+            ):
+                parse_pdf(self.source, self.output, allow_provider=True)
+            self.assertFalse(self.output.exists())
+
+    def test_outage_during_recovery_ends_the_parse_instead_of_saving_a_partial(self):
+        outage = article.ProviderUnavailable("Codex is unavailable: usage limit")
+        with (
+            patch("fridica_scholar.article.subprocess.run", side_effect=self.codex),
+            patch.object(layers, "_pass", side_effect=outage),
+            self.assertRaises(article.ProviderUnavailable),
+        ):
+            parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertFalse(self.output.exists())
+        self.repairs["recover-text.md"] = [self.damaged_equation()]
+        passes = layers._pass
+
+        def limited(job, doc, data, prompt, *args):
+            if prompt == "audit-pdf.md":
+                raise outage
+            return passes(job, doc, data, prompt, *args)
+
+        with (
+            patch("fridica_scholar.article.subprocess.run", side_effect=self.codex),
+            patch.object(layers, "_pass", side_effect=limited),
+            self.assertRaises(article.ProviderUnavailable),
+        ):
+            parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertFalse(self.output.exists())
+
     def test_claude_reply_never_follows_a_planted_link(self):
         article.select_provider("claude")
         external = self.job.parent / "external"

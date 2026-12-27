@@ -384,6 +384,8 @@ def _understand(job, doc, data, targets, timeout, cancel, *, trace=None):
             article._attributes(candidate, encoded)
             changes.update(edits)
             doc, data = candidate, encoded
+        except article.ProviderUnavailable:
+            raise
         except _FAILURES:
             # Missing or malformed assessments leave the original issues intact.
             if trace is not None:
@@ -426,6 +428,8 @@ def process(job, timeout, cancel, *, resume, sections_only=False, assess_only=Fa
                 changes.update(new)
                 if trace is not None and len(new) != len(reply["repairs"]):
                     trace.failed = True
+        except article.ProviderUnavailable:
+            raise
         except _FAILURES:
             # No edit from a failed attempt is retained. Try the next independent method.
             if trace is not None:
@@ -461,6 +465,8 @@ def process(job, timeout, cancel, *, resume, sections_only=False, assess_only=Fa
             if edits:
                 report = _pass(job, doc, data, "audit-pdf.md", edits, timeout, cancel)
                 _audit(report, doc, edits, baseline)
+    except article.ProviderUnavailable:
+        raise
     except _FAILURES:
         # No unverifiable repair may survive a failed auditor. Keep the original
         # evidence for retry and mark the document-level failure on page one.
