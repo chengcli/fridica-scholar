@@ -159,6 +159,52 @@ validators reject the optional `attributes` field.
 
 ### Review partial parses
 
+Start a private review session with `fridica-scholar review --serve`.
+Open the printed `review-actions.html` file, or choose **Review papers and
+save decisions** in `review.html`. The session listens on this computer only.
+Keep the launcher and browser address private. Stop the session with Ctrl+C.
+Local notes and decisions survive a restart.
+
+The first tab, **Human review**, contains only papers with unresolved
+questions after all applicable recovery passes and a whole-paper audit.
+Each remaining block needs a record of completed attempts against that
+exact content. Untried cases, missing pages, unavailable tools and incomplete
+audits stay in **Agent review**. Older partials without a record of recovery
+also start there. **Accepted uncertainty** shows audited repairs with
+unknown or inferred details preserved.
+
+For automatic recovery of existing and newly reported partials, keep
+Zotero open and run this command instead. It permits the configured Codex
+provider to process the papers in this profile.
+
+```sh
+fridica-scholar review --serve --allow-provider --auto-retry
+```
+
+Scholar checks the live Zotero attachment before starting one automatic
+recovery cycle per source and PDF digest. A temporary Zotero outage defers
+that check. Explicit requests take priority over the next automatic job.
+Omit `--auto-retry` to run only requests submitted in this session. Without
+`--allow-provider`, the session saves decisions locally. Submit a saved
+request again in a provider-enabled session to start it.
+
+Select a flagged region to compare its page image with extracted content.
+Save a paper-level decision and an optional private note. Notes never go
+to the provider.
+
+- **Readable · request retry** asks the agent to revisit the extraction.
+- **Accept uncertainty** requests an attribute assessment and independent
+  audit. It is available only for intact figures and equations with no
+  remaining structural issues.
+- **Needs a better PDF** pauses automatic recovery for that copy. Replace
+  the attachment in Zotero and export the new PDF.
+- **Source checked** records an attachment check. Rescan in Zotero to
+  recheck the binding. **Reopen review** clears a decision.
+
+Each repair produces a new local job. The original remains intact. Review
+actions never edit Zotero, upload the article or mark it indexed. Complete
+repairs can go through the usual import and embedding checks.
+
 Open `fridica-scholar-jobs/review.html` in your Zotero profile. The companion
 refreshes the list after cleanup and after each single or batch import,
 even when an extraction is incomplete. Dry runs leave it unchanged. Keep

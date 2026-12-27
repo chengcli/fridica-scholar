@@ -41,7 +41,7 @@ from .library import Library, LibraryError
 
 COMMANDS = {
     "import": "Parse, upload and track a Zotero job or an exported batch",
-    "review": "Rebuild the private list of Zotero PDF and parsing issues offline",
+    "review": "Rebuild the private Zotero review report or start an interactive local review",
     "check-zotero": "Check a local Zotero export without uploading",
     "parse": "Extract, repair and independently audit a local PDF with Codex CLI",
     "repair": "Retry unresolved blocks and audit a partial bundle in a new directory",
@@ -741,6 +741,13 @@ def _import_batch(args):
 
 def _run(args):
     if args.command == "review":
+        if args.serve:
+            from .review_app import serve
+
+            return serve(
+                review.jobs_folder(args.folder), _review_job,
+                allow_provider=args.allow_provider, auto_retry=args.auto_retry,
+            )
         return review.write(args.folder, _review_job)
     if args.command == "check-zotero":
         return zotero.check_source(_source(args.source), args.pdf)
@@ -832,6 +839,13 @@ def main(argv=None) -> int:
     sub["review"].add_argument(
         "folder", type=Path, nargs="?", help="Zotero profile's fridica-scholar-jobs directory"
     )
+    sub["review"].add_argument(
+        "--serve", action="store_true", help="Start a private interactive review on this computer"
+    )
+    sub["review"].add_argument(
+        "--auto-retry", action="store_true",
+        help="Run one automatic recovery cycle per pending PDF with --serve --allow-provider",
+    )
     ingest = sub["import"]
     target = ingest.add_mutually_exclusive_group()
     target.add_argument("job", type=Path, nargs="?", help="Defaults to the only pending Zotero job")
@@ -858,7 +872,7 @@ def main(argv=None) -> int:
         action="store_true",
         help="Retry directly from section screenshots, then audit the whole article",
     )
-    for command in (sub["parse"], sub["repair"], ingest):
+    for command in (sub["parse"], sub["repair"], ingest, sub["review"]):
         command.add_argument(
             "--allow-provider",
             action="store_true",
@@ -918,6 +932,10 @@ def main(argv=None) -> int:
         command.add_argument("--dimensions", type=int)
         command.add_argument("--revision", help="Identifier of the reviewed encoder weights")
     args = parser.parse_args(argv)
+    if args.command == "review" and args.auto_retry and not (args.serve and args.allow_provider):
+        parser.error("review --auto-retry requires --serve --allow-provider")
+    if args.command == "review" and args.allow_provider and not args.serve:
+        parser.error("review --allow-provider requires --serve")
     if args.command == "import" and args.wait < 0:
         parser.error("--wait must be nonnegative")
     if args.command == "import" and args.dry_run and not args.batch:

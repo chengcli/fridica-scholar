@@ -5,7 +5,7 @@ import json
 import os
 from html import escape
 
-from . import _native, article, layers, zotero
+from . import _native, article, layers, review_cases, zotero
 
 
 def _metadata(job, source, doc):
@@ -70,7 +70,7 @@ def _scan_message(warning):
     }[kind]
 
 
-def _scan_card(path):
+def _scan_card(path, collect=None):
     # A scan can include skipped papers with no export. Treat these as display
     # data only. Never use a scan to authorize an import, tag or cleanup.
     info = json.loads(article._read(path, 64 * 1024), object_pairs_hook=article._object)
@@ -84,20 +84,25 @@ def _scan_card(path):
         or len(info["warnings"]) > 6
     ):
         raise ValueError("Invalid Zotero PDF scan")
-    messages = "".join(
-        f"<li>{message}</li>" for w in info["warnings"] if (message := _scan_message(w))
-    )
+    details = [msg for w in info["warnings"] if (msg := _scan_message(w))]
+    messages = "".join(f"<li>{msg}</li>" for msg in details)
     if not messages:
         return None
     title = info["title"].strip() or key
     title.encode("utf-8")
+    if collect is not None:
+        collect.append(
+            review_cases.source_case(
+                path, {"library": library, "key": key}, title, _zotero_link(info), details
+            )
+        )
     return (
-        f'<article><h3>{escape(title)}</h3><ul>{messages}</ul>'
+        f"<article><h3>{escape(title)}</h3><ul>{messages}</ul>"
         f'<nav><a href="{_zotero_link(info)}">Show in Zotero</a></nav></article>'
     )
 
 
-def _warning_card(job, source, path):
+def _warning_card(job, source, path, collect=None):
     info = json.loads(article._read(path, 64 * 1024))
     pdf = article._read(job / "input.pdf", article._MAX_BYTES)
     if (
@@ -110,6 +115,19 @@ def _warning_card(job, source, path):
     ):
         raise ValueError("Unverified PDF warning")
     title = info["title"].strip() or source["key"]
+    if collect is not None:
+        collect.append(
+            review_cases.source_case(
+                path,
+                source,
+                title,
+                _zotero_link(source),
+                [
+                    f"{info['actual']} of {info['expected']} pages. Check the PDF or the page range in Zotero."
+                ],
+                pdf_hash=info["source_sha256"],
+            )
+        )
     title.encode("utf-8")
     return f"""<article>
 <h3>{escape(title)}</h3><div>{escape(source.get("doi", ""))}</div>
@@ -205,6 +223,7 @@ _HEADER = (
 <style>
 body{margin:2rem auto;padding:0 1rem;max-width:54rem;color:#182832;background:#f5f8fa;
 font:16px/1.5 system-ui;overflow-wrap:anywhere}
+a.action{background:#00636d;color:white;padding:.8rem 1rem;border-radius:6px;text-decoration:none}
 article{background:white;padding:1.3rem;margin:1.1rem 0;border:1px solid #dae3e9;
 border-radius:10px;break-inside:avoid}
 h1,h2{line-height:1.25;margin:.45rem 0}h2{font-size:1.2rem}div{color:#455f74;font-family:monospace}
@@ -216,8 +235,7 @@ th,td{border-top:1px solid #dde6eb;padding:.45rem .4rem .45rem 0}th:first-child{
 )
 
 
-def write(folder, read_job, *, automatic=False):
-    """Rebuild from disk so earlier batches survive retries and interrupted runs."""
+def jobs_folder(folder):
     if folder is None:
         folders = zotero.job_folders()
         if len(folders) != 1:
@@ -228,6 +246,12 @@ def write(folder, read_job, *, automatic=False):
     folder = folder.absolute()
     if folder.name != zotero.JOBS or folder.is_symlink() or not folder.is_dir():
         raise ValueError("Expected a Zotero fridica-scholar-jobs directory")
+    return folder
+
+
+def write(folder, read_job, *, automatic=False, collect=None):
+    """Use the same verified revisions for the offline report and interactive review."""
+    folder = jobs_folder(folder)
     path = folder / "review.html"
     if os.path.lexists(path):
         if path.is_symlink() or not path.is_file():
@@ -236,6 +260,8 @@ def write(folder, read_job, *, automatic=False):
             if stream.read(len(_MARKER)) != _MARKER.encode():
                 raise ValueError("Move the existing non-Scholar review.html before rebuilding")
 
+    active = {}
+    escalated = {}
     indexed = set()
     indexed_parents = {}
     warnings = {}
@@ -263,9 +289,12 @@ def write(folder, read_job, *, automatic=False):
                 not has_receipt or warning.lstat().st_mtime_ns >= receipt.lstat().st_mtime_ns
             ):
                 revision = (warning.lstat().st_mtime_ns, job.name)
-                card = _warning_card(job, source, warning)
+                found = []
+                card = _warning_card(job, source, warning, found if collect is not None else None)
                 if parent not in warnings or revision > warnings[parent][0]:
                     warnings[parent] = revision, card
+                    if found:
+                        active[parent] = found[0]
                 continue
             if not has_receipt:
                 continue
@@ -280,6 +309,12 @@ def write(folder, read_job, *, automatic=False):
             revision = (receipt.stat().st_mtime_ns, job.name)
             if ident not in partials or revision > partials[ident][0]:
                 metadata = _metadata(job, source, doc)
+                case = review_cases.article_case(
+                    job, source, doc, metadata, _zotero_link(source), info["manifest_sha256"]
+                )
+                if collect is not None:
+                    active[ident] = case
+                escalated[ident] = review_cases.state(folder, case)["group"] == "human"
                 partials[ident] = revision, _card(job, source, doc, metadata), metadata
         except article.MissingPDFSupport:
             raise
@@ -304,6 +339,17 @@ def write(folder, read_job, *, automatic=False):
             doc = article.validate_bundle(job / "bundle", source=pdf)
             if doc["source_sha256"] != digest or layers._PENDING in doc["producer"]["tools"]:
                 raise ValueError("Unverified repair")
+            if collect is not None:
+                raw = article._read(job / "bundle/out/document.json", article._MAX_FILE)
+                active[ident] = review_cases.article_case(
+                    job,
+                    source,
+                    doc,
+                    partials[ident][2],
+                    _zotero_link(source),
+                    hashlib.sha256(raw).hexdigest(),
+                    repaired=True,
+                )
             repaired[ident] = _repaired_card(job, source, doc, partials[ident][2])
         except article.MissingPDFSupport:
             raise
@@ -313,19 +359,36 @@ def write(folder, read_job, *, automatic=False):
     scans = []
     for scan in sorted(folder.glob("pdf-scan-*.json")):
         try:
-            if card := _scan_card(scan):
+            if card := _scan_card(scan, collect):
                 scans.append(card)
         except (OSError, ValueError, TypeError, KeyError, RecursionError):
             invalid += 1
 
-    cards = [partials[key][1] for key in sorted(pending - repaired.keys())]
+    if collect is not None:
+        collect.extend(active[k] for k in sorted(pending))
+        collect.extend(
+            active[k]
+            for k, ((stamp, _), _) in warnings.items()
+            if stamp > indexed_parents.get(k, 0)
+        )
+    unresolved = sorted(pending - repaired.keys())
+    human = [partials[k][1] for k in unresolved if escalated[k]]
+    agent = [partials[k][1] for k in unresolved if not escalated[k]]
+    cards = human + agent
     incomplete = [
         card
         for parent, ((stamp, _), card) in sorted(warnings.items())
         if stamp > indexed_parents.get(parent, 0)
     ]
     papers = len(cards) + len(incomplete)
-    if automatic and not papers and not repaired and not scans and not invalid and not path.exists():
+    if (
+        automatic
+        and not papers
+        and not repaired
+        and not scans
+        and not invalid
+        and not path.exists()
+    ):
         return None
     pages = sum(count for count, _ in cards)
     warning = f"<p>Omitted {invalid} unverified jobs.</p>" if invalid else ""
@@ -354,14 +417,14 @@ def write(folder, read_job, *, automatic=False):
             + "".join(repaired[key] for key in sorted(repaired))
             + "</section>"
         )
-    if section and cards:
-        section += "<h2>Partial parses</h2>"
-    summary = f"{paper_count} pending · {page_count}"
+    if agent:
+        section += "<h2>Partial parses</h2>" + "".join(card for _, card in agent)
+    summary = f"{paper_count} pending across all queues · {page_count}"
     if repaired:
         summary += f" · {len(repaired)} awaiting indexing"
     if scans:
         summary += f" · {len(scans)} with PDF warnings"
-    from . import progress
+    from . import progress, review_http
 
     dashboard = ""
     try:
@@ -369,13 +432,35 @@ def write(folder, read_job, *, automatic=False):
             dashboard = '<nav><a href="progress.html">View batch progress</a></nav>'
     except OSError:
         pass  # A dashboard problem must not prevent rebuilding the review list.
+    if progress._generated(folder / "review-actions.html", review_http._MARKER):
+        dashboard += (
+            '<nav><a class="action" href="review-actions.html">Review papers and save decisions →</a></nav>'
+            "<p>Inspect flagged regions, request agent repair or mark a PDF for replacement.</p>"
+        )
+    else:
+        dashboard += (
+            "<p>To inspect flagged regions and save decisions, run "
+            "<code>fridica-scholar review --serve</code> and open the local review from the terminal.</p>"
+        )
     html = (
         _HEADER
+        + f"<h2>Human review ({len(human)})</h2>"
+        + (
+            "<p>Only unresolved regions after recovery and audit appear here.</p>"
+            if human
+            else "<p>No action needed from you.</p>"
+        )
         + dashboard
+        + "".join(card for _, card in human)
         + f"<p>{summary}</p>"
         + warning
-        + section
-        + "".join(card for _, card in cards)
+        + (
+            f"<details><summary>Agent review and processing ({len(agent) + len(incomplete) + len(scans) + len(repaired)})</summary>"
+            + section
+            + "</details>"
+            if section
+            else ""
+        )
         + "</main></html>\n"
     )
     zotero.write_private(path, html.encode())

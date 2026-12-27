@@ -4,7 +4,7 @@ import hashlib
 import json
 import tempfile
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import article, uncertainty
@@ -135,6 +135,31 @@ def _targets(doc, *, screenshots=False):
         for block in page["blocks"]
         if block["issues"] and "attributes" not in block and set(block["issues"]) <= allowed
     ]
+
+
+@dataclass
+class RecoveryTrace:
+    """Track exact findings across the two bounded rounds of an interactive retry."""
+
+    attempts: set = field(default_factory=set)
+    failed: bool = False
+    audited: bool = False
+
+    def select(self, doc, prompt, targets):
+        # A restored repair may need later layers. A new issue or a changed
+        # transcription or box must start from the first applicable layer again.
+        wanted = set(targets)
+        selected = []
+        for page in doc["pages"]:
+            for block in page["blocks"]:
+                ident = block["id"]
+                if ident not in wanted:
+                    continue
+                key = (ident, _digest(_encode(block)), prompt)
+                if key not in self.attempts:
+                    self.attempts.add(key)
+                    selected.append(ident)
+        return selected
 
 
 def _has_placeholder(content, marker="[unreadable]"):
@@ -343,7 +368,7 @@ def _retry_audit(doc):
             first["state"] = "ok" if first["blocks"] else "blank"
 
 
-def _understand(job, doc, data, targets, timeout, cancel):
+def _understand(job, doc, data, targets, timeout, cancel, *, trace=None):
     """Only an audited assessment may replace a blocking interpretation issue."""
     changes = {}
     # Keep high-resolution processing bounded even in figure-heavy papers.
@@ -362,12 +387,14 @@ def _understand(job, doc, data, targets, timeout, cancel):
             doc, data = candidate, encoded
         except _FAILURES:
             # Missing or malformed assessments leave the original issues intact.
+            if trace is not None:
+                trace.failed = True
             if cancel is not None and cancel.is_set():
                 raise ArticleError("Codex PDF extraction cancelled") from None
     return doc, data, changes
 
 
-def process(job, timeout, cancel, *, resume, sections_only=False):
+def process(job, timeout, cancel, *, resume, sections_only=False, assess_only=False, trace=None):
     """Run recovery in order and require an independent audit even on first-pass success."""
     original, _ = article._validate(job, None)
     raw = data = _read(job / "out/document.json", _MAX_FILE)
@@ -385,9 +412,12 @@ def process(job, timeout, cancel, *, resume, sections_only=False):
         data = _encode(doc)
     baseline = deepcopy(doc)
     changes = {}
-    for prompt in (_SECTIONS,) if sections_only else _RECOVERY:
+    prompts = (_SECTIONS,) if sections_only else _RECOVERY
+    for prompt in () if assess_only else prompts:
         screenshots = prompt == _SECTIONS
         targets = _targets(doc, screenshots=screenshots)
+        if trace is not None:
+            targets = trace.select(doc, prompt, targets)
         if not targets:
             continue
         try:
@@ -395,13 +425,22 @@ def process(job, timeout, cancel, *, resume, sections_only=False):
             if reply["repairs"]:
                 doc, data, new = _propose(doc, reply["repairs"], targets, screenshots=screenshots)
                 changes.update(new)
+                if trace is not None and len(new) != len(reply["repairs"]):
+                    trace.failed = True
         except _FAILURES:
             # No edit from a failed attempt is retained. Try the next independent method.
+            if trace is not None:
+                trace.failed = True
             if cancel is not None and cancel.is_set():
                 raise ArticleError("Codex PDF extraction cancelled") from None
 
-    attempted = uncertainty.targets(doc)[:_MAX_ASSESSMENTS]
-    doc, data, assessments = _understand(job, doc, data, attempted, timeout, cancel)
+    candidates = uncertainty.targets(doc)
+    if trace is not None:
+        candidates = trace.select(doc, _UNDERSTAND, candidates)
+        if len(candidates) > _MAX_ASSESSMENTS:
+            trace.failed = True
+    attempted = candidates[:_MAX_ASSESSMENTS]
+    doc, data, assessments = _understand(job, doc, data, attempted, timeout, cancel, trace=trace)
     changes.update(assessments)
     try:
         report = _pass(job, doc, data, "audit-pdf.md", changes, timeout, cancel)
@@ -410,7 +449,14 @@ def process(job, timeout, cancel, *, resume, sections_only=False):
         # page. Give new findings one pass, then independently audit all changes.
         remaining = _MAX_ASSESSMENTS - len(attempted)
         fresh = [i for i in uncertainty.targets(doc) if i not in attempted][:remaining]
-        if fresh:
+        if trace is not None:
+            # Interactive retries run the full applicable sequence on new
+            # findings in a second round, followed by another whole-paper audit.
+            trace.audited = True
+            if any(f["block_id"] is None for f in report["findings"]):
+                # A page-wide issue can share its label with a targeted block.
+                trace.failed = True
+        elif fresh:
             baseline = doc
             doc, data, edits = _understand(job, doc, _encode(doc), fresh, timeout, cancel)
             if edits:
@@ -419,6 +465,8 @@ def process(job, timeout, cancel, *, resume, sections_only=False):
     except _FAILURES:
         # No unverifiable repair may survive a failed auditor. Keep the original
         # evidence for retry and mark the document-level failure on page one.
+        if trace is not None:
+            trace.failed = True
         doc = baseline
         tools = doc["producer"]["tools"]
         if "tool" not in doc["pages"][0]["issues"] and _PENDING not in tools:

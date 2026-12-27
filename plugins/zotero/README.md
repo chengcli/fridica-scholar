@@ -219,8 +219,11 @@ batch file and job folders together.
 
 For partial parses, open `review.html` beside the batch file. This private
 list combines unresolved papers across batches in the same Zotero profile.
-Use the page links to inspect each issue before retrying. The companion
-[refreshes the list automatically](../../docs/p4/README.md#review-partial-parses).
+Open **Human review** for questions that remain after automated recovery
+and audit. Run `fridica-scholar review --serve` and open the printed
+`review-actions.html` file to inspect a highlighted region and save a
+decision or note. See [automatic recovery and review](../../docs/p4/README.md#review-partial-parses)
+to enable provider-backed retries.
 Run `fridica-scholar review` to rebuild it offline.
 
 ## Discover and review publications
