@@ -365,6 +365,27 @@ For multiple or custom profiles, specify the jobs folder.
 fridica-scholar review /path/to/fridica-scholar-jobs
 ```
 
+Every retry, acceptance and correction saves its result as a new job with
+its own copy of the PDF, and the job it worked from stays untouched until
+the new one is published. A review session then removes the copy it
+replaced. It never removes a job that the plugin exported or one that is
+indexed. To clear copies left by earlier sessions, list them first and then
+remove them:
+
+```sh
+fridica-scholar review --prune --dry-run
+fridica-scholar review --prune
+```
+
+A copy counts as replaced only when a newer parse of the same PDF validates
+or that PDF is indexed. The report gives the number of copies as
+`superseded` and their size as `bytes`.
+
+The list opens only the newest parse of each PDF. A review session
+validates a parse once and again only after its files change. It still
+compares the manifest with its digest on every rebuild, and it checks the
+digest of a page image or PDF whenever it serves or uses one.
+
 ### Check and review each step
 
 Set `JOB` to the path displayed by the plugin. For a personal account or

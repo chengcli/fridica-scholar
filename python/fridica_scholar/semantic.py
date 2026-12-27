@@ -781,6 +781,8 @@ def _run(args):
                 allow_provider=args.allow_provider, auto_retry=args.auto_retry,
                 index_repairs=args.index_repairs,
             )
+        if args.prune:
+            return review.prune(args.folder, _review_job, dry_run=args.dry_run)
         return review.write(args.folder, _review_job)
     if args.command == "check-zotero":
         return zotero.check_source(_source(args.source), args.pdf)
@@ -877,11 +879,18 @@ def main(argv=None) -> int:
     )
     sub["review"].add_argument(
         "--auto-retry", action="store_true",
-        help="Run one automatic recovery cycle per pending PDF with --serve --allow-provider",
+        help="Run automatic recovery for pending PDFs with --serve --allow-provider",
     )
     sub["review"].add_argument(
         "--index-repairs", type=Path, metavar="BATCH",
         help="Upload new audited repairs matching this Zotero batch and check embedding status",
+    )
+    sub["review"].add_argument(
+        "--prune", action="store_true",
+        help="Remove review copies that a newer parse of the same PDF has replaced",
+    )
+    sub["review"].add_argument(
+        "--dry-run", action="store_true", help="With --prune, report what would be removed"
     )
     ingest = sub["import"]
     target = ingest.add_mutually_exclusive_group()
@@ -980,6 +989,10 @@ def main(argv=None) -> int:
         parser.error("review --index-repairs requires --serve --allow-provider")
     if args.command == "review" and args.allow_provider and not args.serve:
         parser.error("review --allow-provider requires --serve")
+    if args.command == "review" and args.prune and args.serve:
+        parser.error("review --prune cannot be combined with --serve")
+    if args.command == "review" and args.dry_run and not args.prune:
+        parser.error("review --dry-run requires --prune")
     if args.command == "import" and args.wait < 0:
         parser.error("--wait must be nonnegative")
     if args.command == "import" and args.dry_run and not args.batch:

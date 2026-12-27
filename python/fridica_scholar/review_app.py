@@ -339,6 +339,9 @@ class App:
             except semantic._BATCH_ERRORS:
                 # Keep the locally published repair visible even if the service is unavailable.
                 print("Could not upload the repair. The local job is saved.", file=sys.stderr)
+        if job is not None:
+            # The new copy holds everything later steps need from the copy it came from.
+            review_retry.retire(case.job)
         return job
 
     def _pause(self, reason, task):

@@ -272,6 +272,7 @@ def article_case(job, source, doc, metadata, link, manifest, *, repaired=False):
             _present(
                 item,
                 doc,
+                manifest,
                 "Recovery and audit could not resolve all regions. Check the source below.",
             )
     path = review_retry.attempt(job.parent, case.source, case.pdf_hash)
@@ -282,13 +283,22 @@ def article_case(job, source, doc, metadata, link, manifest, *, repaired=False):
         and review_retry.tries(path) >= review_retry.TRIES
     ):
         # Nothing automatic is left to run. A paper must not wait where nobody sees it.
-        _present(item, doc, "Automatic recovery did not finish. Check the source below.")
+        _present(item, doc, manifest, "Automatic recovery did not finish. Check the source below.")
     return case
 
 
-def _present(item, doc, reason):
+# What blocks acceptance depends only on the manifest. Work it out once for each.
+_blocked = {}
+
+
+def _present(item, doc, manifest, reason):
     """Give a reviewer what they need to accept, leave out or correct each flagged region."""
-    blockers = review_retry.blocking(doc)
+    if manifest not in _blocked:
+        if len(_blocked) >= 4096:
+            _blocked.clear()
+        blockers = review_retry.blocking(doc)
+        _blocked[manifest] = blockers, review_retry.acceptable(doc, blockers)
+    blockers, acceptable = _blocked[manifest]
     # Offer the whole text of a flagged paragraph, so a correction replaces all of it.
     texts = {
         block["id"]: block["content"]["text"]
@@ -302,8 +312,8 @@ def _present(item, doc, reason):
     item.update(
         group="human",
         # With blockers, acceptance needs the reviewer to leave those regions out.
-        acceptable=review_retry.acceptable(doc, blockers),
+        acceptable=acceptable,
         ignorable=True,
-        blockers=blockers,
+        blockers=list(blockers),
         reason=reason,
     )

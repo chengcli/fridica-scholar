@@ -3,16 +3,17 @@
 import hashlib
 import io
 import json
+import os
 import shutil
 import tempfile
 import time
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
-from fridica_scholar import article, layers, review_app, semantic, zotero
+from fridica_scholar import article, layers, review, review_app, semantic, zotero
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "docs/p4/example"
 
@@ -276,24 +277,102 @@ class ReviewAppTests(unittest.TestCase):
     def escalate(self):
         """Leave the paper with a person after one complete, unsuccessful recovery."""
         self.load(allow_provider=True, auto_retry=True)
-
-        def reply(job, doc, data, prompt, context, timeout, cancel):
-            if prompt == "audit-pdf.md":
-                findings = [
-                    {"page": 1, "block_id": block["id"], "issue": issue}
-                    for block in doc["pages"][0]["blocks"]
-                    for issue in block["issues"]
-                ]
-                report = {"checked_pages": [1], "checked_repairs": [], "verdict": "review"}
-                return dict(report, source_sha256=doc["source_sha256"], findings=findings)
-            return {"assessments": []} if prompt == "understand.md" else {"repairs": []}
-
         with (
             patch.object(zotero, "check_source"),
-            patch.object(layers, "_pass", side_effect=reply),
+            patch.object(layers, "_pass", side_effect=self.unresolved),
         ):
             self.app._recover(*self.app._next())
         return self.load()
+
+    def unresolved(self, job, doc, data, prompt, context, timeout, cancel):
+        """An agent that completes every pass and resolves nothing."""
+        if prompt == "audit-pdf.md":
+            findings = [
+                {"page": 1, "block_id": block["id"], "issue": issue}
+                for block in doc["pages"][0]["blocks"]
+                for issue in block["issues"]
+            ]
+            report = {"checked_pages": [1], "checked_repairs": [], "verdict": "review"}
+            return dict(report, source_sha256=doc["source_sha256"], findings=findings)
+        return {"assessments": []} if prompt == "understand.md" else {"repairs": []}
+
+    def jobs(self):
+        return {p.name for p in self.folder.iterdir() if p.is_dir()}
+
+    def test_a_replaced_review_copy_is_removed_and_the_export_stays(self):
+        item = self.escalate()
+        (first,) = self.jobs() - {self.job.name}
+        self.load(allow_provider=True)
+        self.decide(self.app._item(self.app.cases[item["id"]]), "retry")
+        with patch.object(layers, "_pass", side_effect=self.unresolved):
+            second = self.app._recover(*self.app._next())
+        # The export is what the batch and Zotero refer to. Only the copy it led to goes.
+        self.assertEqual(self.jobs(), {self.job.name, second.name})
+        self.assertNotEqual(second.name, first)
+        again = self.load()
+        self.assertEqual(again["group"], "human")
+        self.decide(again, "approve")
+        third = self.app._recover(*self.app._next())
+        self.assertEqual(self.jobs(), {self.job.name, third.name})
+        self.assertTrue(self.load()["readonly"])
+        # Nothing indexed and nothing that is not a review copy can be removed this way.
+        (third / "indexed.json").write_text("{}")
+        for kept in (third, self.job, self.folder / "scholar-unknown", self.folder):
+            self.assertFalse(review_app.review_retry.retire(kept))
+        self.assertEqual(self.jobs(), {self.job.name, third.name})
+
+    def copy(self, age):
+        other = self.folder / f"scholar-{uuid4()}"
+        shutil.copytree(self.job, other)
+        (other / "review-metadata.json").write_text("{}")
+        os.utime(other / "bundle/receipt.json", (age, age))
+        return other
+
+    def test_prune_removes_only_review_copies_behind_a_newer_valid_parse(self):
+        os.utime(self.bundle / "receipt.json", (100, 100))
+        old, new = self.copy(200), self.copy(300)
+        damaged = self.copy(400)
+        (damaged / "bundle/out/pages/0001.png").write_bytes(b"changed")
+        reader = semantic._review_job
+        report = review.prune(self.folder, reader, dry_run=True)
+        self.assertEqual((report["superseded"], report["removed"], report["invalid"]), (1, False, 1))
+        self.assertGreater(report["bytes"], (old / "input.pdf").stat().st_size)
+        self.assertEqual(len(self.jobs()), 4)
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(semantic.main(["review", str(self.folder), "--prune"]), 0)
+        self.assertEqual(json.loads(out.getvalue())["superseded"], 1)
+        # The newest copy that validates is kept, with everything newer and the export.
+        self.assertEqual(self.jobs(), {self.job.name, new.name, damaged.name})
+        self.assertEqual(review.prune(self.folder, reader)["superseded"], 0)
+        for arguments in (["--dry-run"], ["--prune", "--serve"]):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                semantic.main(["review", str(self.folder), *arguments])
+
+    def test_rebuild_checks_only_the_newest_parse_and_only_when_it_changed(self):
+        os.utime(self.bundle / "receipt.json", (100, 100))
+        new = self.copy(300)
+        self.load()
+        with patch.object(article, "validate_bundle", wraps=article.validate_bundle) as check:
+            self.app.rebuild()
+            check.assert_not_called()
+            # The manifest is still read and compared with its digest every time.
+            document = new / "bundle/out/document.json"
+            saved, stamp = document.read_bytes(), document.stat()
+            document.write_bytes(saved.replace(b"Cloud", b"Kloud"))
+            os.utime(document, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            self.app.rebuild()
+            # The copy fails a full check. The older export is opened in its place.
+            self.assertEqual(check.call_count, 2)
+            self.assertEqual(self.app.cases.popitem()[1].job, self.job)
+            document.write_bytes(saved)
+            self.app.rebuild()
+            self.assertEqual(check.call_count, 3)
+            self.assertEqual(self.app.cases.popitem()[1].job, new)
+            (new / "bundle/out/pages/0001.png").write_bytes(b"changed")
+            self.app.rebuild()
+            # The export was checked above and has not changed since.
+            self.assertEqual(check.call_count, 4)
+            self.assertEqual(self.app.cases.popitem()[1].job, self.job)
 
     def test_reviewer_accepts_the_extraction_without_a_provider(self):
         waiting = self.load()

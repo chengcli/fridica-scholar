@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import shutil
 import tempfile
 from copy import deepcopy
 from pathlib import Path
@@ -25,6 +26,36 @@ def attempt(folder, source, pdf_hash):
     # A new partial must never start an unbounded chain of provider requests.
     identity = json.dumps([source, pdf_hash], sort_keys=True).encode()
     return folder / f"review-attempt-{hashlib.sha256(identity).hexdigest()}.json"
+
+
+def replaceable(job):
+    """Whether this job is a review copy. An exported or indexed job is never one."""
+    from . import semantic
+
+    try:
+        marker = semantic._managed_job(job) / "review-metadata.json"
+        return (
+            job.is_dir()
+            and marker.is_file()
+            and not marker.is_symlink()
+            and not os.path.lexists(job / "indexed.json")
+        )
+    except (OSError, ValueError):
+        return False
+
+
+def retire(job):
+    """Remove a review copy that a newer parse of the same PDF has replaced."""
+    if not replaceable(job):
+        return False
+    try:
+        # Take it out of the review list in one step, so no half-removed job is read.
+        gone = job.with_name(f".retired-{uuid4()}")
+        job.rename(gone)
+    except OSError:
+        return False
+    shutil.rmtree(gone, ignore_errors=True)
+    return True
 
 
 def tries(path):
