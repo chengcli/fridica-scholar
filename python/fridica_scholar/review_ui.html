@@ -70,6 +70,8 @@ article { overflow-wrap:anywhere }
 #ignore button { flex:1; font-size:.86rem; padding:.4rem .5rem }
 #ignore button[aria-pressed=true] { background:var(--ink); color:white; border-color:var(--ink) }
 #ignore p { margin-top:.45rem; font-size:.82rem }
+#editRegion { width:100%; margin-top:.5rem; font-size:.86rem; padding:.4rem .5rem }
+#editor { width:100%; min-height:9rem; margin:.48rem 0 0; font:1.05rem/1.5 Georgia,serif; border-color:var(--teal) }
 .badge.off { background:#e4e7e4; color:var(--muted) }
 #evidence { margin-top:1rem }
 #imageTools { margin-bottom:.55rem }
@@ -171,7 +173,11 @@ textarea { width:100%; resize:vertical; display:block; min-height:4.2rem; margin
             <figure id="frame"><img id="image" alt=""><div id="box"></div></figure>
             <p id="imageError" class="sub" hidden>Page preview unavailable. Refresh to check for an updated copy.</p>
           </div>
-          <div id="transcription"><div class="eyebrow">Extracted content</div><p id="excerpt" tabindex="0"></p></div>
+          <div id="transcription">
+            <div class="eyebrow" id="excerptLabel">Extracted content</div>
+            <p id="excerpt" tabindex="0"></p>
+            <textarea id="editor" maxlength="8000" aria-labelledby="excerptLabel" autocomplete="off" spellcheck="false" hidden></textarea>
+          </div>
         </section>
         <form id="decision" class="card">
           <fieldset id="actions">
@@ -182,7 +188,8 @@ textarea { width:100%; resize:vertical; display:block; min-height:4.2rem; margin
                 <button type="button" id="ignoreRegion" aria-pressed="false"></button>
                 <button type="button" id="ignorePage" aria-pressed="false"></button>
               </div>
-              <p class="sub">Leave out content outside the article, such as a journal cover page.</p>
+              <button type="button" id="editRegion" aria-pressed="false"></button>
+              <p class="sub">Leave out content outside the article, such as a journal cover page. Correct text the parser could not read.</p>
             </div>
             <button type="button" class="primary" id="accept" aria-describedby="acceptHint">Accept and next →</button>
             <p class="sub" id="acceptHint"></p>

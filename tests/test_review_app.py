@@ -201,17 +201,21 @@ class ReviewAppTests(unittest.TestCase):
     def escalate(self):
         """Leave the paper with a person after one complete, unsuccessful recovery."""
         self.load(allow_provider=True, auto_retry=True)
-        audit = {
-            "source_sha256": self.doc["source_sha256"],
-            "checked_pages": [1],
-            "checked_repairs": [],
-            "verdict": "review",
-            "findings": [{"page": 1, "block_id": "p1b5", "issue": "visual"}],
-        }
-        replies = [{"repairs": []}] * 3 + [{"assessments": []}, audit]
+
+        def reply(job, doc, data, prompt, context, timeout, cancel):
+            if prompt == "audit-pdf.md":
+                findings = [
+                    {"page": 1, "block_id": block["id"], "issue": issue}
+                    for block in doc["pages"][0]["blocks"]
+                    for issue in block["issues"]
+                ]
+                report = {"checked_pages": [1], "checked_repairs": [], "verdict": "review"}
+                return dict(report, source_sha256=doc["source_sha256"], findings=findings)
+            return {"assessments": []} if prompt == "understand.md" else {"repairs": []}
+
         with (
             patch.object(zotero, "check_source"),
-            patch.object(layers, "_pass", side_effect=replies),
+            patch.object(layers, "_pass", side_effect=reply),
         ):
             self.app._recover(*self.app._next())
         return self.load()
@@ -264,6 +268,50 @@ class ReviewAppTests(unittest.TestCase):
         doc = json.loads((fresh / "bundle/out/document.json").read_text())
         self.assertEqual(len(doc["pages"][0]["blocks"]), len(self.doc["pages"][0]["blocks"]) - 1)
         self.assertNotIn("figure", {b["content"]["kind"] for b in doc["pages"][0]["blocks"]})
+
+    def test_reviewer_correction_unblocks_acceptance_of_unreadable_text(self):
+        page = self.doc["pages"][0]
+        text = next(b for b in page["blocks"] if b["content"]["kind"] == "text")
+        ident = text["id"]
+        text["content"]["text"] = "Vertical motio[unreadable] through advection"
+        text["issues"] = ["unreadable"]
+        page["blocks"][4]["issues"] = ["visual"]
+        self.flag("visual")
+        page["issues"].append("unreadable")
+        raw = json.dumps(self.doc).encode()
+        (self.bundle / "out/document.json").write_bytes(raw)
+        receipt = json.loads((self.bundle / "receipt.json").read_text())
+        receipt["manifest_sha256"] = hashlib.sha256(raw).hexdigest()
+        (self.bundle / "receipt.json").write_text(json.dumps(receipt))
+        item = self.escalate()
+        self.assertEqual(
+            (item["group"], item["acceptable"], item["blockers"]), ("human", True, [ident])
+        )
+        texts = {flag["block"]: flag["text"] for flag in item["flags"]}
+        self.assertEqual(texts, {ident: text["content"]["text"], "p1b5": None})
+        fixed = "Vertical motion through advection"
+        for choice, ignore, edit in (
+            ("approve", None, None),
+            ("approve", None, {ident: "Vertical motio[unreadable]"}),
+            ("approve", None, {"p1b5": "No text here"}),
+            ("approve", None, {"p1b2": fixed}),
+            ("approve", [ident], {ident: fixed}),
+            ("approve", None, {ident: " "}),
+            ("approve", None, [fixed]),
+            ("replace", None, {ident: fixed}),
+        ):
+            with self.subTest(ignore=ignore, edit=edit), self.assertRaises(ValueError):
+                data = {"id": item["id"], "version": item["version"], "decision": choice}
+                data.update(note="", **({"edit": edit} if edit is not None else {}))
+                self.app.post("/decision", dict(data, **({"ignore": ignore} if ignore else {})))
+        data = {"id": item["id"], "version": item["version"], "decision": "approve", "note": ""}
+        saved = self.app.post("/decision", dict(data, edit={ident: fixed}))["item"]
+        self.assertEqual(saved["edit"], {ident: fixed})
+        self.load()
+        fresh = self.app._recover(*self.app._next())
+        doc = article.validate_bundle(fresh / "bundle", source=fresh / "input.pdf")
+        block = next(b for b in doc["pages"][0]["blocks"] if b["id"] == ident)
+        self.assertEqual((block["content"]["text"], block["method"]), (fixed, "manual"))
 
     def test_restart_keeps_queued_requests_and_failures_return_to_the_reviewer(self):
         item = self.escalate()

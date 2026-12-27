@@ -21,19 +21,27 @@ from . import (
 )
 
 
-def _allowed(case, choice, ignore=()):
+def _allowed(case, choice, ignore=(), edit=None):
     item = case.item
     if item["readonly"]:
         return False
-    if ignore:
-        # A reviewer may leave out only what this review showed them.
+    edit = edit or {}
+    if ignore or edit:
+        # A reviewer may leave out or correct only what this review showed them.
         shown = {f["block"] or f"p{f['page']}" for f in item["flags"] if f["page"]}
         shown.update(f"p{f['page']}" for f in item["flags"] if f["page"])
+        editable = {f["block"] for f in item["flags"] if f["text"] is not None}
         if (
             not item["ignorable"]
             or choice not in ("approve", "retry", "accept")
             or len(set(ignore)) != len(ignore)
             or not shown.issuperset(ignore)
+            or not editable.issuperset(edit)
+            or any(region in ignore or region.split("b")[0] in ignore for region in edit)
+            or not all(
+                text.strip() and len(text) <= review_retry.MAX_TEXT and "\0" not in text
+                for text in edit.values()
+            )
         ):
             return False
     if choice in ("open", "replace"):
@@ -42,8 +50,10 @@ def _allowed(case, choice, ignore=()):
         return choice == "confirmed"
     if choice == "approve":
         left = {*ignore}
+        read = {region for region, text in edit.items() if "[unreadable]" not in text.lower()}
         return item["acceptable"] and all(
-            region in left or region.split("b")[0] in left for region in item["blockers"]
+            region in left or region.split("b")[0] in left or region in read
+            for region in item["blockers"]
         )
     return choice == "retry" or (choice == "accept" and item["eligible"])
 
@@ -156,20 +166,29 @@ class App:
                 return {"refreshing": True}
             if path != "/decision":
                 raise KeyError
-            ignore = data.get("ignore", [])
-            data = {k: v for k, v in data.items() if k != "ignore"}
+            ignore, edit = data.get("ignore", []), data.get("edit", {})
+            data = {k: v for k, v in data.items() if k not in ("ignore", "edit")}
             if (
                 set(data) != {"id", "version", "decision", "note"}
                 or not all(isinstance(v, str) for v in data.values())
                 or not isinstance(ignore, list)
                 or len(ignore) > 256
                 or not all(isinstance(region, str) for region in ignore)
+                or not isinstance(edit, dict)
+                or len(edit) > 64
+                or not all(isinstance(text, str) for text in edit.values())
             ):
                 raise ValueError("Invalid decision")
             case = self.cases[data["id"]]
             choice, note = data["decision"], data["note"]
             note.encode("utf-8")
-            if not _allowed(case, choice, ignore) or len(note) > 1000 or not case.current():
+            for text in edit.values():
+                text.encode("utf-8")
+            if (
+                not _allowed(case, choice, ignore, edit)
+                or len(note) > 1000
+                or not case.current()
+            ):
                 raise ValueError("Invalid decision or stale evidence")
             run = choice == "approve" or (choice in ("retry", "accept") and self.provider)
             if run and (case.key == self.active or case.key in self.pending):
@@ -186,6 +205,7 @@ class App:
                         version=version,
                         queued=bool(run),
                         ignore=ignore,
+                        edit=edit,
                     ),
                 )
             self.failed.discard(case.key)
@@ -209,7 +229,7 @@ class App:
                 saved["queued"]
                 and choice in ("retry", "accept", "approve")
                 and (choice == "approve" or self.provider)
-                and _allowed(case, choice, saved["ignore"])
+                and _allowed(case, choice, saved["ignore"], saved["edit"])
             ):
                 self.pending.setdefault(case.key, (saved["version"], choice))
 
@@ -269,16 +289,17 @@ class App:
                 zotero._write_json(path, {"id": case.key, "manifest": case.manifest})
         binding = (case.job, case.source, case.pdf_hash, case.manifest)
         # The decision version checked by current() binds these regions to this request.
-        ignore = [] if automatic else review_cases.record(self.folder, case.key)["ignore"]
+        saved = {} if automatic else review_cases.record(self.folder, case.key)
+        changes = {"ignore": saved.get("ignore", []), "edit": saved.get("edit", {})}
         if choice == "approve":
-            job = review_retry.approve(*binding, still_current=current, ignore=ignore)
+            job = review_retry.approve(*binding, still_current=current, **changes)
         else:
             job = review_retry.run(
                 *binding,
                 accept=choice == "accept",
                 allow_provider=self.provider,
                 still_current=current,
-                ignore=ignore,
+                **changes,
             )
         if self.indexer and job is not None:
             try:

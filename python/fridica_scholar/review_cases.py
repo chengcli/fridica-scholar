@@ -14,7 +14,14 @@ FORMAT = "scholar.review-decision/1"
 def record(folder, key):
     path = folder / f"review-decision-{key}.json"
     if not os.path.lexists(path):
-        return {"version": "0", "decision": "open", "note": "", "queued": False, "ignore": []}
+        return {
+            "version": "0",
+            "decision": "open",
+            "note": "",
+            "queued": False,
+            "ignore": [],
+            "edit": {},
+        }
     data = json.loads(article._read(path, 16384), object_pairs_hook=article._object)
     if (
         data["format"] != FORMAT
@@ -25,11 +32,16 @@ def record(folder, key):
     ):
         raise ValueError("Invalid saved decision")
     saved = {k: data[k] for k in ("version", "decision", "note")}
-    ignore = data.get("ignore", [])
-    if not isinstance(ignore, list) or not all(isinstance(region, str) for region in ignore):
+    ignore, edit = data.get("ignore", []), data.get("edit", {})
+    if (
+        not isinstance(ignore, list)
+        or not all(isinstance(region, str) for region in ignore)
+        or not isinstance(edit, dict)
+        or not all(isinstance(text, str) for text in edit.values())
+    ):
         raise ValueError("Invalid saved decision")
     # Set only for a request the review session accepted for processing.
-    return dict(saved, queued=data.get("queued") is True, ignore=ignore)
+    return dict(saved, queued=data.get("queued") is True, ignore=ignore, edit=edit)
 
 
 def state(folder, case):
@@ -135,6 +147,7 @@ class Case:
                 "issues": issues,
                 "guidance": guidance,
                 "excerpt": excerpt,
+                "text": None,
                 "image": image,
                 "box": box,
             }
@@ -257,6 +270,16 @@ def article_case(job, source, doc, metadata, link, manifest, *, repaired=False):
         item["eligible"] = review_retry.eligible(doc)
         if review_retry.exhausted(job, case.pdf_hash, manifest, doc):
             blockers = review_retry.blocking(doc)
+            # Offer the whole text of a flagged paragraph, so a correction replaces all of it.
+            texts = {
+                block["id"]: block["content"]["text"]
+                for page in doc["pages"]
+                for block in page["blocks"]
+                if block["content"]["kind"] == "text"
+                and len(block["content"]["text"]) <= review_retry.MAX_TEXT
+            }
+            for flag in item["flags"]:
+                flag["text"] = texts.get(flag["block"])
             item.update(
                 group="human",
                 # With blockers, acceptance needs the reviewer to leave those regions out.

@@ -15,6 +15,8 @@ _TRACE = "review-exhaustion.json"
 # Recorded in the manifest, so an accepted parse stays distinguishable from an audited one.
 ACCEPTED = "fridica-scholar/human-accepted"
 IGNORED = "fridica-scholar/human-ignored"
+CORRECTED = "fridica-scholar/human-corrected"
+MAX_TEXT = 8000
 
 
 def _required(doc):
@@ -121,6 +123,46 @@ def _accepted(doc):
     return clean
 
 
+def _corrected(doc, edit):
+    """Replace the text of regions a reviewer transcribed from the source."""
+    if not edit:
+        return doc
+    clean = deepcopy(doc)
+    left = dict(edit)
+    for page in clean["pages"]:
+        changed = False
+        for block in page["blocks"]:
+            text = left.pop(block["id"], None)
+            if text is None:
+                continue
+            _require(block["content"]["kind"] == "text", "Only text regions can be corrected")
+            _require(
+                isinstance(text, str) and text.strip() and len(text) <= MAX_TEXT,
+                "Invalid corrected text",
+            )
+            block["content"]["text"] = text
+            block["method"] = "manual"
+            if "unreadable" in block["issues"] and not layers._has_placeholder(block["content"]):
+                # The reviewer read it. Recovery must not transcribe the region again.
+                block["issues"].remove("unreadable")
+                changed = True
+        if changed:
+            remaining = {issue for block in page["blocks"] for issue in block["issues"]}
+            page["issues"] = [i for i in page["issues"] if i != "unreadable" or i in remaining]
+            if not page["issues"]:
+                page["state"] = "ok"
+    _require(not left, "Unknown region")
+    tools = clean["producer"]["tools"]
+    if CORRECTED not in tools:
+        tools.append(CORRECTED)
+    return clean
+
+
+def _revised(doc, ignore, edit):
+    # Corrections name the reviewed blocks, so apply them before any block is renumbered.
+    return _ignored(_corrected(doc, edit), ignore)
+
+
 def _ignored(doc, ignore):
     """Leave out pages (p3) and regions (p3b2) a reviewer marked as not part of the article."""
     if not ignore:
@@ -193,10 +235,10 @@ def blocking(doc):
     return found
 
 
-def acceptable(doc, ignore=()):
+def acceptable(doc, ignore=(), edit=None):
     """Offer acceptance only if the content is complete once its flags are cleared."""
     try:
-        clean = _accepted(_ignored(doc, ignore))
+        clean = _accepted(_revised(doc, ignore, edit))
         _require(any(page["blocks"] for page in clean["pages"]), "No content left")
         encoded = layers._encode(clean)
         article._document(encoded, "document")
@@ -259,7 +301,9 @@ def _finish(job, fresh, source, source_sha256, doc, check, *, allow_partial):
     return target, result
 
 
-def approve(job, source, source_sha256, manifest_sha256, *, still_current, ignore=()):
+def approve(
+    job, source, source_sha256, manifest_sha256, *, still_current, ignore=(), edit=None
+):
     """Publish a reviewer's acceptance as a complete job. No content leaves this computer."""
     from . import semantic
 
@@ -269,8 +313,8 @@ def approve(job, source, source_sha256, manifest_sha256, *, still_current, ignor
         bundle, doc, check = _stage(
             job, fresh, source, source_sha256, manifest_sha256, still_current
         )
-        _require(acceptable(doc, ignore), "Resolve missing content before acceptance")
-        accepted = _accepted(_ignored(doc, ignore))
+        _require(acceptable(doc, ignore, edit), "Resolve missing content before acceptance")
+        accepted = _accepted(_revised(doc, ignore, edit))
         layers.Revision(manifest_sha256, layers._encode(accepted), False).apply(bundle)
         target, _ = _finish(job, fresh, source, source_sha256, doc, check, allow_partial=False)
         fresh.rename(target)
@@ -287,6 +331,7 @@ def run(
     allow_provider,
     still_current,
     ignore=(),
+    edit=None,
 ):
     """Publish a new managed job only after rechecking the original and the decision."""
     from . import semantic
@@ -301,8 +346,8 @@ def run(
         bundle, doc, check = _stage(
             job, fresh, source, source_sha256, manifest_sha256, still_current
         )
-        kept = _ignored(doc, ignore)
-        if ignore:
+        kept = _revised(doc, ignore, edit)
+        if kept is not doc:
             # The provider never receives what the reviewer left out.
             partial = any(page["issues"] for page in kept["pages"])
             layers.Revision(manifest_sha256, layers._encode(kept), partial).apply(bundle)

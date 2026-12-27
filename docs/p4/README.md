@@ -222,6 +222,14 @@ The manifest records `fridica-scholar/human-ignored`. Ignoring a region with
 missing or unreadable content makes acceptance available again. Only regions
 and pages that the review shows can be ignored.
 
+Choose **Correct the text** when a flagged paragraph is wrong or holds an
+unreadable placeholder that you can read in the source. Edit the extracted
+text below the page image, then accept the paper or request a retry. Your
+text replaces that region's extraction, its method becomes `manual`, and
+the manifest records `fridica-scholar/human-corrected`. A correction with
+no placeholder left makes acceptance available again. Review notes stay
+private and never reach the provider, so a note cannot correct a region.
+
 For automatic recovery of existing and newly reported partials, keep
 Zotero open and run this command instead. It permits the
 [selected provider](#choose-the-provider) to process the papers in this profile.

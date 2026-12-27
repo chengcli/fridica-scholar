@@ -370,3 +370,48 @@ class ReviewRetryTests(unittest.TestCase):
         provider.assert_not_called()
         doc = article.validate_bundle(fresh / "bundle", source=fresh / "input.pdf")
         self.assertEqual(len(doc["pages"][0]["blocks"]), len(self.page["blocks"]) - 2)
+
+    def test_reviewer_corrects_text_the_parser_could_not_read(self):
+        text = next(b for b in self.page["blocks"] if b["content"]["kind"] == "text")
+        ident = text["id"]
+        text["content"]["text"] = "Vertical motio[unreadable] through advection"
+        text["issues"] = ["unreadable"]
+        self.page["issues"].append("unreadable")
+        manifest = self.save(self.doc)
+        fixed = {ident: "Vertical motion through advection"}
+        self.assertTrue(review_retry.acceptable(self.doc, edit=fixed))
+        for bad in (
+            {ident: "Vertical motio[UNREADABLE] through advection"},
+            {ident: "  "},
+            {ident: "x" * (review_retry.MAX_TEXT + 1)},
+            {"p1b5": "A figure has no text to replace"},
+            {"p1b99": "Unknown"},
+        ):
+            with self.subTest(bad=bad):
+                self.assertFalse(review_retry.acceptable(self.doc, edit=bad))
+        with patch.object(article, "_execute") as provider:
+            fresh = self.approve(manifest_sha256=manifest, edit=fixed)
+        provider.assert_not_called()
+        doc = article.validate_bundle(fresh / "bundle", source=fresh / "input.pdf")
+        block = doc["pages"][0]["blocks"][self.page["blocks"].index(text)]
+        self.assertEqual((block["content"]["text"], block["method"]), (fixed[ident], "manual"))
+        self.assertEqual(
+            doc["producer"]["tools"][-2:], [review_retry.CORRECTED, review_retry.ACCEPTED]
+        )
+
+        seen = []
+
+        def reply(job, doc, data, prompt, context, timeout, cancel):
+            seen.append(doc)
+            if prompt == "audit-pdf.md":
+                report = {"checked_pages": [1], "checked_repairs": [], "verdict": "review"}
+                finding = {"page": 1, "block_id": "p1b5", "issue": "visual"}
+                return dict(report, source_sha256=doc["source_sha256"], findings=[finding])
+            return {"assessments": []} if prompt == "understand.md" else {"repairs": []}
+
+        args = dict(self.args, accept=False, manifest_sha256=manifest)
+        with patch.object(layers, "_pass", side_effect=reply):
+            review_retry.run(**args, edit=fixed)
+        sent = next(b for b in seen[0]["pages"][0]["blocks"] if b["id"] == ident)
+        self.assertEqual((sent["content"]["text"], sent["issues"]), (fixed[ident], []))
+        self.assertEqual(seen[0]["pages"][0]["issues"], ["visual"])

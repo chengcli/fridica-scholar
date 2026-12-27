@@ -13,6 +13,16 @@ let region, zoom, saving = false, timer, filter = "", chosen = "";
 let ignored = new Set();
 const pageKey = flag => flag?.page ? "p" + flag.page : "";
 const left = flag => !!flag && (ignored.has(pageKey(flag)) || ignored.has(flag.block));
+// Text the reviewer transcribed for a flagged region, by region. Sent only with a decision.
+let edits = new Map();
+const corrected = flag => !!flag && !left(flag) && edits.has(flag.block);
+const unread = value => /\[unreadable\]/i.test(value);
+// What a decision sends: corrections that say something new about a region that stays.
+function corrections() {
+    return Object.fromEntries(paper.flags.filter(flag => corrected(flag)
+        && edits.get(flag.block).trim() && edits.get(flag.block) !== flag.text)
+        .map(flag => [flag.block, edits.get(flag.block)]));
+}
 
 function text(tag, value, cls = "") {
     const node = document.createElement(tag);
@@ -82,7 +92,7 @@ function listRegions() {
     const index = Math.max(0, el("flag").selectedIndex);
     el("flag").replaceChildren(...paper.flags.map((flag, i) => text("option", [
         (i + 1) + "/" + paper.flags.length, flag.page ? "Page " + flag.page : "PDF scan", flag.kind, flag.block,
-        left(flag) ? "ignored" : "",
+        left(flag) ? "ignored" : corrected(flag) ? "corrected" : "",
     ].filter(Boolean).join(" · "))));
     el("flag").selectedIndex = Math.min(index, paper.flags.length - 1);
 }
@@ -96,9 +106,25 @@ function ignoreTools() {
     el("ignoreRegion").textContent = ignored.has(region?.block) ? "Region ignored · undo" : "Ignore this region";
     el("ignorePage").setAttribute("aria-pressed", whole);
     el("ignorePage").textContent = whole ? "Page " + region?.page + " ignored · undo" : "Ignore page " + region?.page;
+    const editing = corrected(region);
+    el("editRegion").hidden = left(region) || typeof region?.text !== "string";
+    el("editRegion").setAttribute("aria-pressed", editing);
+    el("editRegion").textContent = editing ? "Text corrected · undo" : "Correct the text";
+    el("excerpt").hidden = editing;
+    el("editor").hidden = !editing;
+    el("excerptLabel").textContent = editing ? "Corrected text" : "Extracted content";
+    if (editing && el("editor").value !== edits.get(region.block)) el("editor").value = edits.get(region.block);
     el("badges").replaceChildren(
         ...(region?.issues || []).map(issue => text("span", issue, "badge")),
-        ...(left(region) ? [text("span", "ignored", "badge off")] : []));
+        ...(left(region) ? [text("span", "ignored", "badge off")] : []),
+        ...(editing ? [text("span", "corrected", "badge off")] : []));
+}
+
+function changed() {
+    listRegions();
+    ignoreTools();
+    el("status").textContent = "Unsaved changes";
+    updateAction();
 }
 
 function toggle(key) {
@@ -108,10 +134,14 @@ function toggle(key) {
     if (key === pageKey(region)) for (const flag of paper.flags) {
         if (pageKey(flag) === key) ignored.delete(flag.block);
     }
-    listRegions();
-    ignoreTools();
-    el("status").textContent = "Unsaved changes";
-    updateAction();
+    changed();
+}
+
+function correct() {
+    if (saving || typeof region?.text !== "string") return;
+    if (!edits.delete(region.block)) edits.set(region.block, region.text);
+    changed();
+    if (edits.has(region.block)) el("editor").focus();
 }
 
 function showRegion(index) {
@@ -171,12 +201,15 @@ function decisions() {
 
 function updateAction() {
     const scan = paper.reimport || !paper.pdf || !paper.flags[0]?.page;
-    const open = paper.blockers.filter(key => !ignored.has(key) && !ignored.has(key.split("b")[0]));
+    const sent = corrections();
+    const open = paper.blockers.filter(key => !ignored.has(key) && !ignored.has(key.split("b")[0])
+        && (!(key in sent) || unread(sent[key])));
     el("accept").disabled = !paper.acceptable || open.length > 0;
     el("acceptHint").textContent = scan ? "Unavailable for a PDF that needs a new scan or export."
         : !paper.acceptable ? "Unavailable while content is missing or unreadable in the extraction. Request a retry or replace the PDF."
-        : open.length ? "Unavailable while a region with missing or unreadable content remains. Ignore it if it is outside the article, or request a retry."
-        : (ignored.size ? "Ignored content is left out of the index and the rest is accepted as extracted. "
+        : open.length ? "Unavailable while a region with missing or unreadable content remains. Correct its text, ignore it if it is outside the article, or request a retry."
+        : (Object.keys(sent).length ? "Your corrections replace the extracted text of those regions. " : "")
+            + (ignored.size ? "Ignored content is left out of the index and the rest is accepted as extracted. "
             : "The extracted content matches the source. This clears the flags and saves the paper for indexing. ")
             + "Nothing is sent to the agent.";
     const choice = el("decision").elements.action.value;
@@ -189,16 +222,17 @@ function updateAction() {
         : immediate ? `This sends article content to ${provider}. Repairs and notes stay local.`
         : request ? "Saved locally for later processing. This action does not start a retry or index the paper."
         : "Decisions are saved locally. Zotero attachments stay unchanged.";
-    if (ignored.size && !paper.readonly) {
-        el("policy").textContent += request ? " Ignored content is left out before the agent checks the rest."
-            : " Ignored regions apply only when you accept or request a retry.";
+    if ((ignored.size || Object.keys(sent).length) && !paper.readonly) {
+        el("policy").textContent += request ? " Ignored content is left out and corrections are applied before the agent checks the rest."
+            : " Ignored regions and corrections apply only when you accept or request a retry.";
     }
 }
 
 function dirty() {
     return paper && !paper.readonly && (el("note").value !== (paper.note || "")
         || el("decision").elements.action.value !== chosen
-        || [...ignored].sort().join() !== [...(paper.ignore || [])].sort().join());
+        || [...ignored].sort().join() !== [...(paper.ignore || [])].sort().join()
+        || JSON.stringify(Object.entries(corrections()).sort()) !== JSON.stringify(Object.entries(paper.edit || {}).sort()));
 }
 
 function leave() {
@@ -264,6 +298,7 @@ function select(id, place = 0) {
     el("reason").textContent = paper.reason;
     link("zotero", paper.zotero, /^zotero:\/\/select\/(library|groups\/\d+)\/items\/[a-z0-9]+$/i.test(paper.zotero));
     ignored = new Set(paper.ignore);
+    edits = new Map(Object.entries(paper.edit || {}));
     listRegions();
     showRegion(0);
     decisions();
@@ -307,7 +342,10 @@ async function decide(decision) {
     el("status").textContent = "Saving…";
     try {
         const data = { id, version, decision, note };
-        if (ignored.size && ["approve", "retry", "accept"].includes(decision)) data.ignore = [...ignored];
+        if (["approve", "retry", "accept"].includes(decision)) {
+            if (ignored.size) data.ignore = [...ignored];
+            if (Object.keys(corrections()).length) data.edit = corrections();
+        }
         const { item } = await request("decision", data);
         items[items.indexOf(paper)] = item;
         if (mine(item)) {
@@ -356,6 +394,13 @@ el("forward").onclick = () => showRegion(el("flag").selectedIndex + 1);
 el("zoom").onclick = () => { zoom = !zoom; displayImage(); };
 el("ignoreRegion").onclick = () => toggle(region?.block);
 el("ignorePage").onclick = () => toggle(pageKey(region));
+el("editRegion").onclick = correct;
+el("editor").oninput = () => {
+    if (!corrected(region)) return;
+    edits.set(region.block, el("editor").value);
+    el("status").textContent = "Unsaved changes";
+    updateAction();
+};
 window.onbeforeunload = event => {
     if (saving || dirty()) {
         event.preventDefault();
