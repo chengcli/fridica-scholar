@@ -747,6 +747,7 @@ def _run(args):
             return serve(
                 review.jobs_folder(args.folder), _review_job,
                 allow_provider=args.allow_provider, auto_retry=args.auto_retry,
+                index_repairs=args.index_repairs,
             )
         return review.write(args.folder, _review_job)
     if args.command == "check-zotero":
@@ -846,6 +847,10 @@ def main(argv=None) -> int:
         "--auto-retry", action="store_true",
         help="Run one automatic recovery cycle per pending PDF with --serve --allow-provider",
     )
+    sub["review"].add_argument(
+        "--index-repairs", type=Path, metavar="BATCH",
+        help="Upload new audited repairs matching this Zotero batch and check embedding status",
+    )
     ingest = sub["import"]
     target = ingest.add_mutually_exclusive_group()
     target.add_argument("job", type=Path, nargs="?", help="Defaults to the only pending Zotero job")
@@ -934,6 +939,8 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.command == "review" and args.auto_retry and not (args.serve and args.allow_provider):
         parser.error("review --auto-retry requires --serve --allow-provider")
+    if args.command == "review" and args.index_repairs and not (args.serve and args.allow_provider):
+        parser.error("review --index-repairs requires --serve --allow-provider")
     if args.command == "review" and args.allow_provider and not args.serve:
         parser.error("review --allow-provider requires --serve")
     if args.command == "import" and args.wait < 0:

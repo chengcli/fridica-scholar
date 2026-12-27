@@ -201,9 +201,38 @@ to the provider.
 - **Source checked** records an attachment check. Rescan in Zotero to
   recheck the binding. **Reopen review** clears a decision.
 
-Each repair produces a new local job. The original remains intact. Review
-actions never edit Zotero, upload the article or mark it indexed. Complete
-repairs can go through the usual import and embedding checks.
+Each repair produces a new local job. The original partial remains intact.
+By default, the review session leaves completed repairs on this computer.
+
+### Index repairs from one batch
+
+To upload new repairs from a specific batch, set `BATCH` to the manifest
+path shown by the Zotero plugin. Keep Zotero and the embedding worker
+running. Use the same `SCHOLAR_URL` and `SCHOLAR_CONTENT_TOKEN` as for
+the original import.
+
+```sh
+fridica-scholar review --serve --allow-provider --index-repairs "$BATCH"
+```
+
+This command runs retries you request in the review window. Adding
+`--auto-retry` also allows Codex to process partials **across the profile**.
+The upload permission applies only to the named batch. Its manifest must
+contain the Scholar paper UUID and DOI for each entry. A local-only export
+needs a new connected scan before it can use this option.
+
+Scholar uploads only complete, audited repairs created during this session.
+It rechecks the decision, source revision, PDF digest and live attachment.
+An indexed parent or a competing newer result prevents another upload.
+The server must confirm embedding before Scholar tags the item and removes
+the repaired job's temporary files. The original batch dashboard records
+the earlier import. Check the review list and Zotero's **Indexed** tag for
+later repairs.
+
+If you close the session before confirmation, the repaired job stays on
+disk. Open the job folder linked in `review.html` under **Repaired · awaiting
+indexing** and use `fridica-scholar import "$JOB"` with that folder's path
+to finish the import without parsing again.
 
 Open `fridica-scholar-jobs/review.html` in your Zotero profile. The companion
 refreshes the list after cleanup and after each single or batch import,

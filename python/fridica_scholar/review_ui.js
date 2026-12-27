@@ -129,7 +129,8 @@ function updateAction() {
     el("save").textContent = !immediate ? "Save decision"
         : choice === "accept" ? "Save and request audit" : "Save and request retry";
     el("policy").textContent = paper.readonly ? paper.note || "No further review needed."
-        : immediate ? "This sends article content to Codex. Notes stay local. Indexing still requires validation."
+        : immediate && paper.index_repair ? "Codex will check the paper. Scholar will upload successful repairs for indexing. Notes stay local."
+        : immediate ? "This sends article content to Codex. Repairs and notes stay local."
         : request ? "Saved locally for later processing. This action does not start a retry or index the paper."
         : "Decisions are saved locally. Zotero attachments stay unchanged.";
 }

@@ -9,7 +9,15 @@ import time
 from importlib.resources import files
 from uuid import uuid4
 
-from . import progress, review, review_cases, review_http, review_retry, zotero
+from . import (
+    progress,
+    review,
+    review_cases,
+    review_http,
+    review_retry,
+    semantic,
+    zotero,
+)
 
 
 def _allowed(case, choice):
@@ -29,10 +37,19 @@ def _attempt(folder, case):
 
 
 class App:
-    def __init__(self, folder, read_job, *, allow_provider=False, auto_retry=False):
+    def __init__(
+        self, folder, read_job, *, allow_provider=False, auto_retry=False, index_repairs=None
+    ):
         if auto_retry and not allow_provider:
             raise ValueError("Automatic recovery requires provider permission")
         self.folder = review.jobs_folder(folder)
+        self.indexer = None
+        if index_repairs is not None:
+            from .review_index import RepairIndex
+
+            if not allow_provider:
+                raise ValueError("Indexing new repairs requires provider permission")
+            self.indexer = RepairIndex(self.folder, index_repairs)
         self.read_job = read_job
         self.provider = allow_provider
         self.auto = auto_retry
@@ -58,6 +75,7 @@ class App:
 
     def _item(self, case):
         item = review_cases.state(self.folder, case)
+        item["index_repair"] = bool(self.indexer and self.indexer.matches(case))
         if case.key in self.failed:
             item.update(
                 group="agent", reason="Recovery did not complete. The evidence is unchanged."
@@ -182,7 +200,7 @@ class App:
                 if os.path.lexists(path):
                     return None
                 zotero._write_json(path, {"id": case.key, "manifest": case.manifest})
-        return review_retry.run(
+        job = review_retry.run(
             case.job,
             case.source,
             case.pdf_hash,
@@ -191,14 +209,22 @@ class App:
             allow_provider=self.provider,
             still_current=current,
         )
+        if self.indexer and job is not None:
+            try:
+                self.indexer.submit(case, job, current)
+            except semantic._BATCH_ERRORS:
+                # Keep the locally published repair visible even if the service is unavailable.
+                print("Could not upload the repair. The local job is saved.", file=sys.stderr)
+        return job
 
     def work(self):
         # Only this worker uses PyMuPDF. Requests can still read the last verified evidence.
         while True:
+            refreshed = self.indexer and self.indexer.poll()
             with self.lock:
                 if self.stopped:
                     return
-                if self.refresh:
+                if self.refresh or refreshed:
                     self.refreshing, self.refresh = True, False
                     task = None
                 else:
@@ -233,8 +259,11 @@ class App:
                     self.refreshing = False
 
 
-def serve(folder, read_job, *, allow_provider, auto_retry):
-    app = App(folder, read_job, allow_provider=allow_provider, auto_retry=auto_retry)
+def serve(folder, read_job, *, allow_provider, auto_retry, index_repairs=None):
+    app = App(
+        folder, read_job, allow_provider=allow_provider, auto_retry=auto_retry,
+        index_repairs=index_repairs,
+    )
     with review_http.server(folder, app) as http:
         print(f"Open {http.launcher} to review papers on this computer.", flush=True)
         worker = threading.Thread(target=app.work, name="scholar-review", daemon=True)

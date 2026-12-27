@@ -87,6 +87,11 @@ for difficult figures and equations. Evaluate it against reviewed pages
 with illegible scales and ambiguous signs. Check for false transcriptions
 and verify that image-only figures remain retrievable.
 
+The [review companion](p4/README.md#review-partial-parses) escalates a
+paper only after recovery and audit leave unresolved issues. A reviewer
+can request a retry and [enable indexing for one batch](p4/README.md#index-repairs-from-one-batch).
+The companion keeps the original partial for comparison.
+
 Each collection import has a [live local dashboard](p4/progress.md).
 Once the AWS database is online, connect an authenticated view to the
 versioned snapshots and reconcile indexing with PostgreSQL. Keep local
