@@ -74,7 +74,16 @@ test("a first-page footer DOI corroborates an exact short title without overridi
     assert.equal(match(title + "\nAbstract\n" + footer, { DOI: "10.1234/other" }), null);
 });
 
-test("page checks only flag a substantial shortfall against a simple inclusive range", () => {
+test("one page in either direction is silent and two missing pages are advisory", () => {
+    for (const count of [18, 19, 20]) {
+        assert.equal(plugin.pdfPageShortfall("25–43", count, assert.fail), 0);
+    }
+    const warnings = [];
+    assert.equal(plugin.pdfPageShortfall("25–43", 17, warning => warnings.push({ ...warning })), 0);
+    assert.deepEqual(warnings, [{ kind: "short", actual: 17, expected: 19 }]);
+});
+
+test("page checks only block a substantial shortfall against a simple inclusive range", () => {
     assert.equal(plugin.pdfPageShortfall("1633–1656", 2), 24);
     assert.equal(plugin.pdfPageShortfall("S1-S24", 12), 24);
     for (const [pages, count] of [

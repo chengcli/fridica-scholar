@@ -25,8 +25,10 @@ from fridica_scholar.embedding import load_encoder
 from fridica_scholar.semantic import SemanticLibrary
 
 if __package__:
+    from .test_embedding import uncertain_attributes
     from .test_service import ROOT, ServiceFixture
 else:
+    from test_embedding import uncertain_attributes
     from test_service import ROOT, ServiceFixture
 
 EXAMPLE = ROOT / "docs/p4/example"
@@ -127,6 +129,30 @@ class SemanticServiceTests(ServiceFixture):
                 )
             # The figure caption is searchable separately, never as part of the sentence.
             self.assertEqual(self.reader.search("waves cloud")["results"], [])
+
+    def test_lexical_search_returns_full_evidence_without_indexing_hypotheses(self):
+        with self.server(self.grants) as url, tempfile.TemporaryDirectory() as temp:
+            self.clients(url)
+            self.seed()
+            bundle = shutil.copytree(EXAMPLE, Path(temp) / "uncertain")
+            doc = json.loads(MANIFEST)
+            equation, figure = doc["pages"][0]["blocks"][3:5]
+            equation["content"].update(text=None, latex=None, label="EquationLabel")
+            figure["content"].update(labels=[], description=None)
+            equation["attributes"], figure["attributes"] = uncertain_attributes()
+            self.write_manifest(bundle, doc)
+            self.writer.upload(bundle, SOURCE)
+            for query, block, excerpt in [
+                ("Cloudiness", figure, figure["content"]["caption"]),
+                ("EquationLabel", equation, "EquationLabel"),
+            ]:
+                (hit,) = self.reader.search(query)["results"]
+                (region,) = hit["evidence"]
+                self.assertEqual(region["unit_id"], block["id"])
+                self.assertEqual(region["excerpt"], excerpt)
+                self.assertEqual(region["attributes"], block["attributes"])
+            for hidden in ("rho", "Hypothesis", "Trend", "Paragraphs"):
+                self.assertEqual(self.reader.search(hidden)["results"], [])
 
     def test_scope_filters_lexical_and_restart_without_pgvector(self):
         with self.server(self.grants) as url:

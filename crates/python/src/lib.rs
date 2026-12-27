@@ -61,6 +61,15 @@ mod _native {
     }
 
     #[pyfunction]
+    fn validate_attributes(py: Python<'_>, manifest: &[u8]) -> PyResult<bool> {
+        py.detach(|| {
+            serde_json::from_slice(manifest)
+                .map(|doc| scholar::knowledge::validate_attributes(&doc))
+        })
+        .map_err(|err| PyValueError::new_err(err.to_string()))
+    }
+
+    #[pyfunction]
     fn paragraph_context(py: Python<'_>, manifest: &str) -> PyResult<String> {
         py.detach(|| {
             let doc = serde_json::from_str(manifest)?;

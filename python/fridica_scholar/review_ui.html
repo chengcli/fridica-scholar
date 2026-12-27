@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Paper review · Fridica Scholar</title>
+<style>
+:root {
+  --ink:#192f31; --muted:#53666a; --teal:#00685e; --pale:#e5f3ef;
+  --paper:#fffefa; --line:#d8ded9; --ground:#f4f4ef;
+  font:15px/1.5 system-ui,sans-serif; color:var(--ink); background:var(--ground);
+}
+* { box-sizing:border-box }
+body,h1,h2,p,fieldset,figure { margin:0 }
+[hidden] { display:none !important }
+h1,h2 { font-family:Georgia,serif; font-weight:500; line-height:1.18; text-wrap:pretty }
+h1 { font-size:1.48rem }
+h2 { font-size:clamp(1.4rem,2vw,2.05rem); letter-spacing:-.02em }
+small,.sub { color:var(--muted); font-size:.86rem }
+a { color:var(--teal); text-underline-offset:3px; font-weight:550 }
+button,input,select,textarea {
+  font:inherit; font-size:.91rem; color:inherit; background:white;
+  border:1px solid #bccbc7; border-radius:7px; padding:.48rem .75rem; min-width:0;
+}
+button,select { cursor:pointer }
+button { font-weight:560; line-height:1.4; min-height:2.36rem }
+button:enabled:hover { background:#eef5f1; border-color:var(--teal) }
+button:disabled { opacity:.48; cursor:default }
+button.primary { background:var(--teal); color:white; border-color:var(--teal) }
+button.primary:enabled:hover { background:#044e49 }
+:focus-visible { outline:3px solid #138783; outline-offset:2px }
+.flex { display:flex; align-items:center; gap:.55rem; flex-wrap:wrap }
+.between { justify-content:space-between }
+header { background:var(--paper); border-bottom:1px solid var(--line); padding:.9rem 2vw }
+.brand { color:var(--teal); font-weight:700; letter-spacing:-.03em; font-size:1.05rem }
+header h1 { padding-left:1rem; margin-left:.6rem; border-left:1px solid var(--line) }
+main {
+  max-width:1700px; margin:auto; padding:1.5rem 2vw;
+  display:grid; grid-template-columns:clamp(16rem,21vw,22rem) minmax(0,1fr); gap:2.2vw;
+}
+aside { display:flex; flex-direction:column; gap:.9rem; min-width:0; position:sticky; top:1rem; max-height:calc(100dvh - 7.6rem) }
+nav { display:grid; gap:.32rem }
+nav button { background:none; border-color:transparent; text-align:left; padding:.55rem .75rem }
+nav button span { color:var(--muted); font-variant-numeric:tabular-nums }
+nav button[aria-pressed=true] { background:var(--ink); color:white }
+nav button[aria-pressed=true] span { color:white }
+nav button[aria-pressed=true]:hover { background:#264547 }
+#papers { overflow:auto; padding-right:.35rem; border-top:1px solid var(--line) }
+#papers button {
+  display:block; width:100%; background:none; border:0; border-bottom:1px solid var(--line);
+  border-radius:0; padding:.9rem .8rem; text-align:left; overflow-wrap:anywhere; font-weight:500;
+}
+#papers button:focus-visible { outline-offset:-3px }
+#papers button:hover { background:var(--paper) }
+#papers button[aria-current=true] { color:#094c47; background:var(--pale); box-shadow:inset 3px 0 var(--teal) }
+#papers small { display:block; margin-top:.42rem; font-size:.8rem }
+#papers button span { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden }
+article,.content,section { min-width:0 }
+article { overflow-wrap:anywhere }
+#title { margin:.75rem 0 .58rem }
+#reason { margin:.8rem 0 1.15rem; color:var(--muted); font-size:.95rem }
+#doi { font-variant-numeric:tabular-nums; margin-right:.6rem }
+.content { display:grid; grid-template-columns:minmax(0,1fr) clamp(19rem,26vw,24rem); gap:1.2rem; align-items:start }
+.card { border:1px solid var(--line); border-radius:12px; padding:1.15rem; background:var(--paper) }
+.eyebrow { font-size:.73rem; text-transform:uppercase; color:var(--muted); font-weight:700; letter-spacing:.09em }
+#flag { flex:1; width:100%; max-width:100%; text-overflow:ellipsis }
+#flags { flex-wrap:nowrap }
+#badges { margin:1rem 0 .45rem }
+.badge { background:#f8ebd2; color:#744316; border-radius:5px; padding:.15rem .48rem; font-size:.82rem; font-weight:650 }
+#guidance { font-size:.96rem }
+#evidence { margin-top:1rem }
+#imageTools { margin-bottom:.55rem }
+#imageTools button { font-size:.83rem; padding:.32rem .55rem; min-height:2rem }
+figure { position:relative; overflow:hidden; background:#fff; border:1px solid var(--line); border-radius:5px }
+img { display:block; position:absolute }
+#box { position:absolute; outline:2px solid #008274; background:rgba(0,132,110,.045); box-shadow:0 0 0 100vw rgba(20,47,50,.08) }
+#excerpt { white-space:pre-wrap; max-height:15rem; overflow:auto; font:1.05rem/1.5 Georgia,serif; margin-top:.48rem }
+#transcription { margin-top:1.15rem; border-top:1px solid var(--line); padding-top:.95rem }
+fieldset,legend { min-width:0; border:0; padding:0 }
+legend { font-size:1.06rem; font-weight:650 }
+.choice { display:flex; gap:.56rem; align-items:start; margin-top:.55rem; cursor:pointer; border:1px solid var(--line); padding:.58rem .72rem; border-radius:7px; font-size:.92rem }
+.choice:hover,.choice:has(:checked) { border-color:var(--teal); background:var(--pale) }
+input[type=radio] { accent-color:var(--teal); margin:.23rem 0; flex-shrink:0 }
+.choice small { display:block; font-size:.82rem; margin-top:.12rem }
+#noteLabel { display:block; margin-top:1rem; font-size:.91rem; font-weight:600 }
+textarea { width:100%; resize:vertical; display:block; min-height:4.2rem; margin:.4rem 0 .75rem }
+#save { width:100% }
+#policy,#status:not(:empty) { margin-top:.64rem }
+#status { color:var(--teal); font-weight:600; font-size:.9rem }
+#error { color:#863522; background:#fbe7dd; padding:.7rem; border-radius:6px; margin-bottom:.8rem; position:sticky; top:0; z-index:1 }
+#empty { padding:clamp(2rem,6vw,6rem) 1.5rem; text-align:center }
+#empty p { margin:.8rem auto 0; max-width:32rem; color:var(--muted) }
+#empty svg { margin-bottom:1rem; color:var(--teal) }
+#summary { justify-content:center; margin-top:1.8rem; gap:.8rem }
+#summary button { padding:.85rem 1.1rem; font-size:.95rem; color:var(--teal) }
+#summary strong { margin-right:.4rem; font-size:1.1rem; font-variant-numeric:tabular-nums }
+@media(max-width:1040px) {
+  .content { grid-template-columns:minmax(0,1fr) }
+  .card { padding:1rem }
+  #choices { display:grid; grid-template-columns:repeat(auto-fit,minmax(13rem,1fr)); gap:0 .6rem }
+}
+@media(max-width:730px) {
+  main { grid-template-columns:minmax(0,1fr); padding:1rem; gap:1.2rem }
+  header { padding:.8rem 1rem }
+  header h1 { padding:0; margin:0; border:0; font-size:1.24rem }
+  .brand,#refreshing { display:none }
+  aside { position:static; max-height:none; gap:.55rem }
+  nav { grid-template-columns:repeat(3,minmax(0,1fr)) }
+  nav button { padding:.5rem; line-height:1.2; font-size:.83rem }
+  #papers { max-height:9rem }
+  #papers button { padding:.6rem }
+  #papers button span { -webkit-line-clamp:2 }
+  input,select,textarea { font-size:1.07rem }
+}
+</style>
+<script defer src="./app.js"></script>
+</head>
+<body>
+<header class="flex between">
+  <div class="flex">
+    <span class="brand flex"><svg width="26" height="26" viewBox="0 0 26 26" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M2 4q7 0 11 4 4-4 11-4v16q-7 0-11 3-4-3-11-3ZM13 8v15M6 10l4 1.5M6 14l4 1.5"/></svg>Fridica Scholar</span>
+    <h1>Paper review</h1>
+  </div>
+  <div class="flex"><span class="sub" id="refreshing" role="status"></span><button id="refresh">Refresh</button></div>
+</header>
+<main>
+  <aside aria-label="Review queues">
+    <nav aria-label="Review queues">
+      <button class="flex between" data-group="human">Human review <span></span></button>
+      <button class="flex between" data-group="agent">Agent review <span></span></button>
+      <button class="flex between" data-group="accepted">Accepted uncertainty <span></span></button>
+    </nav>
+    <input type="search" id="search" aria-label="Search papers in this queue" placeholder="Search titles or DOI" autocomplete="off">
+    <div id="papers" role="group" aria-label="Papers"></div>
+  </aside>
+  <div>
+    <noscript>Enable JavaScript for this local page to review papers.</noscript>
+    <div id="error" role="alert" hidden></div>
+    <section id="empty" class="card">
+      <svg hidden id="clear" width="76" height="76" viewBox="0 0 76 76" fill="none" aria-hidden="true">
+        <circle cx="38" cy="38" r="38" fill="var(--pale)"/>
+        <g stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+          <path d="M25 23h-4v34h26v-4"/>
+          <path fill="white" d="M27 18h17l9 9v24H27Z"/>
+          <path d="M44 18v9h9M34 37l4 4 9-10" stroke-width="2.5"/>
+        </g>
+      </svg>
+      <h2 id="emptyTitle">Loading papers…</h2>
+      <p id="emptyHint"></p>
+      <div class="flex" id="summary" hidden></div>
+    </section>
+    <article id="detail" hidden>
+      <div class="flex between">
+        <span id="position" class="eyebrow"></span>
+        <div class="flex"><button id="prev">← Previous</button><button id="next">Next paper →</button></div>
+      </div>
+      <h2 id="title" tabindex="-1"></h2>
+      <div class="flex sub"><span id="doi"></span><a id="zotero">Show in Zotero ↗</a><a id="pdf" target="_blank" rel="noreferrer">Original PDF ↗</a></div>
+      <p id="reason"></p>
+      <div class="content">
+        <section class="card" aria-label="Source comparison">
+          <div id="flags" class="flex">
+            <select id="flag" aria-label="Flagged page and region"></select>
+            <button id="back" aria-label="Previous region">←</button><button id="forward" aria-label="Next region">→</button>
+          </div>
+          <div id="badges" class="flex"></div>
+          <p id="guidance"></p>
+          <div id="evidence" hidden>
+            <div class="flex between sub" id="imageTools">
+              <a id="page" target="_blank" rel="noreferrer">Open page ↗</a>
+              <button id="zoom">Show full page</button>
+            </div>
+            <figure id="frame"><img id="image" alt=""><div id="box"></div></figure>
+            <p id="imageError" class="sub" hidden>Page preview unavailable. Refresh to check for an updated copy.</p>
+          </div>
+          <div id="transcription"><div class="eyebrow">Extracted content</div><p id="excerpt" tabindex="0"></p></div>
+        </section>
+        <form id="decision" class="card">
+          <fieldset id="actions">
+            <legend>Decision for this paper</legend>
+            <div id="choices"></div>
+            <label for="note" id="noteLabel">Review note <small>Optional</small></label>
+            <textarea id="note" maxlength="1000" rows="3" placeholder="Include the page number and what you noticed…" autocomplete="off"></textarea>
+            <button class="primary" id="save">Save decision</button>
+          </fieldset>
+          <p class="sub" id="policy"></p>
+          <p id="status" role="status"></p>
+        </form>
+      </div>
+    </article>
+  </div>
+</main>
+</body>
+</html>

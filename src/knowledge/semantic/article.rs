@@ -14,6 +14,29 @@ fn malformed() -> Error {
     invalid("invalid or incomplete article bundle")
 }
 
+/// Check attribute evidence during parsing, even if unrelated blocks still
+/// need repair. Admission via `manifest` additionally validates every block.
+pub fn validate_attributes(doc: &Value) -> bool {
+    if !SCHEMA.is_valid(doc) {
+        return false;
+    }
+    let mut sources = HashMap::new();
+    for page in doc["pages"].as_array().unwrap() {
+        for block in page["blocks"].as_array().unwrap() {
+            if sources
+                .insert(block["id"].as_str().unwrap(), block)
+                .is_some()
+            {
+                return false;
+            }
+        }
+    }
+    sources
+        .values()
+        .filter(|block| block.get("attributes").is_some())
+        .all(|block| attributes::valid_block(block, &sources))
+}
+
 // serde_json::Value normally resolves duplicate keys by keeping the last one.
 // Reject ambiguous inputs before interpreting a producer's original bytes.
 struct Unique(Value);
@@ -89,6 +112,8 @@ pub(super) fn manifest(data: &[u8], source: &str, receipt: &Value) -> Result<Val
     {
         return Err(malformed());
     }
+    // Figure interpretations may cite later paragraphs or captions.
+    let mut sources = HashMap::new();
     let mut previous = HashMap::new();
     let mut count = 0;
     for (i, page) in doc["pages"].as_array().unwrap().iter().enumerate() {
@@ -115,21 +140,21 @@ pub(super) fn manifest(data: &[u8], source: &str, receipt: &Value) -> Result<Val
                 || block["continues"]
                     .as_str()
                     .is_some_and(|c| previous.remove(c) != Some(kind))
-                || (kind == "equation"
-                    && ["text", "latex"]
-                        .iter()
-                        .any(|&key| content[key].as_str().is_none_or(|v| v.trim().is_empty())))
-                || (kind == "text" && content["text"].as_str().unwrap().contains("[unreadable]"))
             {
                 return Err(malformed());
             }
+            sources.insert(block["id"].as_str().unwrap(), block);
             previous.insert(id, kind);
             if kind == "table" {
                 table(content)?;
             }
         }
     }
-    if count == 0 {
+    if count == 0
+        || !sources
+            .values()
+            .all(|block| attributes::valid_block(block, &sources))
+    {
         return Err(malformed());
     }
     Ok(doc)
@@ -262,7 +287,8 @@ pub(super) async fn project(tx: &mut Tx<'_>, grant: &Grant, id: Uuid, doc: &Valu
         let n = &page["number"];
         let mut rows = vec![];
         let mut style = String::new();
-        let mut evidence = |unit: &str, kind: &str, bbox: &Value, body: String| {
+        let mut evidence = |unit: &str, kind: &str, block: Option<&Value>, body: String| {
+            let bbox = block.map(|block| &block["bbox_pt"]);
             let context = paragraphs.get(unit);
             let (excerpt, tail) = excerpts(&body, context.is_some_and(|c| c.has_after()));
             let mut region = json!({"unit_id":unit,"kind":kind,"page":n,"bbox_pt":bbox,
@@ -274,12 +300,15 @@ pub(super) async fn project(tx: &mut Tx<'_>, grant: &Grant, id: Uuid, doc: &Valu
             if let Some(tail) = tail {
                 region["excerpt_tail"] = json!(tail);
             }
-            let body = if let Some(context) = context {
+            let mut body = if let Some(context) = context {
                 region["context"] = json!(context);
                 context.with_text(&body)
             } else {
                 body
             };
+            if let Some(block) = block {
+                attributes::project(block, &mut region, &mut body);
+            }
             rows.push(json!({"unit_id":unit,"kind":kind,"body":body,"evidence":region}));
         };
         for block in page["blocks"].as_array().unwrap() {
@@ -291,12 +320,12 @@ pub(super) async fn project(tx: &mut Tx<'_>, grant: &Grant, id: Uuid, doc: &Valu
             evidence(
                 block["id"].as_str().unwrap(),
                 content["kind"].as_str().unwrap(),
-                &block["bbox_pt"],
+                Some(block),
                 projection(content),
             );
         }
-        evidence(&format!("style:{n}"), "style", &Value::Null, style);
-        evidence(&format!("page:{n}"), "page", &Value::Null, String::new());
+        evidence(&format!("style:{n}"), "style", None, style);
+        evidence(&format!("page:{n}"), "page", None, String::new());
         for chunk in rows.chunks(128) {
             units(tx, grant, id, chunk).await?;
         }
@@ -307,6 +336,155 @@ pub(super) async fn project(tx: &mut Tx<'_>, grant: &Grant, id: Uuid, doc: &Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn uncertain_article() -> Value {
+        let mut doc: Value =
+            serde_json::from_slice(include_bytes!("../../../docs/p4/example/out/document.json"))
+                .unwrap();
+        let blocks = &mut doc["pages"][0]["blocks"];
+        let equation = &mut blocks[3];
+        equation["content"]["latex"] = Value::Null;
+        equation["content"]["text"] = Value::Null;
+        equation["attributes"] = json!([
+            {"name":"text", "status":"unknown", "value":null, "sources":[], "reason":"Sign missing"},
+            {"name":"latex", "status":"inferred", "value":"-q", "sources":["p1b3"], "reason":"Derivation"},
+            {"name":"symbol.q", "status":"observed", "value":"q", "sources":["p1b4"], "reason":"Visible"}
+        ]);
+        let figure = &mut blocks[4];
+        figure["content"] = json!({"kind":"figure","caption":null,"labels":[],"description":null});
+        figure["attributes"] = json!([
+            {"name":"description", "status":"contextual", "value":"Latitude bands", "sources":["p1b7"], "reason":"Following text"},
+            {"name":"panel_a.axis", "status":"observed", "value":"N", "sources":["p1b5"], "reason":"Visible"},
+            {"name":"color_bar", "status":"unknown", "value":null, "sources":[], "reason":"Blur"},
+            {"name":"scale", "status":"inferred", "value":"log", "sources":["p1b6"], "reason":"Ticks"}
+        ]);
+        doc
+    }
+
+    fn accepted(doc: &Value) -> bool {
+        let data = serde_json::to_vec(doc).unwrap();
+        let receipt = json!({"manifest_sha256": digest(&data), "page_count":1});
+        manifest(&data, doc["source_sha256"].as_str().unwrap(), &receipt).is_ok()
+    }
+
+    #[test]
+    fn evidence_preserves_hypotheses_but_search_and_quotes_do_not() {
+        let doc = uncertain_article();
+        assert!(validate_attributes(&doc));
+        assert!(accepted(&doc));
+        let blocks = &doc["pages"][0]["blocks"];
+        for (block, quote, indexed) in [
+            (&blocks[3], "(1)", "(1)"),
+            (&blocks[4], "", "\nContextual description (p1b7) — Latitude bands\nObserved panel_a.axis (p1b5) — N"),
+        ] {
+            let mut body = projection(&block["content"]);
+            let mut evidence = json!({"excerpt":body});
+            attributes::project(block, &mut evidence, &mut body);
+            assert_eq!(evidence["attributes"], block["attributes"]);
+            assert_eq!(evidence["excerpt"], quote);
+            assert_eq!(body, indexed);
+        }
+    }
+
+    #[test]
+    fn invalid_provenance_and_unsafe_transcriptions_are_rejected() {
+        let doc = uncertain_article();
+        for (path, value) in [
+            ("/0/id", json!("p1b5")),
+            ("/3/content/text", json!("q")),
+            ("/3/attributes/0/name", json!("label")),
+            ("/3/attributes/0/value", json!("q")),
+            ("/3/attributes/1/status", json!("contextual")),
+            ("/3/attributes/1/sources", json!([])),
+            ("/3/attributes/2/name", json!("description")),
+            ("/4/attributes/0/sources", json!(["p1b1"])),
+            ("/4/attributes/0/sources", json!(["p1b5"])),
+            ("/4/attributes/0/sources", json!(["p1b7", "p1b7"])),
+            ("/4/attributes/1/sources", json!(["p1b6"])),
+            ("/4/attributes/1/name", json!("caption")),
+            ("/4/attributes/2/name", json!("scale")),
+            ("/4/attributes/2/name", json!("labels")),
+            ("/4/attributes/2/sources", json!(["p2b1"])),
+            ("/4/content/description", json!("Latitude bands")),
+            ("/4/content/labels", json!([" log "])),
+        ] {
+            let mut invalid = doc.clone();
+            *invalid["pages"][0]["blocks"].pointer_mut(path).unwrap() = value;
+            assert!(!validate_attributes(&invalid), "{path}");
+            assert!(!accepted(&invalid), "{path}");
+        }
+        let mut text = doc.clone();
+        text["pages"][0]["blocks"][1]["attributes"] =
+            json!([doc["pages"][0]["blocks"][4]["attributes"][2]]);
+        assert!(!accepted(&text));
+        let mut complete = doc;
+        let eq = &mut complete["pages"][0]["blocks"][3];
+        eq["content"]["text"] = json!("q");
+        eq["content"]["latex"] = json!("q");
+        eq["attributes"] = json!([eq["attributes"][2]]);
+        assert!(!accepted(&complete));
+    }
+
+    #[test]
+    fn local_attribute_check_allows_unrelated_repairs_but_not_flagged_context() {
+        let mut doc = uncertain_article();
+        let page = &mut doc["pages"][0];
+        page["state"] = json!("partial");
+        page["issues"] = json!(["math", "order"]);
+        page["blocks"][3]
+            .as_object_mut()
+            .unwrap()
+            .remove("attributes");
+        page["blocks"][3]["issues"] = json!(["math"]);
+        assert!(validate_attributes(&doc));
+        assert!(!accepted(&doc));
+        doc["pages"][0]["blocks"][6]["issues"] = json!(["order"]);
+        assert!(!validate_attributes(&doc));
+        doc["pages"][0]["blocks"][4]["attributes"][0]["sources"] = json!(["p1b6"]);
+        assert!(validate_attributes(&doc));
+        doc["pages"][0]["blocks"][6]
+            .as_object_mut()
+            .unwrap()
+            .remove("id");
+        assert!(!validate_attributes(&doc));
+    }
+
+    #[test]
+    fn disputed_caption_can_be_preserved_locally_for_reassessment() {
+        let mut doc = uncertain_article();
+        let page = &mut doc["pages"][0];
+        page["state"] = json!("partial");
+        page["issues"] = json!(["visual"]);
+        let figure = &mut page["blocks"][4];
+        figure["issues"] = json!(["visual"]);
+        figure["content"]["caption"] = json!("Figure 1. Latitude bands");
+        figure["attributes"][0]["sources"] = json!(["p1b5"]);
+        assert!(validate_attributes(&doc));
+        assert!(!accepted(&doc));
+    }
+
+    #[test]
+    fn placeholders_are_not_complete_transcriptions() {
+        let mut doc = uncertain_article();
+        doc["pages"][0]["blocks"][3]
+            .as_object_mut()
+            .unwrap()
+            .remove("attributes");
+        assert!(!accepted(&doc));
+        let mut doc = uncertain_article();
+        doc["pages"][0]["blocks"][5]["content"]["cells"][0]["text"] = json!("[unreadable]");
+        assert!(!accepted(&doc));
+        let mut doc = uncertain_article();
+        doc["pages"][0]["blocks"][2]["content"]["text"] = json!("[damaged reference]");
+        assert!(!accepted(&doc));
+        doc["pages"][0]["blocks"][2]["content"]["role"] = json!("reference");
+        assert!(!accepted(&doc));
+        doc["pages"][0]["blocks"][2]["method"] = json!("manual");
+        assert!(accepted(&doc));
+        doc["pages"][0]["blocks"][2]["content"]["text"] = json!("[DAMAGED REFERENCE]");
+        assert!(!accepted(&doc));
+    }
+
     #[test]
     fn long_excerpt_keeps_the_join_and_marks_the_gap_between_slices() {
         let text = format!("{}x{}", "α".repeat(1536), "β".repeat(512));

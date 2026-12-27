@@ -1,0 +1,276 @@
+"""Private review decisions and a single bounded local recovery worker."""
+
+import hashlib
+import json
+import os
+import sys
+import threading
+import time
+from importlib.resources import files
+from uuid import uuid4
+
+from . import (
+    progress,
+    review,
+    review_cases,
+    review_http,
+    review_retry,
+    semantic,
+    zotero,
+)
+
+
+def _allowed(case, choice):
+    if case.item["readonly"]:
+        return False
+    if choice in ("open", "replace"):
+        return True
+    if case.item.get("reimport") or not case.manifest:
+        return choice == "confirmed"
+    return choice == "retry" or (choice == "accept" and case.item["eligible"])
+
+
+def _attempt(folder, case):
+    # A new partial must never start an unbounded chain of provider requests.
+    identity = json.dumps([case.source, case.pdf_hash], sort_keys=True).encode()
+    return folder / f"review-attempt-{hashlib.sha256(identity).hexdigest()}.json"
+
+
+class App:
+    def __init__(
+        self, folder, read_job, *, allow_provider=False, auto_retry=False, index_repairs=None
+    ):
+        if auto_retry and not allow_provider:
+            raise ValueError("Automatic recovery requires provider permission")
+        self.folder = review.jobs_folder(folder)
+        self.indexer = None
+        if index_repairs is not None:
+            from .review_index import RepairIndex
+
+            if not allow_provider:
+                raise ValueError("Indexing new repairs requires provider permission")
+            self.indexer = RepairIndex(self.folder, index_repairs)
+        self.read_job = read_job
+        self.provider = allow_provider
+        self.auto = auto_retry
+        self.lock = threading.Condition()
+        self.cases = {}
+        self.pending = {}
+        self.active = None
+        self.failed = set()
+        self.deferred = {}
+        self.refresh = True
+        self.refreshing = False
+        self.error = False
+        self.stopped = False
+        self.stamp = None
+
+    def rebuild(self):
+        cases = []
+        review.write(self.folder, self.read_job, collect=cases)
+        with self.lock:
+            self.cases = {c.key: c for c in cases}
+            self.stamp = (self.folder / "review.html").stat().st_mtime_ns
+            self.error = False
+
+    def _item(self, case):
+        item = review_cases.state(self.folder, case)
+        item["index_repair"] = bool(self.indexer and self.indexer.matches(case))
+        if case.key in self.failed:
+            item.update(
+                group="agent", reason="Recovery did not complete. The evidence is unchanged."
+            )
+        elif case.key == self.active:
+            item.update(
+                group="agent", reason="The agent is checking this paper. Refresh to see the result."
+            )
+        elif case.key in self.pending:
+            item.update(group="agent", reason="Waiting for the local recovery worker.")
+        elif case.key in self.deferred and not os.path.lexists(_attempt(self.folder, case)):
+            item.update(group="agent", reason="Waiting to verify the current PDF with Zotero.")
+        return item
+
+    def get(self, path):
+        if path in ("/", "/app.js"):
+            ext, mime = ("html", "text/html") if path == "/" else ("js", "text/javascript")
+            return mime + "; charset=utf-8", files("fridica_scholar").joinpath(
+                f"review_ui.{ext}"
+            ).read_bytes()
+        with self.lock:
+            if path == "/items":
+                items = [self._item(c) for c in self.cases.values()]
+                items.sort(key=lambda i: i["title"].casefold())
+                data = {
+                    "items": items,
+                    "refreshing": self.refreshing or (self.refresh and not self.active),
+                    "can_retry": self.provider,
+                    "error": self.error,
+                }
+                return "application/json", json.dumps(data, allow_nan=False).encode()
+            parts = path.split("/")
+            if len(parts) == 3 and parts[1] == "pdf":
+                case, page = self.cases[parts[2]], None
+            elif len(parts) == 4 and parts[1] == "page":
+                case, page = self.cases[parts[2]], parts[3]
+            else:
+                raise KeyError
+        return case.file(page)
+
+    def post(self, path, data):
+        with self.lock:
+            if path == "/refresh" and not data:
+                self.refresh = True
+                self.lock.notify()
+                return {"refreshing": True}
+            if path != "/decision":
+                raise KeyError
+            if set(data) != {"id", "version", "decision", "note"} or not all(
+                isinstance(v, str) for v in data.values()
+            ):
+                raise ValueError("Invalid decision")
+            case = self.cases[data["id"]]
+            choice, note = data["decision"], data["note"]
+            note.encode("utf-8")
+            if not _allowed(case, choice) or len(note) > 1000 or not case.current():
+                raise ValueError("Invalid decision or stale evidence")
+            run = choice in ("retry", "accept") and self.provider
+            if run and (case.key == self.active or case.key in self.pending):
+                raise ValueError("Already queued")
+            with progress._lock(self.folder):
+                if review_cases.record(self.folder, case.key)["version"] != data["version"]:
+                    raise ValueError("Review changed. Refresh before saving.")
+                version = uuid4().hex
+                zotero._write_json(
+                    self.folder / f"review-decision-{case.key}.json",
+                    dict(data, format=review_cases.FORMAT, version=version),
+                )
+            self.failed.discard(case.key)
+            self.deferred.pop(case.key, None)
+            self.pending.pop(case.key, None)
+            if run:
+                self.pending[case.key] = (version, choice == "accept")
+            self.refresh = True
+            self.lock.notify()
+            return {"item": self._item(case)}
+
+    def _next(self):
+        while self.pending:
+            key = next(iter(self.pending))
+            version, accept = self.pending.pop(key)
+            if key in self.cases:
+                return self.cases[key], version, accept
+        if not self.auto:
+            return
+        for case in self.cases.values():
+            if case.item["group"] != "agent" or not _allowed(case, "retry"):
+                continue
+            if case.key in self.failed or self.deferred.get(case.key, 0) > time.monotonic():
+                continue
+            path = _attempt(self.folder, case)
+            if os.path.lexists(path):
+                continue
+            decision = review_cases.state(self.folder, case)
+            if decision["decision"] != "open" or decision["readonly"]:
+                continue
+            # A closed Zotero instance must not consume the automatic attempt.
+            self.deferred[case.key] = time.monotonic() + 300
+            return case, decision["version"], False, True
+
+    def _recover(self, case, version, accept, automatic=False):
+        def current():
+            with self.lock:
+                return (
+                    not self.stopped
+                    and case.current()
+                    and review_cases.record(self.folder, case.key)["version"] == version
+                )
+
+        if automatic:
+            # Check the live attachment before claiming this PDF across local sessions.
+            try:
+                zotero.check_source(
+                    case.source, case.job / "input.pdf", expected_sha256=case.pdf_hash
+                )
+            except (OSError, ValueError):
+                return None
+            if not current():
+                return None
+            path = _attempt(self.folder, case)
+            with progress._lock(self.folder):
+                if os.path.lexists(path):
+                    return None
+                zotero._write_json(path, {"id": case.key, "manifest": case.manifest})
+        job = review_retry.run(
+            case.job,
+            case.source,
+            case.pdf_hash,
+            case.manifest,
+            accept=accept,
+            allow_provider=self.provider,
+            still_current=current,
+        )
+        if self.indexer and job is not None:
+            try:
+                self.indexer.submit(case, job, current)
+            except semantic._BATCH_ERRORS:
+                # Keep the locally published repair visible even if the service is unavailable.
+                print("Could not upload the repair. The local job is saved.", file=sys.stderr)
+        return job
+
+    def work(self):
+        # Only this worker uses PyMuPDF. Requests can still read the last verified evidence.
+        while True:
+            refreshed = self.indexer and self.indexer.poll()
+            with self.lock:
+                if self.stopped:
+                    return
+                if self.refresh or refreshed:
+                    self.refreshing, self.refresh = True, False
+                    task = None
+                else:
+                    task = self._next()
+                    if task is None:
+                        self.lock.wait(timeout=10)
+                        try:
+                            if (self.folder / "review.html").stat().st_mtime_ns != self.stamp:
+                                self.refresh = True
+                        except OSError:
+                            self.refresh = True
+                        continue
+                    self.active = task[0].key
+            try:
+                if not task or self._recover(*task):
+                    self.rebuild()
+            except Exception as exc:  # noqa: BLE001
+                # Keep other papers usable. Never log provider output or paper identifiers.
+                print(
+                    f"Review worker could not finish ({type(exc).__name__}).",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                with self.lock:
+                    if task:
+                        self.failed.add(self.active)
+                    else:
+                        self.error = True
+            finally:
+                with self.lock:
+                    self.active = None
+                    self.refreshing = False
+
+
+def serve(folder, read_job, *, allow_provider, auto_retry, index_repairs=None):
+    app = App(
+        folder, read_job, allow_provider=allow_provider, auto_retry=auto_retry,
+        index_repairs=index_repairs,
+    )
+    with review_http.server(folder, app) as http:
+        print(f"Open {http.launcher} to review papers on this computer.", flush=True)
+        worker = threading.Thread(target=app.work, name="scholar-review", daemon=True)
+        worker.start()
+        try:
+            http.serve_forever()
+        finally:
+            with app.lock:
+                app.stopped = True
+                app.lock.notify()

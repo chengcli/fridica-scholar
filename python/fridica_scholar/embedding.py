@@ -33,6 +33,7 @@ def block_text(block: dict) -> str:
         lines = ["Figure", content["caption"], *content["labels"]]
         if content["description"]:
             lines.append("Generated description: " + content["description"])
+        lines.extend(_figure_attributes(block))
     elif kind == "table":
         lines = [f"Table {content['rows']} rows, {content['columns']} columns", content["caption"]]
         for cell in content["cells"]:
@@ -44,6 +45,14 @@ def block_text(block: dict) -> str:
     else:
         raise ValueError(f"Unknown block kind: {kind}")
     return "\n".join(line for line in lines if line)
+
+
+def _figure_attributes(block: dict) -> Iterator[str]:
+    """Show provenance to the models without turning hypotheses into evidence."""
+    for attr in block.get("attributes", ()):
+        if attr["status"] in ("observed", "contextual"):
+            sources = ", ".join(attr["sources"])
+            yield f"{attr['status'].capitalize()} {attr['name']} ({sources}) — {attr['value']}"
 
 
 def _with_context(text: str, context: dict | None) -> str:

@@ -22,7 +22,8 @@ the next worker poll. Previously committed embeddings are preserved.
 flowchart LR
     Z["Zotero export or another manager"] --> E["Local identity and PDF checks"]
     E --> L["Extract and retry unresolved blocks"]
-    L --> P["Independent Codex integrity audit"]
+    L --> U["Assess uncertain figures and equations"]
+    U --> P["Independent Codex integrity audit"]
     P --> B["Validated article and page PNGs"]
     B --> A["Private Scholar API"]
     A <--> D[("PostgreSQL with pgvector")]
@@ -74,6 +75,12 @@ finishes, the main thread validates and uploads its bundle. The server
 queues it for embedding while parsing continues. Up to two uploads can
 await confirmation at once. The companion reports results in batch order
 even when a later paper finishes first. A dry run starts no parsers.
+
+Open the [live batch dashboard](progress.md) at `progress.html` next to the
+batch file. Every import writes it automatically, alongside a private
+`progress.json` snapshot. Active work appears first. Check **Indexed** for
+confirmed indexing, and the review list for papers that need attention.
+
 For a single job in a custom profile or among multiple pending jobs, pass
 one quoted job path after `import`. The companion validates the parse, uploads it
 and waits up to 900 seconds for a committed embedding. Use `--wait 0` to
@@ -90,8 +97,8 @@ the parent and confirm the new export. The local dry run checks files only.
 
 Each approved PDF occupies one parser slot. Its passes run in order. Each
 Codex call gets a fresh workspace and a separate 30-minute timeout. A clean
-parse takes two calls. Difficult pages can bring the total to five. This
-can increase provider usage. All calls use the same provider permission.
+parse takes two calls. Difficult pages incur extra calls for recovery,
+assessment and sometimes a second audit. All use the same provider permission.
 
 1. [Extract](../../python/fridica_scholar/p4/parse-pdf.md) every physical
    page with its raster, reading order, text, equations, figures and tables.
@@ -112,7 +119,13 @@ can increase provider usage. All calls use the same provider permission.
    Reading order, continuation links, table structure and page images stay
    fixed. Missing renders, page-only failures and incorrect reading order
    require review or a fresh extraction.
-5. [Audit independently](../../python/fridica_scholar/p4/audit-pdf.md)
+5. [Assess uncertainty](../../python/fridica_scholar/p4/understand.md)
+   when a figure or equation is still unclear. Inspect high resolution
+   and native pixels, then check the surrounding paper for evidence.
+   Record each detail as observed, contextual, inferred or unknown with
+   its own sources and reason. The agent can assess up to eight regions
+   per call and 64 per article per run. Unassessed issues stay flagged.
+6. [Audit independently](../../python/fridica_scholar/p4/audit-pdf.md)
    even if the first pass was clean. A fresh agent compares the candidate
    with the PDF and page images and checks each proposed repair. Scholar
    requires matching file hashes, coverage of every page and edit, an
@@ -121,6 +134,15 @@ can increase provider usage. All calls use the same provider permission.
    or invalid audit discards proposed edits and leaves a temporary tool
    flag on page one. Recheck the source before relying on scientific
    details. An agent can miss errors.
+   If the audit identifies a new uncertain figure or equation, Scholar
+   allows one follow-up assessment and audits any changes again.
+
+An [audited unknown](contract.md#attribute-evidence) can be indexed. A
+figure may have an unreadable scale, a clearly visible shape and a physical
+interpretation supported by the text. A disputed equation keeps its pixels
+and any plausible reconstruction stays separate from the transcription.
+Missing pages, missing regions, bad geometry and incomplete tables still
+block indexing.
 
 Bibliography damage alone can pass the audit when the original reference
 entry had only an unreadable-text flag. The screenshot pass may replace
@@ -130,10 +152,87 @@ damage. This exception excludes in-text citations, captions and scientific
 content.
 
 The local validator checks the final bundle against the source PDF before
-publication. Only complete bundles can enter the upload queue. The portable
-article format stays the same for other producers and embedding workers.
+publication. Only complete bundles can enter the upload queue. Existing
+`scholar.article/1` bundles remain readable. Upgrade the server, workers
+and query clients before enabling the updated parser. Older strict
+validators reject the optional `attributes` field.
 
 ### Review partial parses
+
+Start a private review session with `fridica-scholar review --serve`.
+Open the printed `review-actions.html` file, or choose **Review papers and
+save decisions** in `review.html`. The session listens on this computer only.
+Keep the launcher and browser address private. Stop the session with Ctrl+C.
+Local notes and decisions survive a restart.
+
+The first tab, **Human review**, contains only papers with unresolved
+questions after all applicable recovery passes and a whole-paper audit.
+Each remaining block needs a record of completed attempts against that
+exact content. Untried cases, missing pages, unavailable tools and incomplete
+audits stay in **Agent review**. Older partials without a record of recovery
+also start there. **Accepted uncertainty** shows audited repairs with
+unknown or inferred details preserved.
+
+For automatic recovery of existing and newly reported partials, keep
+Zotero open and run this command instead. It permits the configured Codex
+provider to process the papers in this profile.
+
+```sh
+fridica-scholar review --serve --allow-provider --auto-retry
+```
+
+Scholar checks the live Zotero attachment before starting one automatic
+recovery cycle per source and PDF digest. A temporary Zotero outage defers
+that check. Explicit requests take priority over the next automatic job.
+Omit `--auto-retry` to run only requests submitted in this session. Without
+`--allow-provider`, the session saves decisions locally. Submit a saved
+request again in a provider-enabled session to start it.
+
+Select a flagged region to compare its page image with extracted content.
+Save a paper-level decision and an optional private note. Notes never go
+to the provider.
+
+- **Readable · request retry** asks the agent to revisit the extraction.
+- **Accept uncertainty** requests an attribute assessment and independent
+  audit. It is available only for intact figures and equations with no
+  remaining structural issues.
+- **Needs a better PDF** pauses automatic recovery for that copy. Replace
+  the attachment in Zotero and export the new PDF.
+- **Source checked** records an attachment check. Rescan in Zotero to
+  recheck the binding. **Reopen review** clears a decision.
+
+Each repair produces a new local job. The original partial remains intact.
+By default, the review session leaves completed repairs on this computer.
+
+### Index repairs from one batch
+
+To upload new repairs from a specific batch, set `BATCH` to the manifest
+path shown by the Zotero plugin. Keep Zotero and the embedding worker
+running. Use the same `SCHOLAR_URL` and `SCHOLAR_CONTENT_TOKEN` as for
+the original import.
+
+```sh
+fridica-scholar review --serve --allow-provider --index-repairs "$BATCH"
+```
+
+This command runs retries you request in the review window. Adding
+`--auto-retry` also allows Codex to process partials **across the profile**.
+The upload permission applies only to the named batch. Its manifest must
+contain the Scholar paper UUID and DOI for each entry. A local-only export
+needs a new connected scan before it can use this option.
+
+Scholar uploads only complete, audited repairs created during this session.
+It rechecks the decision, source revision, PDF digest and live attachment.
+An indexed parent or a competing newer result prevents another upload.
+The server must confirm embedding before Scholar tags the item and removes
+the repaired job's temporary files. The original batch dashboard records
+the earlier import. Check the review list and Zotero's **Indexed** tag for
+later repairs.
+
+If you close the session before confirmation, the repaired job stays on
+disk. Open the job folder linked in `review.html` under **Repaired · awaiting
+indexing** and use `fridica-scholar import "$JOB"` with that folder's path
+to finish the import without parsing again.
 
 Open `fridica-scholar-jobs/review.html` in your Zotero profile. The companion
 refreshes the list after cleanup and after each single or batch import,
@@ -141,9 +240,11 @@ even when an extraction is incomplete. Dry runs leave it unchanged. Keep
 this file private. It contains paper metadata and local file links for
 unresolved parses and PDF warnings across the profile.
 
-**PDF scan warnings** include first-page failures, mismatches, shorter
-copies and multiple local attachments, including skipped or already
-indexed papers. An attachment count alone cannot establish duplication.
+**PDF scan warnings** include first-page failures, mismatches, copies at
+least two pages shorter than the publication range and multiple local
+attachments, including skipped or already indexed papers. A one-page
+difference in either direction is acceptable. An attachment count alone
+cannot establish duplication.
 Run `fridica-scholar review` after a preview without an import. A successful
 clean rescan clears the item's scan warnings. **Likely incomplete PDFs**
 shows blocked managed jobs whose source hash and page count still match
@@ -157,6 +258,8 @@ When a newer, complete local bundle passes validation for the same
 attachment and identical PDF bytes, **Repaired · awaiting indexing**
 replaces the old flags. The entry links to the new job and notes any
 explicitly marked bibliography damage.
+Expand **uncertain attributes** to see the block IDs and which details
+remain inferred or unknown. These details do not add to the flagged-page count.
 If you export and index the same Zotero attachment with identical PDF bytes,
 the older partial job drops off the list. Its files remain in its job folder.
 
@@ -177,7 +280,8 @@ hash. For a standalone PDF, supply its path, a partial bundle path and a
 new output path in the same order.
 
 If text and visual recovery have already run, add `--sections-only` to
-`repair` to go straight to screenshots and another whole-paper audit.
+`repair` to go straight to screenshots, uncertainty assessment where needed
+and another whole-paper audit.
 The CLI removes temporary screenshots when that pass finishes.
 
 Run `fridica-scholar review` to rebuild the list offline without credentials.
@@ -272,6 +376,11 @@ page vector. The worker encodes equations with transcriptions and LaTeX,
 figures with labels and captions, and tables with cells, spans and coordinates.
 A visual model additionally sees their crops and the full page. Style includes
 fonts, positions, alignment and text roles. Blank pages remain in the manifest.
+Even a completely unreadable figure keeps its image vector with a multimodal
+model. A text-only encoder receives a generic figure label if nothing else
+is known. Only observed and contextual figure attributes contribute to
+search text, with provenance. Inferred values, unknowns and explanations
+remain in the returned evidence and stay out of quotations and model input.
 
 For a split paragraph or abstract, search and embedding use up to 512
 characters from each adjacent fragment. Explicit `continues` links take

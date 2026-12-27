@@ -141,11 +141,13 @@ DOI can qualify when the full title also appears on a line near the top
 and the page contains no reference section. Conflicting IDs still veto it.
 
 For simple page ranges such as `1633–1656`, the plugin compares the
-inclusive length with Zotero's PDF page count. It skips a copy if at
-least three pages are missing and it has at most half the expected
-length. It then tries the next attachment. Small shortfalls remain
-eligible. Article numbers and uncertain ranges never cause a rejection.
-The companion repeats the check for managed account and group imports.
+inclusive length with Zotero's PDF page count. One page more or less is
+accepted without a length warning. A shortfall of two or more pages
+produces a warning. The plugin skips the copy and tries the next attachment
+only if at least three pages are missing and the copy has at most half the
+expected length. Article numbers and uncertain ranges never cause a
+rejection. The companion repeats the blocking check for managed account
+and group imports. The parser must still account for every page in the PDF.
 
 The first eligible match wins. Remaining local PDFs count toward an
 attachment warning. If no PDF matches, the
@@ -203,6 +205,12 @@ PDFs. The **Latest batch** bar counts indexing receipts and refreshes every
 five seconds. You can close the panel and reopen it to see the current count.
 It measures completed papers, so it can stay still while a long paper parses.
 
+For a live view of parsing, upload and indexing, open
+[`progress.html`](../../docs/p4/progress.md) beside the batch file. The
+companion creates it automatically and prints a separate link for this
+batch. It refreshes every five seconds while active. A paper can have
+unknown or inferred attributes and still pass the integrity audit.
+
 The final JSON reports each job in batch order and includes totals. A failed
 paper leaves the others free to continue and sets a nonzero exit code. Repeat
 the same command to skip completed jobs and reuse valid parses. A pending
@@ -211,8 +219,11 @@ batch file and job folders together.
 
 For partial parses, open `review.html` beside the batch file. This private
 list combines unresolved papers across batches in the same Zotero profile.
-Use the page links to inspect each issue before retrying. The companion
-[refreshes the list automatically](../../docs/p4/README.md#review-partial-parses).
+Open **Human review** for questions that remain after automated recovery
+and audit. Run `fridica-scholar review --serve` and open the printed
+`review-actions.html` file to inspect a highlighted region and save a
+decision or note. See [automatic recovery and review](../../docs/p4/README.md#review-partial-parses)
+to enable provider-backed retries.
 Run `fridica-scholar review` to rebuild it offline.
 
 ## Discover and review publications

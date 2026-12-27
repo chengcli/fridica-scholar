@@ -23,6 +23,7 @@ pub use authors::{Author, AuthorInput, AuthorUpdate, Decision, Link, Status};
 pub use http::{router, serve, Access};
 pub use ingest::publication_doi;
 pub use relations::{Affiliation, AffiliationInput, Citation, CitationInput};
+pub use semantic::validate_attributes;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

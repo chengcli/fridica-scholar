@@ -27,7 +27,7 @@ page orientation.
   and column, including headers, merged cells, blanks and significant zeros.
   Read each caption separately, match its number to the correct graphic or
   table, and keep it once in the parent's caption field. If a figure repair
-  would require removing labels, leave that figure for review. Still report
+  would require removing labels, leave that figure for assessment. Still report
   independent corrections in other blocks.
 
 Never reconstruct a missing mark from a pattern or scientific expectation.

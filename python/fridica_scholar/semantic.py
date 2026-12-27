@@ -18,7 +18,7 @@ from pathlib import Path
 from threading import Event, current_thread, main_thread
 from uuid import UUID
 
-from . import _native, article, review, zotero
+from . import _native, article, progress, review, zotero
 from .article import (
     _MAX_BYTES,
     _object,
@@ -29,6 +29,7 @@ from .article import (
     validate_bundle,
 )
 from .embedding import (
+    _figure_attributes,
     _with_context,
     crop_block,
     embed_article,
@@ -40,7 +41,7 @@ from .library import Library, LibraryError
 
 COMMANDS = {
     "import": "Parse, upload and track a Zotero job or an exported batch",
-    "review": "Rebuild the private list of Zotero PDF and parsing issues offline",
+    "review": "Rebuild the private Zotero review report or start an interactive local review",
     "check-zotero": "Check a local Zotero export without uploading",
     "parse": "Extract, repair and independently audit a local PDF with Codex CLI",
     "repair": "Retry unresolved blocks and audit a partial bundle in a new directory",
@@ -354,6 +355,10 @@ class SemanticLibrary(Library):
                 text = region["excerpt"]
                 if tail := region.get("excerpt_tail"):
                     text += f" […] {tail}"
+                if region.get("attributes"):
+                    text = text or region["kind"].capitalize()
+                    if region["kind"] == "figure":
+                        text = "\n".join([text, *_figure_attributes(region)])
                 text = _with_context(text, region.get("context"))
                 score = model.score(query, text, image)
                 if not math.isfinite(score):
@@ -632,40 +637,53 @@ def _import_batch(args):
     def collect_indexed():
         done, _ = wait(pending, return_when=FIRST_COMPLETED)
         for future in done:
-            row = pending.pop(future)
+            job, row = pending.pop(future)
             with _batch_errors(row):
                 result = future.result()
                 row.update({k: result[k] for k in ("paper_id", "doi", "reason") if k in result})
                 row["status"] = result.get(
                     "status", "indexed" if result["local_parse_removed"] else "pending"
                 )
+            dashboard.result(job, row)
 
-    def submit_indexing(job, entry, row):
+    def submit_indexing(job, entry, row, doc=None):
         if len(pending) == _INDEXING_SLOTS:
+            if doc is not None:
+                dashboard.update(job, "parsed", doc)
             collect_indexed()
         if row["status"] != "queued":
+            dashboard.update(job, "uploading", doc)
             upload = _upload_bundle(client, job, entry["source"], entry["sha256"])
             row.update(status="queued", parse_id=upload["id"])
+        dashboard.update(job, "indexing")
         future = indexing.submit(
             client.cleanup, job, row["parse_id"], wait=args.wait, cancel=cancel
         )
-        pending[future] = row
+        pending[future] = job, row
 
     def collect_parsed():
-        done, _ = wait(parsing, return_when=FIRST_COMPLETED)
-        for future in done:
+        # Retire completed indexing checks even while a long parse is running.
+        while True:
+            done, _ = wait((*parsing, *pending), return_when=FIRST_COMPLETED)
+            if done & pending.keys():
+                collect_indexed()
+            if done & parsing.keys():
+                break
+        for future in done & parsing.keys():
             job, entry, row, stage, workspace = parsing.pop(future)
             with _batch_errors(row):
                 try:
-                    stage.publish(future.result())
+                    doc = stage.publish(future.result())
                 finally:
                     workspace.close()
-                submit_indexing(job, entry, row)
+                submit_indexing(job, entry, row, doc)
+            dashboard.result(job, row)
 
     # Parser threads run Codex and check its JSON and PNG evidence. All PyMuPDF
     # inspection, publication and upload validation stay on the calling thread.
     # On interruption both pools must exit before their workspaces disappear.
     with (
+        progress.track(args.batch, jobs, enabled=not args.dry_run) as dashboard,
         nullcontext() if args.dry_run else _refresh_review(args.batch.parent),
         _batch_signals(),
         ExitStack() as workspaces,
@@ -682,6 +700,7 @@ def _import_batch(args):
                 with _batch_errors(row):
                     row.update(_batch_item(args, job, entry))
                     if row["status"] == "parse":
+                        dashboard.update(job, "parsing")
                         _check_parse_source(args, job, entry["source"], entry["sha256"])
                         workspace = workspaces.enter_context(ExitStack())
                         stage = workspace.enter_context(
@@ -698,6 +717,7 @@ def _import_batch(args):
                         parsing[future] = job, entry, row, stage, workspace
                     elif row["status"] in ("upload", "queued"):
                         submit_indexing(job, entry, row)
+                dashboard.result(job, row)
             while parsing:
                 collect_parsed()
             while pending:
@@ -721,6 +741,14 @@ def _import_batch(args):
 
 def _run(args):
     if args.command == "review":
+        if args.serve:
+            from .review_app import serve
+
+            return serve(
+                review.jobs_folder(args.folder), _review_job,
+                allow_provider=args.allow_provider, auto_retry=args.auto_retry,
+                index_repairs=args.index_repairs,
+            )
         return review.write(args.folder, _review_job)
     if args.command == "check-zotero":
         return zotero.check_source(_source(args.source), args.pdf)
@@ -812,6 +840,17 @@ def main(argv=None) -> int:
     sub["review"].add_argument(
         "folder", type=Path, nargs="?", help="Zotero profile's fridica-scholar-jobs directory"
     )
+    sub["review"].add_argument(
+        "--serve", action="store_true", help="Start a private interactive review on this computer"
+    )
+    sub["review"].add_argument(
+        "--auto-retry", action="store_true",
+        help="Run one automatic recovery cycle per pending PDF with --serve --allow-provider",
+    )
+    sub["review"].add_argument(
+        "--index-repairs", type=Path, metavar="BATCH",
+        help="Upload new audited repairs matching this Zotero batch and check embedding status",
+    )
     ingest = sub["import"]
     target = ingest.add_mutually_exclusive_group()
     target.add_argument("job", type=Path, nargs="?", help="Defaults to the only pending Zotero job")
@@ -838,7 +877,7 @@ def main(argv=None) -> int:
         action="store_true",
         help="Retry directly from section screenshots, then audit the whole article",
     )
-    for command in (sub["parse"], sub["repair"], ingest):
+    for command in (sub["parse"], sub["repair"], ingest, sub["review"]):
         command.add_argument(
             "--allow-provider",
             action="store_true",
@@ -898,6 +937,12 @@ def main(argv=None) -> int:
         command.add_argument("--dimensions", type=int)
         command.add_argument("--revision", help="Identifier of the reviewed encoder weights")
     args = parser.parse_args(argv)
+    if args.command == "review" and args.auto_retry and not (args.serve and args.allow_provider):
+        parser.error("review --auto-retry requires --serve --allow-provider")
+    if args.command == "review" and args.index_repairs and not (args.serve and args.allow_provider):
+        parser.error("review --index-repairs requires --serve --allow-provider")
+    if args.command == "review" and args.allow_provider and not args.serve:
+        parser.error("review --allow-provider requires --serve")
     if args.command == "import" and args.wait < 0:
         parser.error("--wait must be nonnegative")
     if args.command == "import" and args.dry_run and not args.batch:

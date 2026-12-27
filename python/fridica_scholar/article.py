@@ -186,11 +186,22 @@ def _blocks(page, previous):
             _table(content, issues)
         elif kind == "equation":
             _require(
-                "math" in issues or all((content[k] or "").strip() for k in ("text", "latex")),
+                "math" in issues
+                or all((content[k] or "").strip() for k in ("text", "latex"))
+                or (block.get("attributes") and content["text"] is None and content["latex"] is None),
                 "Missing equation transcription without math issue",
             )
         elif kind == "text" and "[unreadable]" in content["text"]:
             _require("unreadable" in issues, "Unreadable text without issue")
+
+
+def _attributes(doc, data):
+    # Share source-ID, provenance and equation quarantine rules with PostgreSQL
+    # admission. Ordinary bundles need no second copy of the manifest.
+    if any("attributes" in b for page in doc["pages"] for b in page["blocks"]):
+        from . import _native
+
+        _require(_native.validate_attributes(data), "Invalid attribute evidence")
 
 
 def _validate(root, source, destination=None):
@@ -211,6 +222,7 @@ def _validate(root, source, destination=None):
         "Invalid article page count",
     )
     _require(0 < sum(len(p["blocks"]) for p in pages) <= _MAX_BLOCKS, "Invalid article block count")
+    _attributes(doc, data)
     partial = any(p["state"] in ("partial", "failed") for p in pages)
     _require(
         receipt["status"] == ("partial" if partial else "complete")

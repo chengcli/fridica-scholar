@@ -41,14 +41,15 @@ function pdfIdentity(item, doi = publicationDOI(item.getField("DOI"))) {
 }
 
 // Only a simple, inclusive page range gives a reliable expected length.
-// Record smaller differences for review without blocking a usable manuscript.
+// Allow one page of variation. Extra pages alone do not imply missing content.
 function pdfPageShortfall(pages, totalPages, onWarning) {
     if (typeof pages !== "string" || !Number.isSafeInteger(totalPages) || totalPages < 1) return 0;
     const range = pages.trim().match(/^([a-z]?)(\d{1,6})\s*[-–—]\s*\1(\d{1,6})$/i);
     if (!range || Number(range[2]) < 1) return 0;
     const expected = Number(range[3]) - Number(range[2]) + 1;
-    if (totalPages >= expected) return 0;
-    const severe = expected - totalPages >= 3 && totalPages * 2 <= expected;
+    const missing = expected - totalPages;
+    if (missing <= 1) return 0;
+    const severe = missing >= 3 && totalPages * 2 <= expected;
     onWarning?.({ kind: severe ? "incomplete" : "short", actual: totalPages, expected });
     return severe ? expected : 0;
 }
