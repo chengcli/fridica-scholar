@@ -5,6 +5,8 @@ import io
 import json
 import math
 import os
+import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -25,6 +27,14 @@ _INPUTS = ("document.schema.json", "receipt.schema.json", "parse-pdf.md")
 
 class ArticleError(ValueError):
     """The producer or bundle failed admission."""
+
+
+class ProviderFailure(ArticleError):
+    """The agent CLI gave up on one request without saying why."""
+
+
+class ProviderUnavailable(ArticleError):
+    """The agent CLI refuses all work for now, such as a usage limit or a lost sign-in."""
 
 
 class MissingPDFSupport(ArticleError):
@@ -371,31 +381,200 @@ def _remaining_parse_files(bundle, status):
     return remaining + files
 
 
-def _execute(job, timeout, *, cancel=None, prompt_name="parse-pdf.md", result="receipt"):
-    command = [
-        "codex",
-        "exec",
-        "--ephemeral",
-        "--skip-git-repo-check",
-        "--sandbox",
-        "workspace-write",
-        "--web-search",
-        "disabled",
-        "--no-read-memories",
-        "--no-subagents",
-        "--ignore-user-config",
-        "--output-schema",
-        f"{result}.schema.json",
-        "--output-last-message",
-        f"{result}.json",
-        "-",
+# Each agent CLI gets a fresh session, no user configuration, memory, subagents
+# or web tools, and a sandbox that can write only inside its job directory.
+_PROVIDERS = {"codex": "Codex", "claude": "Claude"}
+_PROVIDER_ENV = "SCHOLAR_PDF_PROVIDER"
+# Pin the defaults so a batch never depends on the account's interactive settings.
+_CLAUDE_MODEL = ("SCHOLAR_CLAUDE_MODEL", "claude-opus-5-6")
+_CLAUDE_EFFORT = ("SCHOLAR_CLAUDE_EFFORT", "medium")
+_CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+_CLAUDE_TOOLS = "Bash,Read,Write,Edit,Glob,Grep"
+_CLAUDE_SETTINGS = {
+    "sandbox": {
+        "enabled": True,
+        "autoAllowBashIfSandboxed": True,
+        "allowUnsandboxedCommands": False,
+        "failIfUnavailable": True,
+    },
+    "permissions": {
+        "blockReadsOutsideWorkingDirectories": True,
+        "blockWritesOutsideWorkingDirectories": True,
+    },
+    "disableClaudeAiConnectors": True,
+}
+# Credentials stay in each CLI's own store. Claude needs USER to find its
+# macOS Keychain entry. No API key or Scholar token reaches the agent's tools.
+_ENVIRONMENT = {
+    "codex": ("HOME", "PATH", "CODEX_HOME"),
+    "claude": ("HOME", "PATH", "USER", "LOGNAME", "CLAUDE_CONFIG_DIR"),
+}
+_selected = None
+
+
+def _provider():
+    name = _selected or os.environ.get(_PROVIDER_ENV, "").strip().lower() or "codex"
+    _require(name in _PROVIDERS, "Unknown PDF provider. Choose codex or claude")
+    return name
+
+
+def select_provider(name=None) -> str:
+    """Choose the agent CLI that receives PDF content for this process.
+
+    None restores the default: SCHOLAR_PDF_PROVIDER when set, otherwise codex.
+    """
+    global _selected
+    _require(name is None or name in _PROVIDERS, "Unknown PDF provider. Choose codex or claude")
+    _selected = name
+    return _provider()
+
+
+def provider_label() -> str:
+    return _PROVIDERS[_provider()]
+
+
+def _stopped(reason):
+    return ArticleError(f"{provider_label()} PDF extraction {reason}")
+
+
+# Account and service conditions that no paper can change. Each agent CLI words its own.
+_OUTAGE = re.compile(
+    r"usage limit|rate limit|limit reached|hit your [\w -]{0,40}limit|quota|credit balance"
+    r"|not logged in|/login|authenticat|unauthori[sz]ed|api key|overloaded",
+    re.IGNORECASE,
+)
+
+
+def _envelope(reply):
+    reply.seek(0)
+    data = reply.read(_MAX_FILE + 1)
+    try:
+        value = json.loads(data) if len(data) <= _MAX_FILE else None
+    except (ValueError, RecursionError):
+        value = None
+    return value if isinstance(value, dict) else {}
+
+
+def _failure(provider, reply):
+    """Name an outage in the CLI's own words. Anything else it printed can echo the article."""
+    label, text = _PROVIDERS[provider], None
+    try:
+        if provider == "claude":
+            envelope = _envelope(reply)
+            text = envelope.get("result") if envelope.get("is_error") is True else None
+        else:
+            # Codex ends its transcript with the error that stopped it.
+            size = reply.seek(0, os.SEEK_END)
+            reply.seek(max(0, size - 8192))
+            lines = reply.read().decode("utf-8", "replace").strip().splitlines()
+            text = lines[-1][6:] if lines and lines[-1].startswith("ERROR:") else None
+    except (OSError, ValueError):
+        pass
+    if isinstance(text, str) and _OUTAGE.search(text):
+        detail = "".join(c for c in " ".join(text.split()) if c.isprintable())[:200]
+        return ProviderUnavailable(f"{label} is unavailable: {detail}")
+    return ProviderFailure(f"{label} PDF extraction failed")
+
+
+def _setting(variable, default):
+    return os.environ.get(variable, "").strip() or default
+
+
+def _command(provider, result):
+    if provider == "codex":
+        return [
+            "codex",
+            "exec",
+            "--ephemeral",
+            "--skip-git-repo-check",
+            "--sandbox",
+            "workspace-write",
+            "--web-search",
+            "disabled",
+            "--no-read-memories",
+            "--no-subagents",
+            "--ignore-user-config",
+            "--output-schema",
+            f"{result}.schema.json",
+            "--output-last-message",
+            f"{result}.json",
+            "-",
+        ]
+    model, effort = _setting(*_CLAUDE_MODEL), _setting(*_CLAUDE_EFFORT)
+    _require(not model.startswith("-"), "Invalid SCHOLAR_CLAUDE_MODEL")
+    _require(effort in _CLAUDE_EFFORTS, "Invalid SCHOLAR_CLAUDE_EFFORT")
+    return [
+        "claude",
+        "--print",
+        "--output-format",
+        "json",
+        "--json-schema",
+        _resource(f"{result}.schema.json").decode(),
+        "--no-session-persistence",
+        "--restricted",
+        "--safe-mode",
+        "--strict-mcp-config",
+        "--disable-slash-commands",
+        "--permission-mode",
+        "dontAsk",
+        "--tools",
+        _CLAUDE_TOOLS,
+        "--allowedTools",
+        _CLAUDE_TOOLS,
+        "--settings",
+        json.dumps(_CLAUDE_SETTINGS),
+        "--model",
+        model,
+        "--effort",
+        effort,
     ]
-    options = {
-        "cwd": job,
-        "env": {k: os.environ[k] for k in ("HOME", "PATH", "CODEX_HOME") if k in os.environ},
-        "stdout": subprocess.DEVNULL,
-        "stderr": subprocess.DEVNULL,
-    }
+
+
+def _capture(job, reply, result):
+    """Claude prints one envelope. Save only its schema-checked object, as Codex does."""
+    state, path = job / ".claude", job / f"{result}.json"
+    try:
+        # The CLI can leave its own state folder in the job. It is not article data.
+        if state.is_dir() and not state.is_symlink():
+            shutil.rmtree(state)
+        elif os.path.lexists(state):
+            state.unlink()
+        envelope = _envelope(reply)
+        if envelope.get("is_error") is not False or not isinstance(
+            envelope.get("structured_output"), dict
+        ):
+            raise _failure("claude", reply)
+        # A sandboxed tool may have left a link here. Never write through it.
+        if os.path.lexists(path):
+            path.unlink()
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        with os.fdopen(os.open(path, flags, 0o600), "wb") as stream:
+            stream.write(json.dumps(envelope["structured_output"]).encode())
+    except ArticleError:
+        raise
+    except (OSError, ValueError, RecursionError):
+        raise ProviderFailure("Claude PDF extraction failed") from None
+
+
+def _execute(job, timeout, *, cancel=None, prompt_name="parse-pdf.md", result="receipt"):
+    provider = _provider()
+    # Claude answers on stdout. Codex writes its result file and reports errors on stderr.
+    with tempfile.TemporaryFile() as reply:
+        claude = provider == "claude"
+        options = {
+            "cwd": job,
+            "env": {k: os.environ[k] for k in _ENVIRONMENT[provider] if k in os.environ},
+            "stdout": reply if claude else subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL if claude else reply,
+        }
+        if not _launch(_command(provider, result), job, timeout, cancel, prompt_name, options):
+            raise _failure(provider, reply)
+        if claude:
+            _capture(job, reply, result)
+
+
+def _launch(command, job, timeout, cancel, prompt_name, options):
+    """Return whether the CLI exited cleanly. The caller reads why it did not."""
     try:
         if cancel is None:
             subprocess.run(
@@ -405,11 +584,12 @@ def _execute(job, timeout, *, cancel=None, prompt_name="parse-pdf.md", result="r
                 check=True,
                 **options,
             )
-            return
+            return True
 
         # A batch interrupt reaches the coordinator, not the worker threads.
         # Read the staged prompt directly so a blocked stdin write cannot delay cancellation.
-        _require(not cancel.is_set(), "Codex PDF extraction cancelled")
+        if cancel.is_set():
+            raise _stopped("cancelled")
         with (
             (job / prompt_name).open("rb") as prompt,
             subprocess.Popen(
@@ -420,10 +600,11 @@ def _execute(job, timeout, *, cancel=None, prompt_name="parse-pdf.md", result="r
             try:
                 while process.poll() is None:
                     remaining = deadline - time.monotonic()
-                    _require(remaining > 0, "Codex PDF extraction timed out")
+                    if remaining <= 0:
+                        raise _stopped("timed out")
                     if cancel.wait(min(remaining, 0.2)):
-                        raise ArticleError("Codex PDF extraction cancelled")
-                _require(process.returncode == 0, "Codex PDF extraction failed")
+                        raise _stopped("cancelled")
+                return process.returncode == 0
             finally:
                 # Stop tool descendants before the coordinator releases the staging directory.
                 if os.name == "posix":
@@ -432,14 +613,14 @@ def _execute(job, timeout, *, cancel=None, prompt_name="parse-pdf.md", result="r
                 elif process.returncode is None:
                     process.kill()
     except subprocess.TimeoutExpired:
-        raise ArticleError("Codex PDF extraction timed out") from None
+        raise _stopped("timed out") from None
     except subprocess.CalledProcessError:
-        raise ArticleError("Codex PDF extraction failed") from None
+        return False
     except OSError:
-        raise ArticleError("Could not start the Codex CLI") from None
+        raise ArticleError(f"Could not start the {provider_label()} CLI") from None
 
 
-def _run_codex(job, timeout, *, cancel=None, resume=False, sections_only=False):
+def _run_provider(job, timeout, *, cancel=None, resume=False, sections_only=False):
     """Only subprocesses and byte-level checks run on parser threads."""
     from . import layers
 
@@ -484,7 +665,7 @@ def _stage_pdf(source, output, *, allow_provider, expected_sha256):
     """Keep PDF inspection and publication on the caller's thread around extraction."""
     _require(
         allow_provider is True,
-        "Explicit permission is required to send PDF content to Codex",
+        f"Explicit permission is required to send PDF content to {provider_label()}",
     )
     source, output = Path(source), Path(output)
     _require(output.parent.is_dir(), "Bundle parent directory does not exist")
@@ -523,11 +704,11 @@ def _stage_pdf(source, output, *, allow_provider, expected_sha256):
 def parse_pdf(
     source, output, *, allow_provider=False, timeout=_PARSE_TIMEOUT, expected_sha256=None
 ) -> dict:
-    """Run Codex in a fresh job on an isolated runner. Preserve partial results for review."""
+    """Run the selected agent CLI in a fresh, isolated job. Preserve partial results for review."""
     with _stage_pdf(
         source, output, allow_provider=allow_provider, expected_sha256=expected_sha256
     ) as staged:
-        return staged.publish(_run_codex(staged.job, timeout))
+        return staged.publish(_run_provider(staged.job, timeout))
 
 
 def repair_pdf(
@@ -544,5 +725,5 @@ def repair_pdf(
         _, partial = _validate(Path(bundle), staged.job / "input.pdf", staged.job)
         _require(partial, "Expected a partial bundle for repair")
         return staged.publish(
-            _run_codex(staged.job, timeout, resume=True, sections_only=sections_only)
+            _run_provider(staged.job, timeout, resume=True, sections_only=sections_only)
         )

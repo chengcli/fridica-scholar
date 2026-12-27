@@ -1,13 +1,28 @@
 "use strict";
 
 const el = id => document.getElementById(id);
-const queues = [...document.querySelectorAll("[data-group]")];
 const labels = {
-    open: "Open", replace: "Needs a better PDF", retry: "Agent retry",
-    accept: "Audit requested", confirmed: "Source checked",
+    open: "Open", replace: "Needs a better PDF", retry: "Retry requested",
+    accept: "Audit requested", confirmed: "Source checked", approve: "Accepted",
 };
-let items = [], shown = [], paper, group = "human", canRetry = false;
-let region, zoom, saving = false, timer, filter = "";
+// The agent's own queues stay out of this page. A paper appears only while it needs a person.
+const mine = item => item.group === "human";
+let items = [], shown = [], paper, canRetry = false, provider = "Codex";
+let region, zoom, saving = false, timer, filter = "", chosen = "";
+// Pages (p3) and regions (p3b2) the reviewer leaves out of this paper. Sent only with a decision.
+let ignored = new Set();
+const pageKey = flag => flag?.page ? "p" + flag.page : "";
+const left = flag => !!flag && (ignored.has(pageKey(flag)) || ignored.has(flag.block));
+// Text the reviewer transcribed for a flagged region, by region. Sent only with a decision.
+let edits = new Map();
+const corrected = flag => !!flag && !left(flag) && edits.has(flag.block);
+const unread = value => /\[unreadable\]/i.test(value);
+// What a decision sends: corrections that say something new about a region that stays.
+function corrections() {
+    return Object.fromEntries(paper.flags.filter(flag => corrected(flag)
+        && edits.get(flag.block).trim() && edits.get(flag.block) !== flag.text)
+        .map(flag => [flag.block, edits.get(flag.block)]));
+}
 
 function text(tag, value, cls = "") {
     const node = document.createElement(tag);
@@ -19,6 +34,11 @@ function text(tag, value, cls = "") {
 function error(message = "") {
     el("error").textContent = message;
     el("error").hidden = !message;
+}
+
+function notice(message = "") {
+    el("notice").textContent = message;
+    el("notice").hidden = !message;
 }
 
 async function request(route, data) {
@@ -68,13 +88,69 @@ function displayImage() {
     el("zoom").textContent = zoom ? "Show full page" : "Focus on region";
 }
 
+function listRegions() {
+    const index = Math.max(0, el("flag").selectedIndex);
+    el("flag").replaceChildren(...paper.flags.map((flag, i) => text("option", [
+        (i + 1) + "/" + paper.flags.length, flag.page ? "Page " + flag.page : "PDF scan", flag.kind, flag.block,
+        left(flag) ? "ignored" : corrected(flag) ? "corrected" : "",
+    ].filter(Boolean).join(" · "))));
+    el("flag").selectedIndex = Math.min(index, paper.flags.length - 1);
+}
+
+function ignoreTools() {
+    const page = pageKey(region), whole = ignored.has(page);
+    el("ignore").hidden = !paper.ignorable || paper.readonly || !page;
+    el("ignoreLabel").textContent = "Selected region · page " + region?.page;
+    el("ignoreRegion").hidden = !region?.block || whole;
+    el("ignoreRegion").setAttribute("aria-pressed", ignored.has(region?.block));
+    el("ignoreRegion").textContent = ignored.has(region?.block) ? "Region ignored · undo" : "Ignore this region";
+    el("ignorePage").setAttribute("aria-pressed", whole);
+    el("ignorePage").textContent = whole ? "Page " + region?.page + " ignored · undo" : "Ignore page " + region?.page;
+    const editing = corrected(region);
+    el("editRegion").hidden = left(region) || typeof region?.text !== "string";
+    el("editRegion").setAttribute("aria-pressed", editing);
+    el("editRegion").textContent = editing ? "Text corrected · undo" : "Correct the text";
+    el("excerpt").hidden = editing;
+    el("editor").hidden = !editing;
+    el("excerptLabel").textContent = editing ? "Corrected text" : "Extracted content";
+    if (editing && el("editor").value !== edits.get(region.block)) el("editor").value = edits.get(region.block);
+    el("badges").replaceChildren(
+        ...(region?.issues || []).map(issue => text("span", issue, "badge")),
+        ...(left(region) ? [text("span", "ignored", "badge off")] : []),
+        ...(editing ? [text("span", "corrected", "badge off")] : []));
+}
+
+function changed() {
+    listRegions();
+    ignoreTools();
+    el("status").textContent = "Unsaved changes";
+    updateAction();
+}
+
+function toggle(key) {
+    if (!key || saving) return;
+    if (!ignored.delete(key)) ignored.add(key);
+    // A page covers its regions.
+    if (key === pageKey(region)) for (const flag of paper.flags) {
+        if (pageKey(flag) === key) ignored.delete(flag.block);
+    }
+    changed();
+}
+
+function correct() {
+    if (saving || typeof region?.text !== "string") return;
+    if (!edits.delete(region.block)) edits.set(region.block, region.text);
+    changed();
+    if (edits.has(region.block)) el("editor").focus();
+}
+
 function showRegion(index) {
     region = paper.flags[index];
     el("flag").selectedIndex = index;
     el("flags").hidden = !region;
     el("back").disabled = index <= 0;
     el("forward").disabled = index >= paper.flags.length - 1;
-    el("badges").replaceChildren(...(region?.issues || []).map(issue => text("span", issue, "badge")));
+    ignoreTools();
     el("guidance").textContent = region?.guidance || paper.reason;
     el("transcription").hidden = !region?.excerpt;
     el("excerpt").textContent = region?.excerpt || "";
@@ -109,13 +185,14 @@ function decisions() {
         add("confirmed", "Source checked", paper.reimport ? "Export a new copy from Zotero."
             : "I verified the attachment. Rescan it in Zotero.");
     } else {
-        add("retry", "Readable · request retry", "The source is clear. Ask the agent to check the extraction.");
+        add("retry", "Request another retry", "The extraction is wrong or incomplete. Ask the agent to try again.");
         if (paper.eligible) {
-            add("accept", "Accept uncertainty", "Keep unresolved details marked for independent audit.");
+            add("accept", "Source is unclear", "Ask the agent to record the unreadable details as unknown.");
         }
     }
     add("replace", "Needs a better PDF", "Keep this paper on hold while I replace the source in Zotero.");
     add("open", paper.decision === "open" ? "Leave open" : "Reopen review", "Keep a note without a decision.");
+    chosen = el("decision").elements.action.value;
     el("actions").hidden = !!paper.readonly;
     el("note").value = paper.note || "";
     el("status").textContent = "";
@@ -123,21 +200,39 @@ function decisions() {
 }
 
 function updateAction() {
+    const scan = paper.reimport || !paper.pdf || !paper.flags[0]?.page;
+    const sent = corrections();
+    const open = paper.blockers.filter(key => !ignored.has(key) && !ignored.has(key.split("b")[0])
+        && (!(key in sent) || unread(sent[key])));
+    el("accept").disabled = !paper.acceptable || open.length > 0;
+    el("acceptHint").textContent = scan ? "Unavailable for a PDF that needs a new scan or export."
+        : !paper.acceptable ? "Unavailable while content is missing or unreadable in the extraction. Request a retry or replace the PDF."
+        : open.length ? "Unavailable while a region with missing or unreadable content remains. Correct its text, ignore it if it is outside the article, or request a retry."
+        : (Object.keys(sent).length ? "Your corrections replace the extracted text of those regions. " : "")
+            + (ignored.size ? "Ignored content is left out of the index and the rest is accepted as extracted. "
+            : "The extracted content matches the source. This clears the flags and saves the paper for indexing. ")
+            + "Nothing is sent to the agent.";
     const choice = el("decision").elements.action.value;
     const request = choice === "retry" || choice === "accept";
     const immediate = canRetry && request;
     el("save").textContent = !immediate ? "Save decision"
         : choice === "accept" ? "Save and request audit" : "Save and request retry";
     el("policy").textContent = paper.readonly ? paper.note || "No further review needed."
-        : immediate && paper.index_repair ? "Codex will check the paper. Scholar will upload successful repairs for indexing. Notes stay local."
-        : immediate ? "This sends article content to Codex. Repairs and notes stay local."
+        : immediate && paper.index_repair ? `${provider} will check the paper. Scholar will upload successful repairs for indexing. Notes stay local.`
+        : immediate ? `This sends article content to ${provider}. Repairs and notes stay local.`
         : request ? "Saved locally for later processing. This action does not start a retry or index the paper."
         : "Decisions are saved locally. Zotero attachments stay unchanged.";
+    if ((ignored.size || Object.keys(sent).length) && !paper.readonly) {
+        el("policy").textContent += request ? " Ignored content is left out and corrections are applied before the agent checks the rest."
+            : " Ignored regions and corrections apply only when you accept or request a retry.";
+    }
 }
 
 function dirty() {
     return paper && !paper.readonly && (el("note").value !== (paper.note || "")
-        || el("decision").elements.action.value !== paper.decision);
+        || el("decision").elements.action.value !== chosen
+        || [...ignored].sort().join() !== [...(paper.ignore || [])].sort().join()
+        || JSON.stringify(Object.entries(corrections()).sort()) !== JSON.stringify(Object.entries(paper.edit || {}).sort()));
 }
 
 function leave() {
@@ -145,38 +240,31 @@ function leave() {
 }
 
 function emptyQueue(query) {
-    const clear = group === "human" && !query;
-    el("clear").toggleAttribute("hidden", !clear);
-    el("emptyTitle").textContent = query ? "No matching papers"
-        : clear ? "Nothing needs your review" : "This queue is clear";
+    el("clear").toggleAttribute("hidden", !!query);
+    el("emptyTitle").textContent = query ? "No matching papers" : "Nothing needs your review";
     el("emptyHint").textContent = query ? "Try a shorter title or clear the search."
-        : clear ? "Papers appear here only when every applicable recovery step and an independent audit leave a question unresolved."
-        : "Check another queue or refresh after the next import.";
-    const summary = el("summary");
-    summary.replaceChildren();
-    for (const [key, label] of [["agent", "with the agent"], ["accepted", "with accepted uncertainty"]]) {
-        const count = items.filter(item => item.group === key).length;
-        if (!count) continue;
-        const button = document.createElement("button");
-        button.append(text("strong", count), (count === 1 ? "paper " : "papers ") + label + " →");
-        button.onclick = () => { group = key; select(); };
-        summary.append(button);
-    }
-    summary.hidden = !clear || !summary.childElementCount;
+        : "Papers appear here only when every applicable recovery step and an independent audit leave a question unresolved.";
 }
 
-function select(id) {
+function plural(count, one, many) {
+    return count + " " + (count === 1 ? one : many);
+}
+
+// Keep the reader's place when the selected paper has left the queue.
+function select(id, place = 0) {
+    notice();
     filter = el("search").value;
     const query = filter.trim().toLowerCase();
-    shown = items.filter(item => item.group === group
-        && (item.title + " " + item.doi).toLowerCase().includes(query));
-    paper = shown.find(item => item.id === id) || shown[0];
+    const queue = items.filter(mine);
+    shown = queue.filter(item => (item.title + " " + item.doi).toLowerCase().includes(query));
+    paper = shown.find(item => item.id === id) || shown[Math.min(place, shown.length - 1)];
     history.replaceState(null, "", location.pathname + (paper ? "#" + paper.id : ""));
-    for (const button of queues) {
-        const key = button.dataset.group;
-        button.setAttribute("aria-pressed", key === group);
-        button.querySelector("span").textContent = items.filter(item => item.group === key).length;
-    }
+    el("count").textContent = queue.length;
+    const rest = items.length - queue.length;
+    const waiting = items.filter(item => item.waiting).length;
+    el("internal").hidden = !rest;
+    el("internal").textContent = plural(rest, "other paper is", "other papers are")
+        + " handled automatically." + (waiting ? " " + waiting + " waiting for another attempt." : "");
     const list = el("papers");
     list.replaceChildren(...shown.map(item => {
         const button = document.createElement("button");
@@ -209,9 +297,9 @@ function select(id) {
     el("doi").textContent = paper.doi;
     el("reason").textContent = paper.reason;
     link("zotero", paper.zotero, /^zotero:\/\/select\/(library|groups\/\d+)\/items\/[a-z0-9]+$/i.test(paper.zotero));
-    el("flag").replaceChildren(...paper.flags.map((flag, i) => text("option", [
-        (i + 1) + "/" + paper.flags.length, flag.page ? "Page " + flag.page : "PDF scan", flag.kind, flag.block,
-    ].filter(Boolean).join(" · "))));
+    ignored = new Set(paper.ignore);
+    edits = new Map(Object.entries(paper.edit || {}));
+    listRegions();
     showRegion(0);
     decisions();
 }
@@ -227,13 +315,17 @@ async function load(refresh = false) {
         const result = await request("items");
         if (result.error) error("Could not refresh all items. Check the local companion and try again.");
         if (result.refreshing) timer = setTimeout(() => load(), 2500);
+        el("outage").hidden = !result.outage;
+        el("outage").textContent = result.outage
+            ? result.outage + ". Recovery is paused and resumes on its own. You can still accept, ignore and correct."
+            : "";
         if (saving || dirty()) return;
         if (result.refreshing && (items.length || !result.items.length)) return;
-        const id = location.hash.slice(1);
+        const index = Math.max(0, shown.indexOf(paper));
         items = result.items;
         canRetry = result.can_retry;
-        group = items.find(item => item.id === id)?.group || group;
-        select(id);
+        provider = result.provider || provider;
+        select(location.hash.slice(1), index);
     } catch {
         error("Could not load the review. Check that the local companion is running and refresh.");
         if (!paper) el("emptyTitle").textContent = "Review unavailable";
@@ -243,23 +335,34 @@ async function load(refresh = false) {
     }
 }
 
-el("decision").onsubmit = async event => {
-    event.preventDefault();
-    if (saving || !paper || paper.readonly) return;
-    const { id, version } = paper;
-    const decision = el("decision").elements.action.value;
+async function decide(decision) {
+    if (saving || !paper || paper.readonly || !decision) return;
+    const { id, version, title } = paper;
+    const index = shown.indexOf(paper);
     const note = el("note").value;
     error();
     saving = true;
     el("actions").disabled = true;
     el("status").textContent = "Saving…";
     try {
-        const { item } = await request("decision", { id, version, decision, note });
+        const data = { id, version, decision, note };
+        if (["approve", "retry", "accept"].includes(decision)) {
+            if (ignored.size) data.ignore = [...ignored];
+            if (Object.keys(corrections()).length) data.edit = corrections();
+        }
+        const { item } = await request("decision", data);
         items[items.indexOf(paper)] = item;
-        group = item.group;
-        select(item.id);
-        el("status").textContent = "Saved · " + labels[item.decision];
-        el("status").scrollIntoView({block: "nearest"});
+        if (mine(item)) {
+            select(item.id);
+            el("status").textContent = "Saved · " + labels[item.decision];
+            el("status").scrollIntoView({block: "nearest"});
+        } else {
+            // The paper is with the agent now. Its place in the queue goes to the next one.
+            el("status").textContent = "";
+            select(null, index);
+            notice(labels[item.decision] + " · " + title);
+            if (paper) el("title").focus();
+        }
     } catch {
         el("status").textContent = "";
         error("Could not save this decision. Copy your note, refresh, and check for a newer version.");
@@ -267,14 +370,13 @@ el("decision").onsubmit = async event => {
         saving = false;
         el("actions").disabled = false;
     }
-};
+}
 
-for (const button of queues) button.onclick = () => {
-    if (!leave()) return;
-    group = button.dataset.group;
-    el("search").value = "";
-    select();
+el("decision").onsubmit = event => {
+    event.preventDefault();
+    decide(el("decision").elements.action.value);
 };
+el("accept").onclick = () => decide("approve");
 el("search").oninput = () => {
     if (leave()) select(paper?.id);
     else el("search").value = filter;
@@ -294,6 +396,15 @@ el("flag").onchange = () => showRegion(el("flag").selectedIndex);
 el("back").onclick = () => showRegion(el("flag").selectedIndex - 1);
 el("forward").onclick = () => showRegion(el("flag").selectedIndex + 1);
 el("zoom").onclick = () => { zoom = !zoom; displayImage(); };
+el("ignoreRegion").onclick = () => toggle(region?.block);
+el("ignorePage").onclick = () => toggle(pageKey(region));
+el("editRegion").onclick = correct;
+el("editor").oninput = () => {
+    if (!corrected(region)) return;
+    edits.set(region.block, el("editor").value);
+    el("status").textContent = "Unsaved changes";
+    updateAction();
+};
 window.onbeforeunload = event => {
     if (saving || dirty()) {
         event.preventDefault();

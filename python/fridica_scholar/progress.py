@@ -93,6 +93,7 @@ class _Dashboard:
         self.run_id = str(uuid4())
         self.revision = 0
         self.warned = False
+        self.halted = False
         self.titles = {job: entry["source"]["key"] for job, entry in jobs.items()}
         self.items = {
             job: {
@@ -217,7 +218,8 @@ def track(batch, jobs, *, enabled):
         dashboard.write("interrupted")
         raise
     else:
-        dashboard.write("finished")
+        # An import that stopped early leaves its unfinished papers for the next run.
+        dashboard.write("interrupted" if dashboard.halted else "finished")
 
 
 _STYLE = """

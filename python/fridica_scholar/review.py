@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from html import escape
+from pathlib import Path
 
 from . import _native, article, layers, review_cases, zotero
 
@@ -249,7 +250,70 @@ def jobs_folder(folder):
     return folder
 
 
-def write(folder, read_job, *, automatic=False, collect=None):
+# A review session rebuilds this list after every change. Remember what it verified
+# for as long as the files stay the same.
+_checked = {}
+_digests = {}
+
+
+def _stat(path):
+    info = path.lstat()
+    return info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def _pdf_digest(job):
+    pdf = job / "input.pdf"
+    mark = _stat(pdf)
+    if _digests.get(job, (None,))[0] != mark:
+        _digests[job] = mark, hashlib.sha256(article._read(pdf, article._MAX_BYTES)).hexdigest()
+    return _digests[job][1]
+
+
+def _partial(job, manifest):
+    """Validate a partial bundle once for each revision of its files.
+
+    The manifest is still checked against its digest on every call. The PDF and page
+    images are trusted by inode, size and time, and every use of them rechecks a digest.
+    """
+    bundle = job / "bundle"
+    document = bundle / "out/document.json"
+    with os.scandir(bundle / "out/pages") as pages:
+        images = sorted((entry.name, *_stat(Path(entry.path))) for entry in pages)
+    mark = (
+        _stat(job / "input.pdf"), _stat(bundle / "receipt.json"), _stat(document), *images
+    )
+    if _checked.get(job) == (mark, manifest):
+        try:
+            # A remembered check must not outlive the ability to check.
+            import jsonschema  # noqa: F401
+        except ImportError:
+            raise article.MissingPDFSupport(
+                "Install fridica-scholar[pdf] to validate articles"
+            ) from None
+        data = article._read(document, article._MAX_FILE)
+        if hashlib.sha256(data).hexdigest() == manifest:
+            return json.loads(data)
+    doc = article.validate_bundle(bundle, source=job / "input.pdf", allow_partial=True)
+    _checked[job] = mark, manifest
+    return doc
+
+
+def prune(folder, read_job, *, dry_run=False):
+    """Remove review copies that a newer parse of the same PDF has replaced."""
+    from . import review_retry
+
+    found = []
+    report = write(folder, read_job, superseded=found)
+    copies = [job for job in found if review_retry.replaceable(job)]
+    size = sum(
+        entry.lstat().st_size for job in copies for entry in job.rglob("*") if entry.is_file()
+    )
+    if not dry_run:
+        copies = [job for job in copies if review_retry.retire(job)]
+    return dict(report or {}, superseded=len(copies), bytes=size, removed=not dry_run)
+
+
+def write(folder, read_job, *, automatic=False, collect=None, superseded=None):
     """Use the same verified revisions for the offline report and interactive review."""
     folder = jobs_folder(folder)
     path = folder / "review.html"
@@ -266,11 +330,14 @@ def write(folder, read_job, *, automatic=False, collect=None):
     indexed_parents = {}
     warnings = {}
     partials = {}
+    candidates = []
     complete = []
     invalid = 0
+    seen = set()
     for job in folder.glob("scholar-*"):
         if job.is_symlink() or not job.is_dir():
             continue
+        seen.add(job)
         try:
             source, indexed_receipt = read_job(job)
             key = (source["library"], source["key"], source["attachment_key"])
@@ -302,25 +369,41 @@ def write(folder, read_job, *, automatic=False, collect=None):
             if info["status"] == "complete":
                 complete.append((receipt.stat().st_mtime_ns, job, key, source))
                 continue
-            if info["status"] != "partial":
-                continue
-            doc = article.validate_bundle(bundle, source=job / "input.pdf", allow_partial=True)
-            ident = (*key, doc["source_sha256"])
-            revision = (receipt.stat().st_mtime_ns, job.name)
-            if ident not in partials or revision > partials[ident][0]:
-                metadata = _metadata(job, source, doc)
-                case = review_cases.article_case(
-                    job, source, doc, metadata, _zotero_link(source), info["manifest_sha256"]
-                )
-                if collect is not None:
-                    active[ident] = case
-                escalated[ident] = review_cases.state(folder, case)["group"] == "human"
-                partials[ident] = revision, _card(job, source, doc, metadata), metadata
+            if info["status"] == "partial":
+                revision = (receipt.stat().st_mtime_ns, job.name)
+                candidates.append((revision, job, source, key, info["manifest_sha256"]))
         except article.MissingPDFSupport:
             raise
         except (OSError, ValueError, TypeError, KeyError, RecursionError):
             # A damaged export must not hide other papers or introduce unverified links.
             invalid += 1
+
+    # Only the newest valid parse of each PDF is listed. Older ones are not opened.
+    for revision, job, source, key, manifest in sorted(candidates, key=lambda c: c[0], reverse=True):
+        try:
+            ident = (*key, _pdf_digest(job))
+            if ident in partials or ident in indexed:
+                if superseded is not None:
+                    superseded.append(job)
+                continue
+            doc = _partial(job, manifest)
+            if doc["source_sha256"] != ident[3]:
+                raise ValueError("Source PDF digest mismatch")
+            metadata = _metadata(job, source, doc)
+            case = review_cases.article_case(
+                job, source, doc, metadata, _zotero_link(source), manifest
+            )
+            if collect is not None:
+                active[ident] = case
+            escalated[ident] = review_cases.state(folder, case)["group"] == "human"
+            partials[ident] = revision, _card(job, source, doc, metadata), metadata
+        except article.MissingPDFSupport:
+            raise
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            invalid += 1
+    for memo in (_checked, _digests):
+        for job in [job for job in memo if job.parent == folder and job not in seen]:
+            del memo[job]
 
     # A complete retry may supersede older flags only for the exact PDF.
     # Avoid opening pending bundles unrelated to an unresolved attachment.

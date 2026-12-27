@@ -23,7 +23,7 @@ flowchart LR
     Z["Zotero export or another manager"] --> E["Local identity and PDF checks"]
     E --> L["Extract and retry unresolved blocks"]
     L --> U["Assess uncertain figures and equations"]
-    U --> P["Independent Codex integrity audit"]
+    U --> P["Independent integrity audit"]
     P --> B["Validated article and page PNGs"]
     B --> A["Private Scholar API"]
     A <--> D[("PostgreSQL with pgvector")]
@@ -59,6 +59,48 @@ page images that can reproduce the paper. Only proceed for material approved
 for this provider and destination. For local-only parsing supply another
 producer's compatible bundle.
 
+### Choose the provider
+
+Codex is the default. To parse with [Claude Code](https://code.claude.com/docs/en/headless)
+instead, install its CLI, sign in once by running `claude`, and add
+`--provider claude` to `parse`, `repair`, `import` or `review --serve`.
+Set `SCHOLAR_PDF_PROVIDER=claude` to select it for every command in a
+shell. The flag takes precedence over the variable.
+
+```sh
+fridica-scholar import --batch "$BATCH" --allow-provider --provider claude
+```
+
+`--allow-provider` always applies to the selected provider. **With Claude,
+Anthropic receives the article content** through the account signed in to
+the CLI. Obtain permission for that provider before switching. Every pass
+counts against the account's usage. Claude runs Opus 5.6
+(`claude-opus-5-6`) at medium effort by default, whatever the account's
+interactive settings. Set `SCHOLAR_CLAUDE_MODEL` to another model name or
+alias, or `SCHOLAR_CLAUDE_EFFORT` to `low`, `high`, `xhigh` or `max`.
+
+Both providers get the same instructions, schemas, validation and
+independent audit. A rerun skips indexed jobs and reuses saved parses, so
+only PDFs without a parse go to the newly selected provider.
+
+When the provider refuses work for a reason no paper can change, such as an
+exhausted usage limit or a lost sign-in, the import stops and prints the
+provider's own message. Papers already with the agent may still finish.
+The rest are reported as skipped with the reason `provider_unavailable`,
+the result carries the message under `stopped`, and the command exits with
+status 1. The import also stops when the provider gives up on eight papers
+in a row. Run the same batch again to continue: it parses only the papers
+that were left out.
+
+Each Claude call runs `claude --print` in restricted safe mode with no
+saved session, user settings, memory, plugins, MCP servers, subagents or
+web tools. Shell commands run in Claude Code's sandbox. Writes stay in the
+job directory, network requests are denied and the call fails if the
+sandbox cannot start. Linux needs `bubblewrap` and `socat` for it. Scholar
+forwards only `HOME`, `PATH`, `USER`, `LOGNAME` and `CLAUDE_CONFIG_DIR`.
+An `ANTHROPIC_API_KEY` in your shell never reaches the CLI or its tools,
+so sign-in comes from the CLI's own credential store.
+
 With one pending job in a standard Zotero profile, run the following command.
 
 ```sh
@@ -70,7 +112,7 @@ set `BATCH` to the batch path shown by the plugin. Verify the files with
 `fridica-scholar import --batch "$BATCH" --dry-run`. If approved for all
 listed papers, run `fridica-scholar import --batch "$BATCH" --allow-provider`.
 By default, the companion uses four parser threads for a batch. Each runs
-Codex on one PDF in a separate temporary directory. As each extraction
+the selected provider on one PDF in a separate temporary directory. As each extraction
 finishes, the main thread validates and uploads its bundle. The server
 queues it for embedding while parsing continues. Up to two uploads can
 await confirmation at once. The companion reports results in batch order
@@ -96,7 +138,7 @@ the parent and confirm the new export. The local dry run checks files only.
 ### How the parser handles difficult pages
 
 Each approved PDF occupies one parser slot. Its passes run in order. Each
-Codex call gets a fresh workspace and a separate 30-minute timeout. A clean
+provider call gets a fresh workspace and a separate 30-minute timeout. A clean
 parse takes two calls. Difficult pages incur extra calls for recovery,
 assessment and sometimes a second audit. All use the same provider permission.
 
@@ -165,37 +207,69 @@ save decisions** in `review.html`. The session listens on this computer only.
 Keep the launcher and browser address private. Stop the session with Ctrl+C.
 Local notes and decisions survive a restart.
 
-The first tab, **Human review**, contains only papers with unresolved
-questions after all applicable recovery passes and a whole-paper audit.
-Each remaining block needs a record of completed attempts against that
-exact content. Untried cases, missing pages, unavailable tools and incomplete
-audits stay in **Agent review**. Older partials without a record of recovery
-also start there. **Accepted uncertainty** shows audited repairs with
-unknown or inferred details preserved.
+The page shows one queue, **Human review**. It contains only papers with
+unresolved questions after all applicable recovery passes and a whole-paper
+audit. Each remaining block needs a record of completed attempts against that
+exact content. Untried cases, missing pages, unavailable tools, incomplete
+audits and audited repairs stay with the agent. They appear only as a count
+below the list, which also says how many wait for another attempt. A paper
+that used both automatic attempts without a result joins the queue too, so
+none waits where nobody sees it.
+
+Choose **Accept and next** when the extracted content matches the source.
+Scholar clears the flags, saves a complete copy and opens the next paper.
+The content is unchanged and nothing is sent to the provider. The manifest
+records `fridica-scholar/human-accepted` among its tools. Acceptance is
+unavailable while a page is missing or the extraction holds an unreadable
+placeholder. Request another retry or replace the PDF in that case.
+
+Choose **Ignore this region** or **Ignore page** for flagged content outside
+the article, such as a journal cover page. Then accept the paper or request
+a retry. Scholar removes ignored content from the new copy before anything
+else happens, so the provider never receives it and the index never holds it.
+The manifest records `fridica-scholar/human-ignored`. Ignoring a region with
+missing or unreadable content makes acceptance available again. Only regions
+and pages that the review shows can be ignored.
+
+Choose **Correct the text** when a flagged paragraph is wrong or holds an
+unreadable placeholder that you can read in the source. Edit the extracted
+text below the page image, then accept the paper or request a retry. Your
+text replaces that region's extraction, its method becomes `manual`, and
+the manifest records `fridica-scholar/human-corrected`. A correction with
+no placeholder left makes acceptance available again. Review notes stay
+private and never reach the provider, so a note cannot correct a region.
 
 For automatic recovery of existing and newly reported partials, keep
-Zotero open and run this command instead. It permits the configured Codex
-provider to process the papers in this profile.
+Zotero open and run this command instead. It permits the
+[selected provider](#choose-the-provider) to process the papers in this profile.
 
 ```sh
 fridica-scholar review --serve --allow-provider --auto-retry
 ```
 
-Scholar checks the live Zotero attachment before starting one automatic
-recovery cycle per source and PDF digest. A temporary Zotero outage defers
-that check. Explicit requests take priority over the next automatic job.
+Scholar checks the live Zotero attachment before starting an automatic
+recovery cycle. Each source and PDF digest gets at most two, and the second
+runs only when the first ended without a result. A temporary Zotero outage
+defers that check. Explicit requests take priority over the next automatic job.
+
+When the provider reports a usage limit or a lost sign-in, the session
+pauses recovery, shows the provider's message below the list and asks again
+after five minutes, then at doubling intervals up to an hour. The outage
+does not use up an automatic attempt, and a retry you requested stays
+queued. Accepting, ignoring and correcting keep working meanwhile.
 Omit `--auto-retry` to run only requests submitted in this session. Without
 `--allow-provider`, the session saves decisions locally. Submit a saved
-request again in a provider-enabled session to start it.
+request again in a provider-enabled session to start it. A request that a
+session accepted for processing resumes after a restart.
 
 Select a flagged region to compare its page image with extracted content.
 Save a paper-level decision and an optional private note. Notes never go
 to the provider.
 
-- **Readable · request retry** asks the agent to revisit the extraction.
-- **Accept uncertainty** requests an attribute assessment and independent
-  audit. It is available only for intact figures and equations with no
-  remaining structural issues.
+- **Request another retry** asks the agent to revisit the extraction.
+- **Source is unclear** requests an attribute assessment and independent
+  audit that records unreadable details as unknown. It is available only
+  for intact figures and equations with no remaining structural issues.
 - **Needs a better PDF** pauses automatic recovery for that copy. Replace
   the attachment in Zotero and export the new PDF.
 - **Source checked** records an attachment check. Rescan in Zotero to
@@ -216,7 +290,7 @@ fridica-scholar review --serve --allow-provider --index-repairs "$BATCH"
 ```
 
 This command runs retries you request in the review window. Adding
-`--auto-retry` also allows Codex to process partials **across the profile**.
+`--auto-retry` also allows the provider to process partials **across the profile**.
 The upload permission applies only to the named batch. Its manifest must
 contain the Scholar paper UUID and DOI for each entry. A local-only export
 needs a new connected scan before it can use this option.
@@ -290,6 +364,34 @@ For multiple or custom profiles, specify the jobs folder.
 ```sh
 fridica-scholar review /path/to/fridica-scholar-jobs
 ```
+
+Every retry, acceptance and correction saves its result as a new job with
+its own copy of the PDF, and the job it worked from stays untouched until
+the new one is published. A review session then removes the copy it
+replaced. It never removes a job that the plugin exported or one that is
+indexed. To clear copies left by earlier sessions, list them first and then
+remove them:
+
+```sh
+fridica-scholar review --prune --dry-run
+fridica-scholar review --prune
+```
+
+A copy counts as replaced only when a newer parse of the same PDF validates
+or that PDF is indexed. The report gives the number of copies as
+`superseded` and their size as `bytes`.
+
+Only a job that a review session labelled as a copy can be removed. The
+label is the `copy_of` entry in its `review-metadata.json`. An export can
+hold that file too, for a separately verified title, so the file alone
+never counts. A job that any batch manifest in the folder names is kept as
+well, and so is every job when a manifest cannot be read. Copies made
+before this label existed are therefore kept.
+
+The list opens only the newest parse of each PDF. A review session
+validates a parse once and again only after its files change. It still
+compares the manifest with its digest on every rebuild, and it checks the
+digest of a page image or PDF whenever it serves or uses one.
 
 ### Check and review each step
 

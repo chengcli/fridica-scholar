@@ -14,17 +14,34 @@ FORMAT = "scholar.review-decision/1"
 def record(folder, key):
     path = folder / f"review-decision-{key}.json"
     if not os.path.lexists(path):
-        return {"version": "0", "decision": "open", "note": ""}
+        return {
+            "version": "0",
+            "decision": "open",
+            "note": "",
+            "queued": False,
+            "ignore": [],
+            "edit": {},
+        }
     data = json.loads(article._read(path, 16384), object_pairs_hook=article._object)
     if (
         data["format"] != FORMAT
         or data["id"] != key
-        or data["decision"] not in ("open", "confirmed", "replace", "retry", "accept")
+        or data["decision"] not in ("open", "confirmed", "replace", "retry", "accept", "approve")
         or not isinstance(data["note"], str)
         or not isinstance(data["version"], str)
     ):
         raise ValueError("Invalid saved decision")
-    return {k: data[k] for k in ("version", "decision", "note")}
+    saved = {k: data[k] for k in ("version", "decision", "note")}
+    ignore, edit = data.get("ignore", []), data.get("edit", {})
+    if (
+        not isinstance(ignore, list)
+        or not all(isinstance(region, str) for region in ignore)
+        or not isinstance(edit, dict)
+        or not all(isinstance(text, str) for text in edit.values())
+    ):
+        raise ValueError("Invalid saved decision")
+    # Set only for a request the review session accepted for processing.
+    return dict(saved, queued=data.get("queued") is True, ignore=ignore, edit=edit)
 
 
 def state(folder, case):
@@ -50,6 +67,8 @@ def state(folder, case):
         item.update(
             group="agent", reason="Request saved. Submit in a provider-enabled review to run it."
         )
+    elif decision == "approve":
+        item.update(group="agent", reason="Accepted by the reviewer. Preparing it for indexing.")
     return item
 
 
@@ -102,6 +121,9 @@ class Case:
             "pdf": f"pdf/{key}" if pdf_hash else None,
             "flags": [],
             "eligible": False,
+            "acceptable": False,
+            "ignorable": False,
+            "blockers": [],
             "group": "agent",
             "reason": "Source check pending. No manual review requested.",
             "readonly": False,
@@ -125,6 +147,7 @@ class Case:
                 "issues": issues,
                 "guidance": guidance,
                 "excerpt": excerpt,
+                "text": None,
                 "image": image,
                 "box": box,
             }
@@ -237,6 +260,8 @@ def article_case(job, source, doc, metadata, link, manifest, *, repaired=False):
         else:
             case.flag("The repair passed validation and is ready for import.", ["repaired"])
         item.update(readonly=True, reason="Repaired and audited. Awaiting indexing.")
+        if review_retry.ACCEPTED in doc["producer"]["tools"]:
+            item["reason"] = "Accepted by the reviewer. Awaiting indexing."
     elif item.get("reimport"):
         item["reason"] = "A page image is missing. A fresh extraction is required."
     elif layers._PENDING in doc["producer"]["tools"]:
@@ -244,8 +269,51 @@ def article_case(job, source, doc, metadata, link, manifest, *, repaired=False):
     else:
         item["eligible"] = review_retry.eligible(doc)
         if review_retry.exhausted(job, case.pdf_hash, manifest, doc):
-            item.update(
-                group="human",
-                reason="Recovery and audit could not resolve all regions. Check the source below.",
+            _present(
+                item,
+                doc,
+                manifest,
+                "Recovery and audit could not resolve all regions. Check the source below.",
             )
+    path = review_retry.attempt(job.parent, case.source, case.pdf_hash)
+    if (
+        item["group"] == "agent"
+        and not repaired
+        and not item.get("reimport")
+        and review_retry.tries(path) >= review_retry.TRIES
+    ):
+        # Nothing automatic is left to run. A paper must not wait where nobody sees it.
+        _present(item, doc, manifest, "Automatic recovery did not finish. Check the source below.")
     return case
+
+
+# What blocks acceptance depends only on the manifest. Work it out once for each.
+_blocked = {}
+
+
+def _present(item, doc, manifest, reason):
+    """Give a reviewer what they need to accept, leave out or correct each flagged region."""
+    if manifest not in _blocked:
+        if len(_blocked) >= 4096:
+            _blocked.clear()
+        blockers = review_retry.blocking(doc)
+        _blocked[manifest] = blockers, review_retry.acceptable(doc, blockers)
+    blockers, acceptable = _blocked[manifest]
+    # Offer the whole text of a flagged paragraph, so a correction replaces all of it.
+    texts = {
+        block["id"]: block["content"]["text"]
+        for page in doc["pages"]
+        for block in page["blocks"]
+        if block["content"]["kind"] == "text"
+        and len(block["content"]["text"]) <= review_retry.MAX_TEXT
+    }
+    for flag in item["flags"]:
+        flag["text"] = texts.get(flag["block"])
+    item.update(
+        group="human",
+        # With blockers, acceptance needs the reviewer to leave those regions out.
+        acceptable=acceptable,
+        ignorable=True,
+        blockers=list(blockers),
+        reason=reason,
+    )

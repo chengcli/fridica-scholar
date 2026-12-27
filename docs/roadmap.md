@@ -92,6 +92,11 @@ paper only after recovery and audit leave unresolved issues. A reviewer
 can request a retry and [enable indexing for one batch](p4/README.md#index-repairs-from-one-batch).
 The companion keeps the original partial for comparison.
 
+PDF parsing can run on [Codex or Claude Code](p4/README.md#choose-the-provider)
+with the same instructions, validation and audit. Compare their partial
+rates and uncertainty on the same reviewed pages before mixing providers
+in a relevance evaluation.
+
 Each collection import has a [live local dashboard](p4/progress.md).
 Once the AWS database is online, connect an authenticated view to the
 versioned snapshots and reconcile indexing with PostgreSQL. Keep local
@@ -110,10 +115,17 @@ and backup recovery have passed their checks.
 
 ### P5 · Trace how a research direction evolved
 
-Extend discovery to older works with resumable, bounded requests. Combine
-confirmed authorships, dated papers and citation links to surface possible
-foundational papers, branches, convergence and gaps in the library. Let a
-reader inspect the evidence for each proposed transition before accepting it.
+**Planned.** Start with [one verified author history](p5/README.md) in the
+existing PostgreSQL library. Measure coverage, confirm a seed paper and
+trace a saved citation across two publication years. Keep the current
+trajectory available while adding a separate view for interpretations.
+
+| Phase | Deliverable |
+| --- | --- |
+| P5.0–1 · Establish the history | Audit coverage and show a reproducible timeline with directed citations using the existing schema. |
+| P5.2 · Fill gaps | Resume bounded searches for older works and references. Explain missing papers and preserve review decisions. |
+| P5.3 · Explain changes | Propose foundations, branches and convergence. Save the evidence, limitations and curator decisions in PostgreSQL. |
+| P5.4–5 · Inspect and deploy | Link to authorized P4 evidence, expose the view in Python, Zotero and MCP, and verify migration and recovery. |
 
 **Acceptance test.** For a curated author history, follow each narrative
 claim back to its supporting papers, identify a deliberately omitted

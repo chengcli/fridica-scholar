@@ -1,4 +1,4 @@
-"""Bounded, independent Codex passes over a verified local article bundle."""
+"""Bounded, independent agent passes over a verified local article bundle."""
 
 import hashlib
 import json
@@ -11,7 +11,6 @@ from . import article, uncertainty
 from .article import (
     _MAX_BYTES,
     _MAX_FILE,
-    ArticleError,
     _document,
     _read,
     _require,
@@ -385,12 +384,14 @@ def _understand(job, doc, data, targets, timeout, cancel, *, trace=None):
             article._attributes(candidate, encoded)
             changes.update(edits)
             doc, data = candidate, encoded
+        except article.ProviderUnavailable:
+            raise
         except _FAILURES:
             # Missing or malformed assessments leave the original issues intact.
             if trace is not None:
                 trace.failed = True
             if cancel is not None and cancel.is_set():
-                raise ArticleError("Codex PDF extraction cancelled") from None
+                raise article._stopped("cancelled") from None
     return doc, data, changes
 
 
@@ -427,12 +428,14 @@ def process(job, timeout, cancel, *, resume, sections_only=False, assess_only=Fa
                 changes.update(new)
                 if trace is not None and len(new) != len(reply["repairs"]):
                     trace.failed = True
+        except article.ProviderUnavailable:
+            raise
         except _FAILURES:
             # No edit from a failed attempt is retained. Try the next independent method.
             if trace is not None:
                 trace.failed = True
             if cancel is not None and cancel.is_set():
-                raise ArticleError("Codex PDF extraction cancelled") from None
+                raise article._stopped("cancelled") from None
 
     candidates = uncertainty.targets(doc)
     if trace is not None:
@@ -462,6 +465,8 @@ def process(job, timeout, cancel, *, resume, sections_only=False, assess_only=Fa
             if edits:
                 report = _pass(job, doc, data, "audit-pdf.md", edits, timeout, cancel)
                 _audit(report, doc, edits, baseline)
+    except article.ProviderUnavailable:
+        raise
     except _FAILURES:
         # No unverifiable repair may survive a failed auditor. Keep the original
         # evidence for retry and mark the document-level failure on page one.
@@ -472,6 +477,7 @@ def process(job, timeout, cancel, *, resume, sections_only=False, assess_only=Fa
         if "tool" not in doc["pages"][0]["issues"] and _PENDING not in tools:
             tools.append(_PENDING)
         _flag(doc["pages"][0], "tool")
-    _require(cancel is None or not cancel.is_set(), "Codex PDF extraction cancelled")
+    if cancel is not None and cancel.is_set():
+        raise article._stopped("cancelled")
     partial = any(p["issues"] for p in doc["pages"])
     return Revision(initial, raw if doc == original else _encode(doc), partial)

@@ -1,16 +1,19 @@
-"""Exercise the article contract with synthetic evidence and an offline Codex double."""
+"""Exercise the article contract with synthetic evidence and offline Codex and Claude doubles."""
 
 import hashlib
+import io
 import json
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from threading import Event
 from unittest.mock import patch
@@ -38,6 +41,10 @@ class ArticleTests(unittest.TestCase):
         self.targets = []
         self.repairs = {}
         self.audit = {}
+        self.envelope = {}
+        self.model, self.effort = "claude-opus-5-6", "medium"
+        self.plant = lambda path: None
+        self.addCleanup(article.select_provider, None)
 
     def save(self, status="complete", data=None):
         data = data if data is not None else json.dumps(self.doc).encode()
@@ -204,6 +211,62 @@ class ArticleTests(unittest.TestCase):
         schema = command[command.index("--output-schema") + 1]
         self.assertEqual(schema, result.replace(".json", ".schema.json"))
         self.assertTrue((cwd / schema).is_file())
+        self.respond(cwd, input, prompt, result)
+
+    def claude(self, command, *, cwd, input, env, stdout, **kwargs):
+        self.assertEqual(command[:4], ["claude", "--print", "--output-format", "json"])
+        for flag in (
+            "--no-session-persistence",
+            "--restricted",
+            "--safe-mode",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+        ):
+            self.assertIn(flag, command)
+        self.assertEqual(command[command.index("--permission-mode") + 1], "dontAsk")
+        tools = command[command.index("--tools") + 1]
+        self.assertEqual(tools, command[command.index("--allowedTools") + 1])
+        self.assertEqual(set(tools.split(",")), {"Bash", "Read", "Write", "Edit", "Glob", "Grep"})
+        settings = json.loads(command[command.index("--settings") + 1])
+        self.assertEqual(
+            settings["sandbox"],
+            {
+                "enabled": True,
+                "autoAllowBashIfSandboxed": True,
+                "allowUnsandboxedCommands": False,
+                "failIfUnavailable": True,
+            },
+        )
+        self.assertTrue(all(settings["permissions"].values()))
+        self.assertEqual(len(settings["permissions"]), 2)
+        self.assertTrue(settings["disableClaudeAiConnectors"])
+        self.assertEqual(command[command.index("--model") + 1], self.model)
+        self.assertEqual(command[command.index("--effort") + 1], self.effort)
+        self.assertTrue(kwargs["check"])
+        self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
+        (prompt,) = cwd.glob("*.md")
+        self.passes.append(prompt.name)
+        self.assertEqual(input, prompt.read_bytes())
+        self.assertTrue(set(env) <= {"PATH", "HOME", "USER", "LOGNAME", "CLAUDE_CONFIG_DIR"})
+        self.assertEqual((cwd / "input.pdf").read_bytes(), self.source.read_bytes())
+        schema = json.loads(command[command.index("--json-schema") + 1])
+        (name,) = (
+            p.name for p in cwd.glob("*.schema.json") if json.loads(p.read_bytes()) == schema
+        )
+        result = name.replace(".schema.json", ".json")
+        self.respond(cwd, input, prompt, result)
+        # Claude returns the object in its envelope. The CLI also leaves a state folder.
+        reply = json.loads((cwd / result).read_bytes())
+        (cwd / result).unlink()
+        (cwd / ".claude").mkdir()
+        (cwd / ".claude/.cc-writes").write_text("state")
+        envelope = {"type": "result", "subtype": "success", "is_error": False}
+        envelope.update(result=json.dumps(reply), structured_output=reply)
+        envelope.update(self.envelope)
+        self.plant(cwd / result)
+        stdout.write(json.dumps(envelope).encode())
+
+    def respond(self, cwd, input, prompt, result):
         if prompt.name == "parse-pdf.md":
             self.assertEqual(result, "receipt.json")
             self.assertIn(b"scholar.article/1", input)
@@ -272,6 +335,247 @@ class ArticleTests(unittest.TestCase):
             self.assertFalse(any(p.exists() for p in workspaces))
         self.assertEqual({p.name for p in self.output.iterdir()}, {"receipt.json", "out"})
         self.assertEqual(validate_bundle(self.output, source=self.source), self.doc)
+
+    def test_claude_runs_sandboxed_and_saves_only_the_checked_reply(self):
+        self.assertEqual(article.select_provider("claude"), "claude")
+        secrets = {"SCHOLAR_TOKEN": "private", "ANTHROPIC_API_KEY": "private", "USER": "reader"}
+        with (
+            patch.dict(os.environ, secrets),
+            patch("fridica_scholar.article.subprocess.run", side_effect=self.claude) as run,
+        ):
+            with self.assertRaisesRegex(ArticleError, "permission.*Claude"):
+                parse_pdf(self.source, self.output)
+            run.assert_not_called()
+            self.assertEqual(parse_pdf(self.source, self.output, allow_provider=True), self.doc)
+            self.assertEqual(self.passes, ["parse-pdf.md", "audit-pdf.md"])
+            self.assertEqual(run.call_args.kwargs["env"]["USER"], "reader")
+            workspaces = {call.kwargs["cwd"] for call in run.call_args_list}
+            self.assertEqual(len(workspaces), 2)
+            self.assertFalse(any(p.exists() for p in workspaces))
+        self.assertEqual({p.name for p in self.output.iterdir()}, {"receipt.json", "out"})
+        self.assertEqual(validate_bundle(self.output, source=self.source), self.doc)
+
+    def test_claude_recovery_layers_match_codex(self):
+        article.select_provider("claude")
+        self.repairs["recover-text.md"] = [self.damaged_equation()]
+        with patch.object(subprocess, "run", side_effect=self.claude):
+            parsed = parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertEqual(self.passes, ["parse-pdf.md", "recover-text.md", "audit-pdf.md"])
+        self.assertEqual(self.targets, [["p1b4"]])
+        self.assertEqual(list(self.changes), ["p1b4"])
+        self.assertEqual(parsed["pages"][0]["state"], "ok")
+
+    def test_claude_failed_or_malformed_reply_is_never_admitted(self):
+        article.select_provider("claude")
+        for envelope in (
+            {"is_error": True},
+            {"is_error": None},
+            {"structured_output": None},
+            {"structured_output": ["complete"]},
+        ):
+            self.envelope = envelope
+            with (
+                self.subTest(envelope=envelope),
+                patch("fridica_scholar.article.subprocess.run", side_effect=self.claude) as run,
+                self.assertRaisesRegex(ArticleError, "Claude PDF extraction failed"),
+            ):
+                parse_pdf(self.source, self.output, allow_provider=True)
+            self.assertFalse(run.call_args.kwargs["cwd"].exists())
+            self.assertFalse(self.output.exists())
+        for reply in (b"", b"not JSON", b"[]", b'"complete"'):
+            with (
+                self.subTest(reply=reply),
+                patch(
+                    "fridica_scholar.article.subprocess.run",
+                    side_effect=lambda *a, stdout, reply=reply, **k: stdout.write(reply),
+                ),
+                self.assertRaisesRegex(ArticleError, "Claude PDF extraction failed"),
+            ):
+                parse_pdf(self.source, self.output, allow_provider=True)
+            self.assertFalse(self.output.exists())
+        for exc, error in (
+            (subprocess.TimeoutExpired("claude", 1), "Claude PDF extraction timed out"),
+            (subprocess.CalledProcessError(1, "claude"), "Claude PDF extraction failed"),
+            (FileNotFoundError(), "Could not start the Claude CLI"),
+        ):
+            with (
+                self.subTest(exception=exc),
+                patch("fridica_scholar.article.subprocess.run", side_effect=exc),
+                self.assertRaisesRegex(ArticleError, error),
+            ):
+                parse_pdf(self.source, self.output, allow_provider=True)
+            self.assertFalse(self.output.exists())
+
+    def test_provider_outage_is_named_and_other_output_stays_unread(self):
+        article.select_provider("claude")
+        limit = "You've hit your 5-hour limit · resets 11:40am"
+        for envelope, error, message in (
+            ({"is_error": True, "result": limit}, article.ProviderUnavailable, limit),
+            (
+                {"is_error": True, "result": "Not logged in · Please run /login\n" + "x" * 300},
+                article.ProviderUnavailable,
+                "^Claude is unavailable: Not logged in · Please run /login x{166}$",
+            ),
+            # Only the CLI's own error is read. A reply can quote the article.
+            ({"is_error": True, "result": "private text"}, article.ProviderFailure, "failed$"),
+            ({"is_error": True, "result": ["usage limit"]}, article.ProviderFailure, "failed$"),
+            (
+                {"structured_output": None, "result": "private text on a rate limit"},
+                article.ProviderFailure,
+                "failed$",
+            ),
+        ):
+            self.envelope = envelope
+            with (
+                self.subTest(envelope=envelope),
+                patch("fridica_scholar.article.subprocess.run", side_effect=self.claude),
+                self.assertRaisesRegex(error, message),
+            ):
+                parse_pdf(self.source, self.output, allow_provider=True)
+            self.assertFalse(self.output.exists())
+
+        article.select_provider("codex")
+        transcript = "user\nprivate text on a usage limit\n"
+        for tail, error, message in (
+            (
+                "ERROR: You\u2019ve hit your usage limit. Try again at Jan 2nd.\n",
+                article.ProviderUnavailable,
+                "^Codex is unavailable: You\u2019ve hit your usage limit. Try again at Jan 2nd.$",
+            ),
+            ("ERROR: stream ended early\n", article.ProviderFailure, "^Codex PDF extraction failed$"),
+            ("ERROR: usage limit\ncodex\nprivate\n", article.ProviderFailure, "failed$"),
+            ("", article.ProviderFailure, "failed$"),
+        ):
+
+            def refuse(command, *, stderr, stdout, tail=tail, **kwargs):
+                self.assertEqual(stdout, subprocess.DEVNULL)
+                stderr.write((transcript * 400 + tail).encode())
+                raise subprocess.CalledProcessError(1, "codex")
+
+            with (
+                self.subTest(tail=tail),
+                patch("fridica_scholar.article.subprocess.run", side_effect=refuse),
+                self.assertRaisesRegex(error, message),
+            ):
+                parse_pdf(self.source, self.output, allow_provider=True)
+            self.assertFalse(self.output.exists())
+
+    def test_outage_during_recovery_ends_the_parse_instead_of_saving_a_partial(self):
+        outage = article.ProviderUnavailable("Codex is unavailable: usage limit")
+        with (
+            patch("fridica_scholar.article.subprocess.run", side_effect=self.codex),
+            patch.object(layers, "_pass", side_effect=outage),
+            self.assertRaises(article.ProviderUnavailable),
+        ):
+            parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertFalse(self.output.exists())
+        self.repairs["recover-text.md"] = [self.damaged_equation()]
+        passes = layers._pass
+
+        def limited(job, doc, data, prompt, *args):
+            if prompt == "audit-pdf.md":
+                raise outage
+            return passes(job, doc, data, prompt, *args)
+
+        with (
+            patch("fridica_scholar.article.subprocess.run", side_effect=self.codex),
+            patch.object(layers, "_pass", side_effect=limited),
+            self.assertRaises(article.ProviderUnavailable),
+        ):
+            parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertFalse(self.output.exists())
+
+    def test_claude_reply_never_follows_a_planted_link(self):
+        article.select_provider("claude")
+        external = self.job.parent / "external"
+        external.write_bytes(b"private")
+        self.plant = lambda path: path.symlink_to(external)
+        with patch("fridica_scholar.article.subprocess.run", side_effect=self.claude):
+            self.assertEqual(parse_pdf(self.source, self.output, allow_provider=True), self.doc)
+        self.assertEqual(external.read_bytes(), b"private")
+        self.plant = lambda path: path.mkdir()
+        with (
+            patch("fridica_scholar.article.subprocess.run", side_effect=self.claude),
+            self.assertRaisesRegex(ArticleError, "Claude PDF extraction failed"),
+        ):
+            parse_pdf(self.source, self.job.parent / "second", allow_provider=True)
+        self.assertFalse((self.job.parent / "second").exists())
+
+    def test_provider_selection(self):
+        self.assertEqual(article.select_provider(None), "codex")
+        with patch.dict(os.environ, {"SCHOLAR_PDF_PROVIDER": " Claude "}):
+            self.assertEqual(article.provider_label(), "Claude")
+            self.assertEqual(article.select_provider("codex"), "codex")
+            self.assertEqual(article.select_provider(None), "claude")
+        for name in ("gemini", "Claude", ""):
+            with self.subTest(name=name), self.assertRaisesRegex(ArticleError, "Unknown PDF"):
+                article.select_provider(name)
+        with (
+            patch.dict(os.environ, {"SCHOLAR_PDF_PROVIDER": "gemini"}),
+            patch("fridica_scholar.article.subprocess.run") as run,
+            self.assertRaisesRegex(ArticleError, "Unknown PDF provider"),
+        ):
+            parse_pdf(self.source, self.output, allow_provider=True)
+        run.assert_not_called()
+        self.assertEqual(article.provider_label(), "Codex")
+
+    def test_cli_selects_claude_and_its_model(self):
+        from fridica_scholar import semantic
+
+        self.model, self.effort = "claude-sonnet-5-6", "high"
+        args = ["parse", str(self.source), str(self.output), "--allow-provider"]
+        choice = {"SCHOLAR_CLAUDE_MODEL": self.model, "SCHOLAR_CLAUDE_EFFORT": " high "}
+        with (
+            patch.dict(os.environ, choice),
+            patch("fridica_scholar.article.subprocess.run", side_effect=self.claude),
+            redirect_stdout(io.StringIO()) as out,
+        ):
+            self.assertEqual(semantic.main([*args, "--provider", "claude"]), 0)
+        self.assertEqual(json.loads(out.getvalue())["page_count"], 1)
+        self.assertEqual(self.passes, ["parse-pdf.md", "audit-pdf.md"])
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as err:
+            semantic.main([*args, "--provider", "gemini"])
+        self.assertEqual(err.exception.code, 2)
+        article.select_provider("claude")
+        for variable, value in (
+            ("SCHOLAR_CLAUDE_EFFORT", "extreme"),
+            ("SCHOLAR_CLAUDE_MODEL", "--dangerously-skip-permissions"),
+        ):
+            with (
+                self.subTest(variable=variable),
+                patch.dict(os.environ, {variable: value}),
+                patch("fridica_scholar.article.subprocess.run") as run,
+                self.assertRaisesRegex(ArticleError, f"Invalid {variable}"),
+            ):
+                parse_pdf(self.source, self.job.parent / "invalid", allow_provider=True)
+            run.assert_not_called()
+
+    @unittest.skipUnless(os.name == "posix", "requires an executable script")
+    def test_batch_claude_reply_larger_than_a_pipe_is_captured(self):
+        article.select_provider("claude")
+        fake = self.job.parent / "bin/claude"
+        fake.parent.mkdir()
+        fake.write_text(f"""#!{sys.executable} -I
+import json, os, sys
+from pathlib import Path
+assert sys.stdin.buffer.read() == Path("parse-pdf.md").read_bytes()
+assert "SCHOLAR_TOKEN" not in os.environ
+os.mkdir(".claude")
+reply = {{"status": "complete", "padding": "x" * 300000}}
+json.dump({{"is_error": False, "structured_output": reply}}, sys.stdout)
+""")
+        fake.chmod(0o700)
+        with (
+            patch.dict(os.environ, PATH=str(fake.parent), SCHOLAR_TOKEN="private"),
+            article._stage_pdf(
+                self.source, self.output, allow_provider=True, expected_sha256=None
+            ) as staged,
+        ):
+            article._execute(staged.job, 10, cancel=Event())
+            reply = json.loads((staged.job / "receipt.json").read_bytes())
+            self.assertEqual((reply["status"], len(reply["padding"])), ("complete", 300000))
+            self.assertFalse((staged.job / ".claude").exists())
+            self.assertEqual(stat.S_IMODE((staged.job / "receipt.json").stat().st_mode), 0o600)
 
     def repair(self, index):
         block = self.blocks[index]
@@ -1019,7 +1323,7 @@ class ArticleTests(unittest.TestCase):
             patch.object(subprocess, "Popen") as start,
             self.assertRaisesRegex(ArticleError, "cancelled"),
         ):
-            article._run_codex(self.job, 1800, cancel=cancel)
+            article._run_provider(self.job, 1800, cancel=cancel)
         start.assert_not_called()
 
     @unittest.skipUnless(os.name == "posix", "requires POSIX process groups")
@@ -1034,7 +1338,7 @@ class ArticleTests(unittest.TestCase):
             process = launch.return_value.__enter__.return_value
             process.poll.return_value = None
             with self.assertRaisesRegex(ArticleError, "timed out"):
-                article._run_codex(staged.job, 0, cancel=Event())
+                article._run_provider(staged.job, 0, cancel=Event())
             self.assertTrue(launch.call_args.kwargs["start_new_session"])
             kill.assert_called_once_with(process.pid, signal.SIGKILL)
         self.assertFalse(staged.job.exists())
@@ -1070,7 +1374,7 @@ os.wait()
             ThreadPoolExecutor(max_workers=1) as pool,
         ):
             ready = staged.job / "ready"
-            future = pool.submit(article._run_codex, staged.job, 10, cancel=cancel)
+            future = pool.submit(article._run_provider, staged.job, 10, cancel=cancel)
             deadline = time.monotonic() + 5
             try:
                 while not ready.exists() and not future.done() and time.monotonic() < deadline:

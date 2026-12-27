@@ -10,9 +10,9 @@ and find joint publications without changing Zotero collections.
 Read the [v0.6.0 release notes](docs/v0.6.0.md) for setup and upgrade
 instructions or see the [project roadmap](docs/roadmap.md) for planned work.
 This checkout also includes an opt-in [whole-article search pilot](docs/p4/README.md).
-Export selected PDFs from Zotero, parse them with Codex CLI or another
-producer, and index text, equations, figures, tables and layout with a
-local model. The private server stores accepted articles and vectors in
+Export selected PDFs from Zotero, parse them with Codex CLI,
+[Claude Code](docs/p4/README.md#choose-the-provider) or another producer,
+and index text, equations, figures, tables and layout with a local model. The private server stores accepted articles and vectors in
 PostgreSQL. Ordinary metadata sync continues to exclude PDFs.
 
 After [setting up the plugin and content access](plugins/zotero/README.md#export-selected-pdfs),
@@ -26,7 +26,7 @@ checked PDFs** to save the metadata and DOI in Scholar. Zotero's DOI
 field stays unchanged. Papers without a DOI can still sync metadata.
 
 For one pending job, run `fridica-scholar import --allow-provider` if Codex
-may process it. For [a collection](plugins/zotero/README.md#batch-export-a-collection),
+may process it. Add `--provider claude` to send it to Claude Code instead. For [a collection](plugins/zotero/README.md#batch-export-a-collection),
 use `fridica-scholar import --batch "$BATCH" --allow-provider`. The plugin adds
 `Indexed` to the parent after the database confirms the embedding. Use
 `fridica-scholar semantic-search` for indexed papers and `fridica-scholar search`

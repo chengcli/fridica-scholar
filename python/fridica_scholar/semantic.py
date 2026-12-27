@@ -43,7 +43,7 @@ COMMANDS = {
     "import": "Parse, upload and track a Zotero job or an exported batch",
     "review": "Rebuild the private Zotero review report or start an interactive local review",
     "check-zotero": "Check a local Zotero export without uploading",
-    "parse": "Extract, repair and independently audit a local PDF with Codex CLI",
+    "parse": "Extract, repair and independently audit a local PDF with Codex or Claude Code CLI",
     "repair": "Retry unresolved blocks and audit a partial bundle in a new directory",
     "validate": "Check a local article bundle",
     "upload": "Send a validated article to Scholar",
@@ -491,7 +491,9 @@ def _batch_jobs(path):
 
 def _check_parse_source(args, job, source, digest):
     if not args.allow_provider:
-        raise ValueError("Use --allow-provider to permit Codex to process the PDF")
+        raise ValueError(
+            f"Use --allow-provider to permit {article.provider_label()} to process the PDF"
+        )
     if not source["library"].startswith("local/"):
         with zotero.record_pdf_warning(_managed_job(job)):
             zotero.check_source(source, job / "input.pdf", expected_sha256=digest, require_doi=True)
@@ -570,6 +572,9 @@ def _batch_item(args, job, entry):
 
 _BATCH_ERRORS = (OSError, HTTPException, RuntimeError, ValueError, KeyError, TypeError)
 _PARSER_SLOTS = 4
+# This many requests abandoned in a row means the agent CLI is down, whatever it printed.
+_OUTAGE_STREAK = 2 * _PARSER_SLOTS
+_UNAVAILABLE = "provider_unavailable"
 _INDEXING_SLOTS = 2
 
 
@@ -606,13 +611,16 @@ def _batch_errors(row):
         yield
     except zotero.MissingDOI:
         row.update(status="skipped", reason="missing_publication_doi")
+    except article.ProviderUnavailable:
+        # Nothing is wrong with this paper. The next run parses it.
+        row.update(status="skipped", reason=_UNAVAILABLE)
     except _BATCH_ERRORS as exc:
         row.update(status="failed", error=str(exc))
 
 
 @contextmanager
 def _batch_signals():
-    # Codex processes run in separate POSIX sessions. Give the batch
+    # Agent CLI processes run in separate POSIX sessions. Give the batch
     # the same chance to stop them on termination as on a keyboard interrupt.
     def terminate(signum, _frame):
         raise SystemExit(128 + signum)
@@ -633,6 +641,8 @@ def _import_batch(args):
     parsing = {}
     pending = {}
     cancel = Event()
+    halted = []
+    streak = 0
 
     def collect_indexed():
         done, _ = wait(pending, return_when=FIRST_COMPLETED)
@@ -669,17 +679,32 @@ def _import_batch(args):
                 collect_indexed()
             if done & parsing.keys():
                 break
+        nonlocal streak
         for future in done & parsing.keys():
             job, entry, row, stage, workspace = parsing.pop(future)
+            problem = future.exception()
+            streak = streak + 1 if isinstance(problem, article.ProviderFailure) else 0
             with _batch_errors(row):
                 try:
                     doc = stage.publish(future.result())
                 finally:
                     workspace.close()
                 submit_indexing(job, entry, row, doc)
-            dashboard.result(job, row)
+            if isinstance(problem, article.ProviderUnavailable):
+                halt(str(problem))
+            elif streak == _OUTAGE_STREAK:
+                halt(f"{article.provider_label()} gave up on {streak} papers in a row")
+            if row.get("reason") != _UNAVAILABLE:
+                dashboard.result(job, row)
 
-    # Parser threads run Codex and check its JSON and PNG evidence. All PyMuPDF
+    def halt(reason):
+        # Papers already with the agent may still finish. No new paper is sent.
+        if not halted:
+            halted.append(reason)
+            dashboard.halted = True
+            print(f"{reason}. The import stops here.", file=sys.stderr, flush=True)
+
+    # Parser threads run the agent CLI and check its JSON and PNG evidence. All PyMuPDF
     # inspection, publication and upload validation stay on the calling thread.
     # On interruption both pools must exit before their workspaces disappear.
     with (
@@ -692,13 +717,16 @@ def _import_batch(args):
     ):
         try:
             for index, (job, entry) in enumerate(jobs.items(), 1):
-                if len(parsing) == _PARSER_SLOTS:
+                if len(parsing) == _PARSER_SLOTS and not halted:
                     collect_parsed()
                 row = {"job": job.name, "key": entry["source"]["key"]}
                 rows.append(row)
                 print(f"[{index}/{len(jobs)}] {row['key']}", file=sys.stderr, flush=True)
                 with _batch_errors(row):
                     row.update(_batch_item(args, job, entry))
+                    if row["status"] == "parse" and halted:
+                        # Saved parses still upload. Only new extractions wait for the next run.
+                        raise article.ProviderUnavailable(halted[0])
                     if row["status"] == "parse":
                         dashboard.update(job, "parsing")
                         _check_parse_source(args, job, entry["source"], entry["sha256"])
@@ -712,12 +740,13 @@ def _import_batch(args):
                             )
                         )
                         future = parsers.submit(
-                            article._run_codex, stage.job, article._PARSE_TIMEOUT, cancel=cancel
+                            article._run_provider, stage.job, article._PARSE_TIMEOUT, cancel=cancel
                         )
                         parsing[future] = job, entry, row, stage, workspace
                     elif row["status"] in ("upload", "queued"):
                         submit_indexing(job, entry, row)
-                dashboard.result(job, row)
+                if row.get("reason") != _UNAVAILABLE:
+                    dashboard.result(job, row)
             while parsing:
                 collect_parsed()
             while pending:
@@ -736,6 +765,9 @@ def _import_batch(args):
     }
     for row in rows:
         summary[row["status"]] += 1
+    if halted:
+        # Running the same batch again continues with the papers left out here.
+        summary["stopped"] = halted[0]
     return summary
 
 
@@ -749,6 +781,8 @@ def _run(args):
                 allow_provider=args.allow_provider, auto_retry=args.auto_retry,
                 index_repairs=args.index_repairs,
             )
+        if args.prune:
+            return review.prune(args.folder, _review_job, dry_run=args.dry_run)
         return review.write(args.folder, _review_job)
     if args.command == "check-zotero":
         return zotero.check_source(_source(args.source), args.pdf)
@@ -845,11 +879,18 @@ def main(argv=None) -> int:
     )
     sub["review"].add_argument(
         "--auto-retry", action="store_true",
-        help="Run one automatic recovery cycle per pending PDF with --serve --allow-provider",
+        help="Run automatic recovery for pending PDFs with --serve --allow-provider",
     )
     sub["review"].add_argument(
         "--index-repairs", type=Path, metavar="BATCH",
         help="Upload new audited repairs matching this Zotero batch and check embedding status",
+    )
+    sub["review"].add_argument(
+        "--prune", action="store_true",
+        help="Remove review copies that a newer parse of the same PDF has replaced",
+    )
+    sub["review"].add_argument(
+        "--dry-run", action="store_true", help="With --prune, report what would be removed"
     )
     ingest = sub["import"]
     target = ingest.add_mutually_exclusive_group()
@@ -881,7 +922,12 @@ def main(argv=None) -> int:
         command.add_argument(
             "--allow-provider",
             action="store_true",
-            help="Permit the Codex provider to receive article content",
+            help="Permit the selected provider to receive article content",
+        )
+        command.add_argument(
+            "--provider",
+            choices=sorted(article._PROVIDERS),
+            help="Agent CLI that parses PDFs. Defaults to SCHOLAR_PDF_PROVIDER, then codex",
         )
     check = sub["check-zotero"]
     check.add_argument("--source", type=Path, required=True, help="Exported source.json")
@@ -943,14 +989,20 @@ def main(argv=None) -> int:
         parser.error("review --index-repairs requires --serve --allow-provider")
     if args.command == "review" and args.allow_provider and not args.serve:
         parser.error("review --allow-provider requires --serve")
+    if args.command == "review" and args.prune and args.serve:
+        parser.error("review --prune cannot be combined with --serve")
+    if args.command == "review" and args.dry_run and not args.prune:
+        parser.error("review --dry-run requires --prune")
     if args.command == "import" and args.wait < 0:
         parser.error("--wait must be nonnegative")
     if args.command == "import" and args.dry_run and not args.batch:
         parser.error("--dry-run requires --batch")
     try:
+        if getattr(args, "provider", None):
+            article.select_provider(args.provider)
         result = _run(args)
         print(json.dumps(result, allow_nan=False))
-        if args.command == "import" and args.batch and result["failed"]:
+        if args.command == "import" and args.batch and (result["failed"] or "stopped" in result):
             return 1
         return 0
     except KeyboardInterrupt:
