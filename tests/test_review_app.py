@@ -21,13 +21,13 @@ class ReviewAppTests(unittest.TestCase):
         self.folder = Path(tmp.name) / zotero.JOBS
         self.job = self.folder / f"scholar-{uuid4()}"
         self.job.mkdir(parents=True)
-        source = dict(
-            manager="zotero",
-            library="users/42",
-            key="PARENT23",
-            attachment_key="ATTACH23",
-            version=1,
-        )
+        source = {
+            "manager": "zotero",
+            "library": "users/42",
+            "key": "PARENT23",
+            "attachment_key": "ATTACH23",
+            "version": 1,
+        }
         (self.job / "source.json").write_text(json.dumps(source))
         pdf = self.job / "input.pdf"
         shutil.copyfile(EXAMPLE / "input.pdf", pdf)
@@ -41,12 +41,12 @@ class ReviewAppTests(unittest.TestCase):
         page["blocks"][4]["issues"] = [issue]
         raw = json.dumps(self.doc).encode()
         (self.bundle / "out/document.json").write_bytes(raw)
-        receipt = dict(
-            status="partial",
-            errors=["page"],
-            page_count=1,
-            manifest_sha256=hashlib.sha256(raw).hexdigest(),
-        )
+        receipt = {
+            "status": "partial",
+            "errors": ["page"],
+            "page_count": 1,
+            "manifest_sha256": hashlib.sha256(raw).hexdigest(),
+        }
         (self.bundle / "receipt.json").write_text(json.dumps(receipt))
 
     def load(self, **options):
@@ -56,7 +56,7 @@ class ReviewAppTests(unittest.TestCase):
         return item
 
     def decide(self, item, decision, note=""):
-        data = dict(id=item["id"], version=item["version"], decision=decision, note=note)
+        data = {"id": item["id"], "version": item["version"], "decision": decision, "note": note}
         return self.app.post("/decision", data)["item"]
 
     def test_local_note_survives_restart_and_rejects_stale_form_or_revision(self):
@@ -136,13 +136,13 @@ class ReviewAppTests(unittest.TestCase):
         scan = self.folder / "pdf-scan-users-42-PARENT24.json"
         scan.write_text(
             json.dumps(
-                dict(
-                    format="scholar.pdf-scan/1",
-                    library="users/42",
-                    key="PARENT24",
-                    title="Another paper",
-                    warnings=[dict(kind="mismatch")],
-                )
+                {
+                    "format": "scholar.pdf-scan/1",
+                    "library": "users/42",
+                    "key": "PARENT24",
+                    "title": "Another paper",
+                    "warnings": [{"kind": "mismatch"}],
+                }
             )
         )
         self.app.rebuild()
@@ -158,13 +158,13 @@ class ReviewAppTests(unittest.TestCase):
         self.load(allow_provider=True, auto_retry=True)
         task = self.app._next()
         self.assertIsNone(self.app._next())
-        audit = dict(
-            source_sha256=self.doc["source_sha256"],
-            checked_pages=[1],
-            checked_repairs=[],
-            verdict="review",
-            findings=[dict(page=1, block_id="p1b5", issue="visual")],
-        )
+        audit = {
+            "source_sha256": self.doc["source_sha256"],
+            "checked_pages": [1],
+            "checked_repairs": [],
+            "verdict": "review",
+            "findings": [{"page": 1, "block_id": "p1b5", "issue": "visual"}],
+        }
         replies = [{"repairs": []}] * 3 + [{"assessments": []}, audit]
         with (
             patch.object(zotero, "check_source"),
@@ -186,16 +186,22 @@ class ReviewAppTests(unittest.TestCase):
         item = self.load(allow_provider=True)
         self.assertTrue(item["eligible"])
         self.decide(item, "accept")
-        attr = dict(name="interpretation", status="unknown", value=None, sources=[], reason="Faded")
+        attr = {
+            "name": "interpretation",
+            "status": "unknown",
+            "value": None,
+            "sources": [],
+            "reason": "Faded",
+        }
         replies = [
             {"assessments": [{"block_id": "p1b5", "attributes": [attr]}]},
-            dict(
-                source_sha256=self.doc["source_sha256"],
-                checked_pages=[1],
-                checked_repairs=["p1b5"],
-                verdict="pass",
-                findings=[],
-            ),
+            {
+                "source_sha256": self.doc["source_sha256"],
+                "checked_pages": [1],
+                "checked_repairs": ["p1b5"],
+                "verdict": "pass",
+                "findings": [],
+            },
         ]
         with patch.object(layers, "_pass", side_effect=replies):
             self.app._recover(*self.app._next())

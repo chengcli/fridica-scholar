@@ -86,7 +86,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self.send_error(404)
         except (ValueError, RecursionError):
             return self.send_error(400)
-        except Exception:
+        except Exception:  # noqa: BLE001
+            # The default HTTP server logs uncaught errors with private request details.
             return self.send_error(500)
         self._send(200, *response)
 

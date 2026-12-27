@@ -82,12 +82,12 @@ class App:
             if path == "/items":
                 items = [self._item(c) for c in self.cases.values()]
                 items.sort(key=lambda i: i["title"].casefold())
-                data = dict(
-                    items=items,
-                    refreshing=self.refreshing or (self.refresh and not self.active),
-                    can_retry=self.provider,
-                    error=self.error,
-                )
+                data = {
+                    "items": items,
+                    "refreshing": self.refreshing or (self.refresh and not self.active),
+                    "can_retry": self.provider,
+                    "error": self.error,
+                }
                 return "application/json", json.dumps(data, allow_nan=False).encode()
             parts = path.split("/")
             if len(parts) == 3 and parts[1] == "pdf":
@@ -181,7 +181,7 @@ class App:
             with progress._lock(self.folder):
                 if os.path.lexists(path):
                     return None
-                zotero._write_json(path, dict(id=case.key, manifest=case.manifest))
+                zotero._write_json(path, {"id": case.key, "manifest": case.manifest})
         return review_retry.run(
             case.job,
             case.source,
@@ -215,7 +215,7 @@ class App:
             try:
                 if not task or self._recover(*task):
                     self.rebuild()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 # Keep other papers usable. Never log provider output or paper identifiers.
                 print(
                     f"Review worker could not finish ({type(exc).__name__}).",

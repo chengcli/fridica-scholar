@@ -14,7 +14,7 @@ FORMAT = "scholar.review-decision/1"
 def record(folder, key):
     path = folder / f"review-decision-{key}.json"
     if not os.path.lexists(path):
-        return dict(version="0", decision="open", note="")
+        return {"version": "0", "decision": "open", "note": ""}
     data = json.loads(article._read(path, 16384), object_pairs_hook=article._object)
     if (
         data["format"] != FORMAT
@@ -94,18 +94,18 @@ class Case:
         # Keep decisions local to this exact scan or export and its content revision.
         identity = [job.name, source, revision, pdf_hash]
         key = _digest(json.dumps(identity, sort_keys=True).encode())
-        item = dict(
-            id=key,
-            title=metadata[0],
-            doi=metadata[1],
-            zotero=zotero_link,
-            pdf=f"pdf/{key}" if pdf_hash else None,
-            flags=[],
-            eligible=False,
-            group="agent",
-            reason="Source check pending. No manual review requested.",
-            readonly=False,
-        )
+        item = {
+            "id": key,
+            "title": metadata[0],
+            "doi": metadata[1],
+            "zotero": zotero_link,
+            "pdf": f"pdf/{key}" if pdf_hash else None,
+            "flags": [],
+            "eligible": False,
+            "group": "agent",
+            "reason": "Source check pending. No manual review requested.",
+            "readonly": False,
+        }
         return cls(key, job, source, item, pdf_hash=pdf_hash)
 
     def flag(self, guidance, issues, *, page=None, block=None, excerpt=""):
@@ -118,16 +118,16 @@ class Case:
                 dims = [page["width_pt"], page["height_pt"]] * 2
                 box = [x / d for x, d in zip(block["bbox_pt"], dims)]
         self.item["flags"].append(
-            dict(
-                page=number,
-                block=block["id"] if block else "",
-                kind=block["content"]["kind"] if block else ("page" if page else "source"),
-                issues=issues,
-                guidance=guidance,
-                excerpt=excerpt,
-                image=image,
-                box=box,
-            )
+            {
+                "page": number,
+                "block": block["id"] if block else "",
+                "kind": block["content"]["kind"] if block else ("page" if page else "source"),
+                "issues": issues,
+                "guidance": guidance,
+                "excerpt": excerpt,
+                "image": image,
+                "box": box,
+            }
         )
 
     def file(self, number=None):

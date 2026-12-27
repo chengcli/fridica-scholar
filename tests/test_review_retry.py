@@ -22,13 +22,13 @@ class ReviewRetryTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.job = Path(tmp.name) / zotero.JOBS / f"scholar-{uuid4()}"
         self.job.mkdir(parents=True)
-        self.source = dict(
-            manager="zotero",
-            library="users/42",
-            key="PARENT23",
-            attachment_key="ATTACH23",
-            version=1,
-        )
+        self.source = {
+            "manager": "zotero",
+            "library": "users/42",
+            "key": "PARENT23",
+            "attachment_key": "ATTACH23",
+            "version": 1,
+        }
         (self.job / "source.json").write_text(json.dumps(self.source))
         pdf = self.job / "input.pdf"
         shutil.copyfile(EXAMPLE / "input.pdf", pdf)
@@ -39,22 +39,22 @@ class ReviewRetryTests(unittest.TestCase):
         self.page["blocks"][4]["issues"] = ["visual"]
         raw = json.dumps(self.doc).encode()
         (bundle / "out/document.json").write_bytes(raw)
-        receipt = dict(
-            status="partial",
-            errors=["page"],
-            page_count=1,
-            manifest_sha256=hashlib.sha256(raw).hexdigest(),
-        )
+        receipt = {
+            "status": "partial",
+            "errors": ["page"],
+            "page_count": 1,
+            "manifest_sha256": hashlib.sha256(raw).hexdigest(),
+        }
         (bundle / "receipt.json").write_text(json.dumps(receipt))
-        self.args = dict(
-            job=self.job,
-            source=self.source,
-            source_sha256=self.doc["source_sha256"],
-            manifest_sha256=receipt["manifest_sha256"],
-            accept=True,
-            allow_provider=True,
-            still_current=lambda: True,
-        )
+        self.args = {
+            "job": self.job,
+            "source": self.source,
+            "source_sha256": self.doc["source_sha256"],
+            "manifest_sha256": receipt["manifest_sha256"],
+            "accept": True,
+            "allow_provider": True,
+            "still_current": lambda: True,
+        }
 
     def test_assessment_requires_only_interpretation_issues(self):
         self.assertTrue(review_retry.eligible(self.doc))
@@ -71,22 +71,22 @@ class ReviewRetryTests(unittest.TestCase):
         self.assertFalse(review_retry.eligible(self.doc))
 
     def test_accept_assesses_and_audits_in_a_new_job(self):
-        attr = dict(
-            name="interpretation",
-            status="unknown",
-            value=None,
-            sources=[],
-            reason="No reliable interpretation.",
-        )
+        attr = {
+            "name": "interpretation",
+            "status": "unknown",
+            "value": None,
+            "sources": [],
+            "reason": "No reliable interpretation.",
+        }
         replies = [
             {"assessments": [{"block_id": "p1b5", "attributes": [attr]}]},
-            dict(
-                source_sha256=self.doc["source_sha256"],
-                checked_pages=[1],
-                checked_repairs=["p1b5"],
-                verdict="pass",
-                findings=[],
-            ),
+            {
+                "source_sha256": self.doc["source_sha256"],
+                "checked_pages": [1],
+                "checked_repairs": ["p1b5"],
+                "verdict": "pass",
+                "findings": [],
+            },
         ]
         with patch.object(layers, "_pass", side_effect=replies) as provider:
             fresh = review_retry.run(**self.args)
@@ -116,28 +116,28 @@ class ReviewRetryTests(unittest.TestCase):
             if prompt == "understand.md":
                 return {"assessments": []}
             self.assertEqual(prompt, "audit-pdf.md")
-            return dict(
-                source_sha256=doc["source_sha256"],
-                checked_pages=[1],
-                checked_repairs=[],
-                verdict="review",
-                findings=[
-                    dict(page=1, block_id=block, issue=issue)
+            return {
+                "source_sha256": doc["source_sha256"],
+                "checked_pages": [1],
+                "checked_repairs": [],
+                "verdict": "review",
+                "findings": [
+                    {"page": 1, "block_id": block, "issue": issue}
                     for block, issue in [("p1b5", "visual"), *next(findings, [])]
                 ],
-            )
+            }
 
         with patch.object(layers, "_pass", side_effect=respond):
             return review_retry.run(**dict(self.args, accept=accept))
 
     def exhausted(self, job, **overrides):
         raw = (job / "bundle/out/document.json").read_bytes()
-        params = dict(
-            job=job,
-            source_sha256=self.args["source_sha256"],
-            manifest_sha256=hashlib.sha256(raw).hexdigest(),
-            doc=json.loads(raw),
-        )
+        params = {
+            "job": job,
+            "source_sha256": self.args["source_sha256"],
+            "manifest_sha256": hashlib.sha256(raw).hexdigest(),
+            "doc": json.loads(raw),
+        }
         return review_retry.exhausted(**(params | overrides))
 
     def test_exhaustion_requires_complete_recovery_and_matching_evidence(self):
@@ -204,15 +204,15 @@ class ReviewRetryTests(unittest.TestCase):
     def test_stale_or_unauthorized_decisions_do_not_start_work(self):
         with patch.object(layers, "_pass") as provider:
             for override in (
-                dict(allow_provider=False),
-                dict(still_current=lambda: False),
-                dict(source_sha256="0" * 64),
-                dict(manifest_sha256="0" * 64),
-                dict(source=dict(self.source, version=2)),
+                {"allow_provider": False},
+                {"still_current": lambda: False},
+                {"source_sha256": "0" * 64},
+                {"manifest_sha256": "0" * 64},
+                {"source": dict(self.source, version=2)},
             ):
                 with self.subTest(override=override), self.assertRaises(ValueError):
                     review_retry.run(**(self.args | override))
-            receipt = dict(parse_id=str(uuid4()), source_sha256=self.doc["source_sha256"])
+            receipt = {"parse_id": str(uuid4()), "source_sha256": self.doc["source_sha256"]}
             (self.job / "indexed.json").write_text(json.dumps(receipt))
             with self.assertRaises(ValueError):
                 review_retry.run(**self.args)

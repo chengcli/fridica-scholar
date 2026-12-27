@@ -37,15 +37,15 @@ def _evidence(job, source, manifest_sha256, doc):
         if page["state"] == "failed" or covered != set(page["issues"]):
             return None
     return layers._encode(
-        dict(
-            format="scholar.review-exhaustion/1",
-            job=job.name,
-            source=source,
-            source_sha256=doc["source_sha256"],
-            manifest_sha256=manifest_sha256,
-            passes=sorted(required),
-            audit="audit-pdf.md",
-        )
+        {
+            "format": "scholar.review-exhaustion/1",
+            "job": job.name,
+            "source": source,
+            "source_sha256": doc["source_sha256"],
+            "manifest_sha256": manifest_sha256,
+            "passes": sorted(required),
+            "audit": "audit-pdf.md",
+        }
     )
 
 
@@ -139,7 +139,7 @@ def run(job, source, source_sha256, manifest_sha256, *, accept, allow_provider, 
         zotero._write_json(fresh / "source.json", source)
         zotero._write_json(
             fresh / "review-metadata.json",
-            dict(source=source, source_sha256=source_sha256, title=title, doi=doi),
+            {"source": source, "source_sha256": source_sha256, "title": title, "doi": doi},
         )
         article.validate_bundle(original, source=job / "input.pdf", allow_partial=True)
         check(original)
