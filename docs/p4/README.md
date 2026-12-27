@@ -381,6 +381,13 @@ A copy counts as replaced only when a newer parse of the same PDF validates
 or that PDF is indexed. The report gives the number of copies as
 `superseded` and their size as `bytes`.
 
+Only a job that a review session labelled as a copy can be removed. The
+label is the `copy_of` entry in its `review-metadata.json`. An export can
+hold that file too, for a separately verified title, so the file alone
+never counts. A job that any batch manifest in the folder names is kept as
+well, and so is every job when a manifest cannot be read. Copies made
+before this label existed are therefore kept.
+
 The list opens only the newest parse of each PDF. A review session
 validates a parse once and again only after its files change. It still
 compares the manifest with its digest on every rebuild, and it checks the

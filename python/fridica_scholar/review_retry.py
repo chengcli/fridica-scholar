@@ -18,6 +18,8 @@ ACCEPTED = "fridica-scholar/human-accepted"
 IGNORED = "fridica-scholar/human-ignored"
 CORRECTED = "fridica-scholar/human-corrected"
 MAX_TEXT = 8000
+# Names the job a review copy was made from. Only a labelled copy may ever be removed.
+_COPY = "copy_of"
 # Automatic recovery attempts for one PDF. After these the paper goes to a person.
 TRIES = 2
 
@@ -29,19 +31,36 @@ def attempt(folder, source, pdf_hash):
 
 
 def replaceable(job):
-    """Whether this job is a review copy. An exported or indexed job is never one."""
+    """Whether a review session made this job as a copy of another and may remove it.
+
+    An export can carry review-metadata.json too, so that file alone proves nothing.
+    Only the label written with a copy counts, and never for a job that a batch names.
+    """
     from . import semantic
 
     try:
-        marker = semantic._managed_job(job) / "review-metadata.json"
-        return (
-            job.is_dir()
-            and marker.is_file()
-            and not marker.is_symlink()
-            and not os.path.lexists(job / "indexed.json")
-        )
-    except (OSError, ValueError):
+        job = semantic._managed_job(job)
+        marker = job / "review-metadata.json"
+        if (
+            not job.is_dir()
+            or marker.is_symlink()
+            or os.path.lexists(job / "indexed.json")
+            or semantic._managed_job(job.parent / _label(marker)) == job
+        ):
+            return False
+        for manifest in job.parent.glob("batch-*.json"):
+            # An unreadable manifest could name this job. Then nothing is removed.
+            if job in semantic._batch_jobs(manifest):
+                return False
+        return True
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return False
+
+
+def _label(marker):
+    origin = json.loads(article._read(marker, 16 * 1024))[_COPY]
+    _require(isinstance(origin, str), "Not a review copy")
+    return origin
 
 
 def retire(job):
@@ -343,7 +362,13 @@ def _finish(job, fresh, source, source_sha256, doc, check, *, allow_partial):
     zotero._write_json(fresh / "source.json", source)
     zotero._write_json(
         fresh / "review-metadata.json",
-        {"source": source, "source_sha256": source_sha256, "title": title, "doi": doi},
+        {
+            "source": source,
+            "source_sha256": source_sha256,
+            "title": title,
+            "doi": doi,
+            _COPY: job.name,
+        },
     )
     article.validate_bundle(job / "bundle", source=job / "input.pdf", allow_partial=True)
     check(job / "bundle")

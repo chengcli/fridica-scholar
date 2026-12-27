@@ -321,10 +321,35 @@ class ReviewAppTests(unittest.TestCase):
             self.assertFalse(review_app.review_retry.retire(kept))
         self.assertEqual(self.jobs(), {self.job.name, third.name})
 
+    def test_an_export_is_never_removed_whatever_files_it_carries(self):
+        retire = review_app.review_retry.retire
+        os.utime(self.bundle / "receipt.json", (100, 100))
+        newer = self.copy(300)
+        info = {"source": json.loads((self.job / "source.json").read_text()), "title": "Verified"}
+        for label in ({}, {"copy_of": None}, {"copy_of": self.job.name}, {"copy_of": "../x"}):
+            # Exports can hold separately verified titles in the file review copies use.
+            (self.job / "review-metadata.json").write_text(json.dumps(dict(info, **label)))
+            with self.subTest(label=label):
+                self.assertFalse(retire(self.job))
+                self.assertEqual(review.prune(self.folder, semantic._review_job)["superseded"], 0)
+        self.assertEqual(self.jobs(), {self.job.name, newer.name})
+        # A job that any batch names stays, even one labelled as a copy.
+        old = self.copy(200)
+        entry = {"job": old.name, "source": info["source"], "sha256": self.doc["source_sha256"]}
+        batch = self.folder / f"batch-{uuid4()}.json"
+        batch.write_text(json.dumps({"format": "scholar.zotero-batch/1", "jobs": [entry]}))
+        self.assertFalse(retire(old))
+        self.assertEqual(review.prune(self.folder, semantic._review_job)["superseded"], 0)
+        batch.write_text("not a manifest")
+        self.assertFalse(retire(old))
+        batch.unlink()
+        self.assertEqual(review.prune(self.folder, semantic._review_job)["superseded"], 1)
+        self.assertEqual(self.jobs(), {self.job.name, newer.name})
+
     def copy(self, age):
         other = self.folder / f"scholar-{uuid4()}"
         shutil.copytree(self.job, other)
-        (other / "review-metadata.json").write_text("{}")
+        (other / "review-metadata.json").write_text(json.dumps({"copy_of": self.job.name}))
         os.utime(other / "bundle/receipt.json", (age, age))
         return other
 
