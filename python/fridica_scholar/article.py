@@ -376,7 +376,10 @@ def _remaining_parse_files(bundle, status):
 # or web tools, and a sandbox that can write only inside its job directory.
 _PROVIDERS = {"codex": "Codex", "claude": "Claude"}
 _PROVIDER_ENV = "SCHOLAR_PDF_PROVIDER"
-_CLAUDE_MODEL_ENV = "SCHOLAR_CLAUDE_MODEL"
+# Pin the defaults so a batch never depends on the account's interactive settings.
+_CLAUDE_MODEL = ("SCHOLAR_CLAUDE_MODEL", "claude-opus-5-6")
+_CLAUDE_EFFORT = ("SCHOLAR_CLAUDE_EFFORT", "medium")
+_CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _CLAUDE_TOOLS = "Bash,Read,Write,Edit,Glob,Grep"
 _CLAUDE_SETTINGS = {
     "sandbox": {
@@ -425,6 +428,10 @@ def _stopped(reason):
     return ArticleError(f"{provider_label()} PDF extraction {reason}")
 
 
+def _setting(variable, default):
+    return os.environ.get(variable, "").strip() or default
+
+
 def _command(provider, result):
     if provider == "codex":
         return [
@@ -445,7 +452,10 @@ def _command(provider, result):
             f"{result}.json",
             "-",
         ]
-    command = [
+    model, effort = _setting(*_CLAUDE_MODEL), _setting(*_CLAUDE_EFFORT)
+    _require(not model.startswith("-"), "Invalid SCHOLAR_CLAUDE_MODEL")
+    _require(effort in _CLAUDE_EFFORTS, "Invalid SCHOLAR_CLAUDE_EFFORT")
+    return [
         "claude",
         "--print",
         "--output-format",
@@ -465,10 +475,11 @@ def _command(provider, result):
         _CLAUDE_TOOLS,
         "--settings",
         json.dumps(_CLAUDE_SETTINGS),
+        "--model",
+        model,
+        "--effort",
+        effort,
     ]
-    if model := os.environ.get(_CLAUDE_MODEL_ENV, "").strip():
-        command += ["--model", model]
-    return command
 
 
 def _capture(job, reply, result):

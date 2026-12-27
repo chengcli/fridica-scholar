@@ -74,8 +74,10 @@ fridica-scholar import --batch "$BATCH" --allow-provider --provider claude
 `--allow-provider` always applies to the selected provider. **With Claude,
 Anthropic receives the article content** through the account signed in to
 the CLI. Obtain permission for that provider before switching. Every pass
-counts against the account's usage. Set `SCHOLAR_CLAUDE_MODEL` to a model
-name or alias to override the CLI's default model.
+counts against the account's usage. Claude runs Opus 5.6
+(`claude-opus-5-6`) at medium effort by default, whatever the account's
+interactive settings. Set `SCHOLAR_CLAUDE_MODEL` to another model name or
+alias, or `SCHOLAR_CLAUDE_EFFORT` to `low`, `high`, `xhigh` or `max`.
 
 Both providers get the same instructions, schemas, validation and
 independent audit. A rerun skips indexed jobs and reuses saved parses, so

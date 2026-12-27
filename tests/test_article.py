@@ -42,7 +42,7 @@ class ArticleTests(unittest.TestCase):
         self.repairs = {}
         self.audit = {}
         self.envelope = {}
-        self.model = None
+        self.model, self.effort = "claude-opus-5-6", "medium"
         self.plant = lambda path: None
         self.addCleanup(article.select_provider, None)
 
@@ -240,9 +240,8 @@ class ArticleTests(unittest.TestCase):
         self.assertTrue(all(settings["permissions"].values()))
         self.assertEqual(len(settings["permissions"]), 2)
         self.assertTrue(settings["disableClaudeAiConnectors"])
-        self.assertEqual("--model" in command, bool(self.model))
-        if self.model:
-            self.assertEqual(command[command.index("--model") + 1], self.model)
+        self.assertEqual(command[command.index("--model") + 1], self.model)
+        self.assertEqual(command[command.index("--effort") + 1], self.effort)
         self.assertTrue(kwargs["check"])
         self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
         (prompt,) = cwd.glob("*.md")
@@ -444,10 +443,11 @@ class ArticleTests(unittest.TestCase):
     def test_cli_selects_claude_and_its_model(self):
         from fridica_scholar import semantic
 
-        self.model = "claude-opus-5-6"
+        self.model, self.effort = "claude-sonnet-5-6", "high"
         args = ["parse", str(self.source), str(self.output), "--allow-provider"]
+        choice = {"SCHOLAR_CLAUDE_MODEL": self.model, "SCHOLAR_CLAUDE_EFFORT": " high "}
         with (
-            patch.dict(os.environ, {"SCHOLAR_CLAUDE_MODEL": self.model}),
+            patch.dict(os.environ, choice),
             patch("fridica_scholar.article.subprocess.run", side_effect=self.claude),
             redirect_stdout(io.StringIO()) as out,
         ):
@@ -457,6 +457,19 @@ class ArticleTests(unittest.TestCase):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as err:
             semantic.main([*args, "--provider", "gemini"])
         self.assertEqual(err.exception.code, 2)
+        article.select_provider("claude")
+        for variable, value in (
+            ("SCHOLAR_CLAUDE_EFFORT", "extreme"),
+            ("SCHOLAR_CLAUDE_MODEL", "--dangerously-skip-permissions"),
+        ):
+            with (
+                self.subTest(variable=variable),
+                patch.dict(os.environ, {variable: value}),
+                patch("fridica_scholar.article.subprocess.run") as run,
+                self.assertRaisesRegex(ArticleError, f"Invalid {variable}"),
+            ):
+                parse_pdf(self.source, self.job.parent / "invalid", allow_provider=True)
+            run.assert_not_called()
 
     @unittest.skipUnless(os.name == "posix", "requires an executable script")
     def test_batch_claude_reply_larger_than_a_pipe_is_captured(self):

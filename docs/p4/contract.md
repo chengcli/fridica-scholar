@@ -72,6 +72,7 @@ Remove the `.claude` folder the CLI can leave in the job before validating.
     --no-session-persistence --restricted --safe-mode --strict-mcp-config \
     --disable-slash-commands --permission-mode dontAsk \
     --tools Bash,Read,Write,Edit,Glob,Grep --allowedTools Bash,Read,Write,Edit,Glob,Grep \
+    --model claude-opus-5-6 --effort medium \
     --settings '{"sandbox":{"enabled":true,"autoAllowBashIfSandboxed":true,"allowUnsandboxedCommands":false,"failIfUnavailable":true},"permissions":{"blockReadsOutsideWorkingDirectories":true,"blockWritesOutsideWorkingDirectories":true},"disableClaudeAiConnectors":true}' \
     < parse-pdf.md > envelope.json
 ```
