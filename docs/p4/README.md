@@ -165,9 +165,11 @@ even when an extraction is incomplete. Dry runs leave it unchanged. Keep
 this file private. It contains paper metadata and local file links for
 unresolved parses and PDF warnings across the profile.
 
-**PDF scan warnings** include first-page failures, mismatches, shorter
-copies and multiple local attachments, including skipped or already
-indexed papers. An attachment count alone cannot establish duplication.
+**PDF scan warnings** include first-page failures, mismatches, copies at
+least two pages shorter than the publication range and multiple local
+attachments, including skipped or already indexed papers. A one-page
+difference in either direction is acceptable. An attachment count alone
+cannot establish duplication.
 Run `fridica-scholar review` after a preview without an import. A successful
 clean rescan clears the item's scan warnings. **Likely incomplete PDFs**
 shows blocked managed jobs whose source hash and page count still match

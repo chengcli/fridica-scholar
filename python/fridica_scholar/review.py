@@ -54,6 +54,9 @@ def _scan_message(warning):
         expected = warning["expected"]
         if type(expected) is not int or not actual < expected <= 1_000_000:
             raise ValueError("Invalid expected page count")
+        # Older plugins recorded one-page differences as advisory warnings.
+        if kind == "short" and expected - actual == 1:
+            return None
         action = (
             "This copy was excluded as likely incomplete."
             if kind == "incomplete"
@@ -81,11 +84,13 @@ def _scan_card(path):
         or len(info["warnings"]) > 6
     ):
         raise ValueError("Invalid Zotero PDF scan")
-    if not info["warnings"]:
+    messages = "".join(
+        f"<li>{message}</li>" for w in info["warnings"] if (message := _scan_message(w))
+    )
+    if not messages:
         return None
     title = info["title"].strip() or key
     title.encode("utf-8")
-    messages = "".join(f"<li>{_scan_message(w)}</li>" for w in info["warnings"])
     return (
         f'<article><h3>{escape(title)}</h3><ul>{messages}</ul>'
         f'<nav><a href="{_zotero_link(info)}">Show in Zotero</a></nav></article>'

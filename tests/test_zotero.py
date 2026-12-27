@@ -805,6 +805,28 @@ class ZoteroImportTests(unittest.TestCase):
         self.assertNotIn(self.job.name, report.read_text())
         self.assertTrue((self.job / "input.pdf").exists())
 
+    def test_review_ignores_a_saved_one_page_shortfall_without_altering_the_scan(self):
+        folder = self.job.parent
+        path = folder / "pdf-scan-groups-123-PARENT24.json"
+        for actual in (19, 20):
+            scan = {
+                "format": "scholar.pdf-scan/1",
+                "library": "groups/123",
+                "key": "PARENT24",
+                "title": "Earlier scan",
+                "warnings": [{"kind": "short", "actual": actual, "expected": 21}],
+            }
+            path.write_text(json.dumps(scan))
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(semantic.main(["review"]), 0)
+            result = json.loads(output.getvalue())
+            self.assertEqual(result["invalid"], 0)
+            self.assertEqual(result.get("scan_warnings", 0), int(actual == 19))
+            html = (folder / "review.html").read_text()
+            self.assertEqual("PDF scan warnings" in html, actual == 19)
+            self.assertEqual("Earlier scan" in html, actual == 19)
+            self.assertEqual(json.loads(path.read_bytes()), scan)
+
     def test_saved_pdf_scans_survive_import_and_clear_per_item_on_rescan(self):
         folder = self.job.parent
         report = folder / "review.html"
@@ -848,7 +870,7 @@ class ZoteroImportTests(unittest.TestCase):
         self.assertIn("zotero://select/library/items/PARENT25", html)
         self.assertIn("&lt;script&gt;Haze &amp; wind&lt;/script&gt;", html)
         self.assertNotIn("<script>", html)
-        self.assertIn("20 pages. Zotero suggests 21", html)
+        self.assertNotIn("20 pages. Zotero suggests 21", html)
         self.assertIn("2 local PDF attachments", html)
         self.assertIn("2 pages. Zotero suggests 24", html)
         self.assertIn("likely incomplete", html)

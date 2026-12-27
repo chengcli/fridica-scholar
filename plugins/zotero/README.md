@@ -141,11 +141,13 @@ DOI can qualify when the full title also appears on a line near the top
 and the page contains no reference section. Conflicting IDs still veto it.
 
 For simple page ranges such as `1633–1656`, the plugin compares the
-inclusive length with Zotero's PDF page count. It skips a copy if at
-least three pages are missing and it has at most half the expected
-length. It then tries the next attachment. Small shortfalls remain
-eligible. Article numbers and uncertain ranges never cause a rejection.
-The companion repeats the check for managed account and group imports.
+inclusive length with Zotero's PDF page count. One page more or less is
+accepted without a length warning. A shortfall of two or more pages
+produces a warning. The plugin skips the copy and tries the next attachment
+only if at least three pages are missing and the copy has at most half the
+expected length. Article numbers and uncertain ranges never cause a
+rejection. The companion repeats the blocking check for managed account
+and group imports. The parser must still account for every page in the PDF.
 
 The first eligible match wins. Remaining local PDFs count toward an
 attachment warning. If no PDF matches, the
