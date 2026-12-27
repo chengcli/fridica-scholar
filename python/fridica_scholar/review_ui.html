@@ -65,9 +65,11 @@ article { overflow-wrap:anywhere }
 #badges { margin:1rem 0 .45rem }
 .badge { background:#f8ebd2; color:#744316; border-radius:5px; padding:.15rem .48rem; font-size:.82rem; font-weight:650 }
 #guidance { font-size:.96rem }
-#ignore { margin-top:.7rem }
-#ignore button { font-size:.83rem; padding:.32rem .6rem; min-height:2rem }
+#ignore { margin-bottom:1rem; padding-bottom:1rem; border-bottom:1px solid var(--line) }
+#ignore .flex { flex-wrap:nowrap; margin-top:.5rem }
+#ignore button { flex:1; font-size:.86rem; padding:.4rem .5rem }
 #ignore button[aria-pressed=true] { background:var(--ink); color:white; border-color:var(--ink) }
+#ignore p { margin-top:.45rem; font-size:.82rem }
 .badge.off { background:#e4e7e4; color:var(--muted) }
 #evidence { margin-top:1rem }
 #imageTools { margin-bottom:.55rem }
@@ -161,11 +163,6 @@ textarea { width:100%; resize:vertical; display:block; min-height:4.2rem; margin
           </div>
           <div id="badges" class="flex"></div>
           <p id="guidance"></p>
-          <div id="ignore" class="flex" hidden>
-            <button type="button" id="ignoreRegion" aria-pressed="false"></button>
-            <button type="button" id="ignorePage" aria-pressed="false"></button>
-            <span class="sub">For content outside the article, such as a journal cover page.</span>
-          </div>
           <div id="evidence" hidden>
             <div class="flex between sub" id="imageTools">
               <a id="page" target="_blank" rel="noreferrer">Open page ↗</a>
@@ -179,6 +176,14 @@ textarea { width:100%; resize:vertical; display:block; min-height:4.2rem; margin
         <form id="decision" class="card">
           <fieldset id="actions">
             <legend>Decision for this paper</legend>
+            <div id="ignore" hidden>
+              <div class="eyebrow" id="ignoreLabel"></div>
+              <div class="flex">
+                <button type="button" id="ignoreRegion" aria-pressed="false"></button>
+                <button type="button" id="ignorePage" aria-pressed="false"></button>
+              </div>
+              <p class="sub">Leave out content outside the article, such as a journal cover page.</p>
+            </div>
             <button type="button" class="primary" id="accept" aria-describedby="acceptHint">Accept and next →</button>
             <p class="sub" id="acceptHint"></p>
             <div class="eyebrow" id="other">Other decisions</div>

@@ -90,6 +90,7 @@ function listRegions() {
 function ignoreTools() {
     const page = pageKey(region), whole = ignored.has(page);
     el("ignore").hidden = !paper.ignorable || paper.readonly || !page;
+    el("ignoreLabel").textContent = "Selected region · page " + region?.page;
     el("ignoreRegion").hidden = !region?.block || whole;
     el("ignoreRegion").setAttribute("aria-pressed", ignored.has(region?.block));
     el("ignoreRegion").textContent = ignored.has(region?.block) ? "Region ignored · undo" : "Ignore this region";
