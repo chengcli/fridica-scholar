@@ -1,10 +1,11 @@
 -- Load in a schema owner's session with ingestion and workers stopped.
 -- Call once for each independently verified file in a transaction.
 -- pg_temp keeps this operator-only helper out of the service API.
+-- The batch helper uses retain_legacy during a staged cutover.
 CREATE OR REPLACE FUNCTION pg_temp.scholar_adopt_parse(
     target_library uuid, target_item uuid, original_parse uuid,
     expected_doi text, expected_attachment text, expected_version bigint,
-    expected_sha256 text
+    expected_sha256 text, retain_legacy boolean DEFAULT false
 ) RETURNS uuid LANGUAGE plpgsql SECURITY INVOKER
 SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
@@ -40,7 +41,7 @@ BEGIN
 
     IF EXISTS (SELECT FROM scholar_content_grants g WHERE g.article_id=article
                AND (g.library_id=target_library OR g.reuse_scope=target_library))
-       OR EXISTS (SELECT FROM scholar_parse_slots j WHERE j.article_id=article AND j.reuse_scope=target_library)
+       OR EXISTS (SELECT FROM scholar_parse_slots j WHERE j.article_id=article AND j.reuse_scope IN (target_library,article))
        OR EXISTS (SELECT FROM scholar_generations g WHERE g.scope=old_parse.scope
                   AND g.parse_id=original_parse AND NOT g.ready) THEN
         RAISE EXCEPTION 'Resolve content grants, reservations and unfinished indexing before adoption';
@@ -50,7 +51,7 @@ BEGIN
     -- A conflicting current destination aborts the entire operation.
     INSERT INTO scholar_parses(scope,id,manager,library,parent_key,attachment_key,
         version,article_id,source_sha256,receipt,status,created_at)
-    VALUES ('catalogue',original_parse,'scholar','catalogue',article::text,target_library::text,
+    VALUES ('catalogue',original_parse,'scholar','catalogue',article::text,article::text,
         1,article,old_parse.source_sha256,old_parse.receipt,'current',old_parse.created_at);
     INSERT INTO scholar_parts(scope,parse_id,page,part,data)
         SELECT 'catalogue',parse_id,page,part,data FROM scholar_parts
@@ -68,7 +69,9 @@ BEGIN
         source_revision,attachment_key,version,source_sha256)
     VALUES (original_parse,target_library,source_row.id,source_row.revision,
         old_parse.attachment_key,old_parse.version,old_parse.source_sha256);
-    DELETE FROM scholar_parses WHERE scope=old_parse.scope AND id=original_parse;
+    IF NOT retain_legacy THEN
+        DELETE FROM scholar_parses WHERE scope=old_parse.scope AND id=original_parse;
+    END IF;
     RETURN original_parse;
 END
 $$;

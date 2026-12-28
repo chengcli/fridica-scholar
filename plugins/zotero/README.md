@@ -44,7 +44,11 @@ editing, discovery and trajectory controls are available to trusted teams.
 A delegated read-only account can browse and select papers.
 
 For PDF export, the plugin checks whether your library can already search
-each saved article. When the server confirms a matching index, the plugin
+each saved article. A catalogue index for the same DOI and embedding profile
+can come from another user's library or reference manager. Users who save
+the same edition can read the parsed article and all rendered pages, including
+markings visible on the page. The original PDF, Zotero tags, notes and
+source keys stay private. When the server confirms a matching index, the plugin
 rechecks the local file and Zotero item, adds **Indexed** where editable,
 and skips the PDF copy. A completely reused selection needs no companion
 run. If a Zotero group is shared, its members can see tags you add there.

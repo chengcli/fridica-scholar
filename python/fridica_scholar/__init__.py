@@ -70,12 +70,17 @@ def main() -> int:
     from . import semantic
 
     args = sys.argv[1:]
+    if args[:1] == ["enrich"] or args == ["help", "enrich"]:
+        from . import enrichment_cli
+
+        return enrichment_cli.main(args[1:] if args[0] == "enrich" else ["--help"])
     if args and args[0] in semantic.COMMANDS:
         return semantic.main(args)
     if len(args) == 2 and args[0] == "help" and args[1] in semantic.COMMANDS:
         return semantic.main([args[1], "--help"])
     result = _native.main(sys.argv)
     if args in (["--help"], ["-h"], ["help"]):
+        print("\nCurator commands\n  enrich            Review and apply DOI evidence")
         print("\nArticle commands")
         for name, description in semantic.COMMANDS.items():
             print(f"  {name:17} {description}")

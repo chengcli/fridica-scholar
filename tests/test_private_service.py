@@ -187,6 +187,13 @@ class PrivateLibraryTests(ServiceFixture):
 
     @PGVECTOR
     def test_concurrent_shared_index_under_restricted_api_role(self):
+        self.exercise_shared_index(explicit=True)
+
+    @PGVECTOR
+    def test_default_catalogue_reuse_under_restricted_api_role(self):
+        self.exercise_shared_index(explicit=False)
+
+    def exercise_shared_index(self, *, explicit):
         worker_token = secrets.token_hex(24)
         grants = [
             {
@@ -206,10 +213,16 @@ class PrivateLibraryTests(ServiceFixture):
             libraries = [
                 Library(url, a["token"]).me()["library_id"] for a in self.accounts
             ]
-        scope = uuid.uuid4()
-        for library in libraries[:2]:
+        if explicit:
+            scope = uuid.uuid4()
+            for library in libraries[:2]:
+                self.sql(
+                    f"INSERT INTO scholar_content_grants(library_id,article_id,reuse_scope) VALUES ('{library}','{aid}','{scope}');"
+                )
+        else:
+            # Only the third library needs an override.
             self.sql(
-                f"INSERT INTO scholar_content_grants(library_id,article_id,reuse_scope) VALUES ('{library}','{aid}','{scope}');"
+                f"INSERT INTO scholar_content_grants(library_id,article_id,reuse_scope) VALUES ('{libraries[2]}','{aid}','{libraries[2]}');"
             )
         role = "private_" + secrets.token_hex(8)
         password = secrets.token_hex(24)
@@ -254,6 +267,29 @@ class PrivateLibraryTests(ServiceFixture):
             path = f"library/content/articles/{job['parse_id']}/status"
             self.assertNotIn("key", bob._request("GET", path))
             self.assertEqual(alice._request("GET", path)["key"], ITEM["key"])
+            other_item = entries[1 - w]["id"]
+            self.assertEqual(bob.current_parse(other_item), job["parse_id"])
+            self.denied(404, bob.current_parse, entries[w]["id"])
+            self.denied(404, clients[2].current_parse, entries[2]["id"])
+            self.denied(404, clients[2].parsed_document, job["parse_id"])
+            self.denied(404, clients[2].rendered_page, job["parse_id"], 1)
+            self.assertEqual(
+                bob.parsed_document(job["parse_id"]),
+                json.loads((EXAMPLE / "out/document.json").read_bytes()),
+            )
+            self.assertEqual(
+                bob.rendered_page(job["parse_id"], 1),
+                (EXAMPLE / "out/pages/0001.png").read_bytes(),
+            )
+            with self.assertRaises(ValueError):
+                bob.rendered_page(job["parse_id"], 0)
+            result = bob.search("Equator", encoder=encoder, reranker="baseline")
+            self.assertTrue(result["reranked"])
+            self.assertIn("rerank_score", result["results"][0])
+            if not explicit:
+                self.denied(403, bob.plan, SOURCE, source_sha256=DIGEST, refresh=True)
+                self.assertEqual(self.sql("SELECT count(*) FROM scholar_generations;"), "1")
+                self.assertEqual(self.sql("SELECT count(*) FROM scholar_parse_receipts;"), "1")
             self.denied(404, clients[2]._request, "GET", path)
             self.assertEqual(
                 clients[2].search("Ntotal", encoder=encoder)["results"], []
@@ -276,11 +312,17 @@ class PrivateLibraryTests(ServiceFixture):
             self.assertEqual(alice.search("Equator", encoder=encoder)["results"], [])
             self.assertEqual(len(bob.search("Equator", encoder=encoder)["results"]), 1)
             self.assertIsNotNone(worker.work_once(encoder))
-            self.sql(
-                f"UPDATE scholar_content_grants SET revoked_at=now() WHERE library_id='{libraries[1 - w]}';"
-            )
+            if explicit:
+                self.sql(
+                    f"UPDATE scholar_content_grants SET revoked_at=now() WHERE library_id='{libraries[1 - w]}';"
+                )
+            else:
+                bob.remove_paper(entries[1 - w]["id"])
             self.assertEqual(bob.search("Ntotal", encoder=encoder)["results"], [])
             self.denied(404, bob._request, "GET", path)
+            self.denied(404, bob.current_parse, other_item)
+            self.denied(404, bob.parsed_document, job["parse_id"])
+            self.denied(404, bob.rendered_page, job["parse_id"], 1)
 
     def test_resolving_pending_copy_attaches_to_existing_entry(self):
         with self.server(accounts=self.accounts) as url:
@@ -328,7 +370,7 @@ class PrivateLibraryTests(ServiceFixture):
             self.assertEqual(agent.search("Ntotal")["results"][0]["doi"], DOI)
             self.assertEqual(self.sql("SELECT count(*) FROM scholar_parses"), "1")
             helper = (EXAMPLE.parents[1] / "p5" / "purge_content.sql").read_text()
-            query = f"SELECT pg_temp.scholar_purge_content('{parsed['article_id']}','{alice.me()['library_id']}');"
+            query = f"SELECT pg_temp.scholar_purge_content('{parsed['article_id']}','{parsed['article_id']}');"
             # Catch only the operator guard. A successful purge or a different
             # error while still authorized must fail the test.
             self.sql(

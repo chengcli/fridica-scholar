@@ -114,6 +114,7 @@ jobs:
           python -m unittest discover -s tests -p test_private_clients.py -v
           python -m unittest discover -s tests -p test_zotero.py -v
           python -m unittest discover -s tests -p test_pdf_range.py -v
+          python -m unittest discover -s tests -p 'test_enrichment*.py' -v
           python -m unittest discover -s tests -p 'test_review*.py' -v
           python -m unittest discover -s tests -p test_doi_agent.py -v
       - name: Validate Lightsail and worker systemd units against the installed CLI
@@ -153,6 +154,7 @@ jobs:
           python scripts/test_backup.py
           python -m unittest discover -s tests -p test_service.py -v
           python -m unittest discover -s tests -p test_library_adoption.py -v
+          python -m unittest discover -s tests -p test_enrichment_service.py -v
           python -m unittest discover -s tests -p test_agent_service.py -v
       - name: Exercise the private article API with and without pgvector
         if: runner.os == 'Linux'

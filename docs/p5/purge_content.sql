@@ -14,7 +14,7 @@ BEGIN
     END IF;
     LOCK TABLE scholar_library_items, scholar_content_grants, scholar_parse_slots,
         scholar_parses, scholar_generations IN SHARE ROW EXCLUSIVE MODE;
-    IF EXISTS (SELECT FROM scholar_library_items WHERE library_id=target_scope
+    IF EXISTS (SELECT FROM scholar_library_items WHERE (library_id=target_scope OR target_scope=target_article)
                AND article_id=target_article AND removed_at IS NULL)
        OR EXISTS (SELECT FROM scholar_content_grants WHERE reuse_scope=target_scope
                   AND article_id=target_article AND revoked_at IS NULL

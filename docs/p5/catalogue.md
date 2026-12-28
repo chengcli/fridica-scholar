@@ -4,7 +4,10 @@
 the shared catalogue, personal libraries and authorized index reuse.
 See [setup and migration](accounts.md) for the supported API and controls.
 The original trusted workspace remains separate. Migration 0010 adds
-[reversible identity corrections](corrections.md). The design below also
+[reversible identity corrections](corrections.md). Migration 0011 adds
+[automatic index reuse](accounts.md#reuse-a-catalogue-index). Migration 0012
+includes [parsed documents and rendered pages](accounts.md#read-a-shared-document).
+The design below also
 covers future work, including self-service ORCID proof and journal succession.
 
 Use **one PostgreSQL database**. The catalogue answers “What article is
@@ -15,8 +18,8 @@ their library or any article UUID. A database or schema per user would
 make global uniqueness, atomic imports and shared indexing harder to enforce.
 
 For example, Alice adds an article from Zotero. Bob imports the same DOI
-from an EndNote RIS export. Alice later imports it from her RIS archive. With
-permission to reuse the same edition, the result is **one article, two
+from an EndNote RIS export. Alice later imports it from her RIS archive.
+The default result is **one article, two
 private library entries, three source records, one parse and one index per
 embedding profile**. Alice's folders and Bob's notes stay private. A user
 can also save a DOI directly without connecting a manager.
@@ -150,9 +153,10 @@ The catalogue can already know an article while its index is missing.
 3. **Plan.** Before PDF processing, use a second short transaction to check for a compatible edition,
    content permission, accepted parse and requested embedding profile.
    Reserve any missing work and commit before starting a parser or worker.
-   Return only the caller's status. Default to private content when
-   permission is unknown. Open or explicitly shared material can serve
-   multiple libraries.
+   Return only the caller's status. Use the article UUID as the default
+   scope. An operator can isolate a restricted copy before processing.
+   Saving a shared edition enables full document and page access.
+   The original PDF and upload receipt remain private.
 
 | Available to the requesting library | Next action |
 | --- | --- |
