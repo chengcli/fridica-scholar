@@ -131,10 +131,11 @@ first. It can fill gaps in a saved citation from compatible Zotero fields.
 For unresolved papers, Scholar checks that the citation includes a first
 author's surname, a four-digit year and a title of at least three words
 and 15 letters or digits. It skips corrections and supplements. For eligible
-citations, the **Scholar server** automatically runs Codex CLI with a
+citations, the **Scholar server** automatically runs an agent CLI with a
 research sub-agent that uses live web search. This happens before you
-choose which PDFs to export. Codex receives only the title, first author's
-surname, year, journal and optional arXiv ID. PDFs, library and item keys,
+choose which PDFs to export. The agent is Codex by default, or Claude Code
+when the service runs with `SCHOLAR_DOI_PROVIDER=claude`. It receives only
+the title, first author's surname, year, journal and optional arXiv ID. PDFs, library and item keys,
 tags, notes and Scholar tokens stay out of the query.
 
 Scholar independently verifies each proposal. For a journal or proceedings
@@ -151,8 +152,22 @@ server and put both on the Scholar service's `PATH`. Authenticate Codex
 as the service account. Check `codex --version` and `codex login status`
 with the same `HOME` or `CODEX_HOME` used by Scholar. The server runs
 one isolated, read-only Codex session at a time with a 120-second timeout.
-If the lookup is busy, unavailable or inconclusive, Zotero skips that paper.
-Saved DOI lookups and ordinary metadata sync work without Codex.
+
+To use Claude instead, install Claude Code 2.1 or later for the service
+account, sign in with `claude` using the same `HOME` or `CLAUDE_CONFIG_DIR`
+as Scholar, and set `SCHOLAR_DOI_PROVIDER=claude` in the service's
+environment. This setting belongs to the server. The `--provider` option
+of `fridica-scholar import` and `review` chooses the PDF parser on your
+computer and does not affect DOI lookup. The Claude session can only search
+the web and start one specialist that can only search the web. It runs
+Opus 5.6 at medium effort unless `SCHOLAR_CLAUDE_MODEL` or
+`SCHOLAR_CLAUDE_EFFORT` says otherwise.
+
+With either agent, Scholar reads what happened from the CLI's own event
+log and discards the proposal unless exactly one specialist finished and
+no other tool ran. If the lookup is busy, unavailable or inconclusive,
+Zotero skips that paper. Saved DOI lookups and ordinary metadata sync work
+without an agent.
 
 ## Metadata and sync
 

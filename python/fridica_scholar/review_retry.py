@@ -326,6 +326,15 @@ def acceptable(doc, ignore=(), edit=None):
         return False
 
 
+def revisable(doc, ignore=(), edit=None):
+    """Whether these changes leave any content, or a failed page for the agent to read again."""
+    try:
+        kept = _revised(doc, ignore, edit)
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return False
+    return any(page["blocks"] or page["issues"] for page in kept["pages"])
+
+
 def _stage(job, fresh, source, source_sha256, manifest_sha256, still_current):
     """Copy the reviewed parse into a private folder after checking it is the reviewed one."""
     from . import semantic

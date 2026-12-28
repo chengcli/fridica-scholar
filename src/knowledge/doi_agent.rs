@@ -21,10 +21,17 @@ fn run(citation: Value) -> Result<Option<String>> {
     let failed = || Error::Provider("DOI sub-agent unavailable");
     let mut cmd = Command::new(if cfg!(windows) { "python" } else { "python3" });
     cmd.env_clear();
+    // The helper passes each agent CLI only the variables that CLI needs.
     for key in [
         "HOME",
         "PATH",
         "CODEX_HOME",
+        "USER",
+        "LOGNAME",
+        "CLAUDE_CONFIG_DIR",
+        "SCHOLAR_DOI_PROVIDER",
+        "SCHOLAR_CLAUDE_MODEL",
+        "SCHOLAR_CLAUDE_EFFORT",
         "TMPDIR",
         "USERPROFILE",
         "SYSTEMROOT",

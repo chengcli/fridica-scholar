@@ -315,5 +315,7 @@ def _present(item, doc, manifest, reason):
         acceptable=acceptable,
         ignorable=True,
         blockers=list(blockers),
+        # Lets the page tell a reviewer when leaving more out would leave nothing.
+        content={f"p{page['number']}": len(page["blocks"]) for page in doc["pages"] if page["blocks"]},
         reason=reason,
     )

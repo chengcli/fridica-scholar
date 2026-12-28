@@ -13,7 +13,16 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
-from fridica_scholar import article, layers, review, review_app, semantic, zotero
+from fridica_scholar import (
+    article,
+    layers,
+    review,
+    review_app,
+    review_cases,
+    review_retry,
+    semantic,
+    zotero,
+)
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "docs/p4/example"
 
@@ -447,6 +456,19 @@ class ReviewAppTests(unittest.TestCase):
         doc = json.loads((fresh / "bundle/out/document.json").read_text())
         self.assertEqual(len(doc["pages"][0]["blocks"]), len(self.doc["pages"][0]["blocks"]) - 1)
         self.assertNotIn("figure", {b["content"]["kind"] for b in doc["pages"][0]["blocks"]})
+
+    def test_leaving_out_every_page_is_refused_before_it_is_saved(self):
+        item = self.escalate()
+        blocks = len(self.doc["pages"][0]["blocks"])
+        self.assertEqual(item["content"], {"p1": blocks})
+        self.assertFalse(review_retry.revisable(self.doc, ["p1"]))
+        self.assertTrue(review_retry.revisable(self.doc, ["p1b5"]))
+        # The paper has one page. Without it there is nothing to accept and nothing to check.
+        for choice in ("approve", "retry"):
+            with self.subTest(choice=choice), self.assertRaises(ValueError):
+                self.decide(item, choice, ignore=["p1"])
+        self.assertEqual(review_cases.record(self.folder, item["id"])["decision"], "open")
+        self.assertEqual(self.decide(item, "approve", ignore=["p1b5"])["ignore"], ["p1b5"])
 
     def test_reviewer_correction_unblocks_acceptance_of_unreadable_text(self):
         page = self.doc["pages"][0]

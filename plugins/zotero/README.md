@@ -117,8 +117,8 @@ can help identify a paper but does not qualify by itself.
 If the DOI is missing or invalid, a connected selection or collection scan
 automatically asks Scholar for a DOI **before you review the list**. Scholar
 checks PostgreSQL first. If no DOI is saved, the server can send a
-[limited citation](#metadata-sent-to-scholar) to a Codex research sub-agent
-for live web search. Scholar independently checks the proposed DOI against
+[limited citation](#metadata-sent-to-scholar) to a research sub-agent for
+live web search. The server uses Codex unless it is set up to use Claude. Scholar independently checks the proposed DOI against
 Crossref for published articles or DataCite for arXiv papers. See the
 [server requirements and verification rules](../../docs/library.md#automatic-doi-lookup).
 
@@ -281,7 +281,8 @@ For a missing or invalid DOI, the plugin sends Scholar the title, year,
 journal, first author, available arXiv ID, manager, library, parent key and
 version. The preview excludes tags, collections, notes, attachments and
 other authors. Only the title, first author's surname, year, journal and
-optional arXiv ID go to Codex for web research. Scholar checks the public
+optional arXiv ID go to Codex, or to Claude if the server is set up for it,
+for web research. Scholar checks the public
 citation with Crossref or the proposed arXiv DOI with DataCite. No Scholar
 tokens, Zotero keys or PDFs accompany those external requests.
 

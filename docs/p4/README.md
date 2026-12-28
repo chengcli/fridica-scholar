@@ -229,7 +229,9 @@ a retry. Scholar removes ignored content from the new copy before anything
 else happens, so the provider never receives it and the index never holds it.
 The manifest records `fridica-scholar/human-ignored`. Ignoring a region with
 missing or unreadable content makes acceptance available again. Only regions
-and pages that the review shows can be ignored.
+and pages that the review shows can be ignored. Scholar refuses a selection
+that leaves out every page with content, since nothing would be left to
+index. Replace the PDF if no page belongs to the article.
 
 Choose **Correct the text** when a flagged paragraph is wrong or holds an
 unreadable placeholder that you can read in the source. Edit the extracted
@@ -278,26 +280,38 @@ to the provider.
 Each repair produces a new local job. The original partial remains intact.
 By default, the review session leaves completed repairs on this computer.
 
-### Index repairs from one batch
+### Index repairs from selected batches
 
-To upload new repairs from a specific batch, set `BATCH` to the manifest
+To upload repairs from a specific batch, set `BATCH` to the manifest
 path shown by the Zotero plugin. Keep Zotero and the embedding worker
 running. Use the same `SCHOLAR_URL` and `SCHOLAR_CONTENT_TOKEN` as for
 the original import.
 
 ```sh
-fridica-scholar review --serve --allow-provider --index-repairs "$BATCH"
+fridica-scholar review --serve --index-repairs "$BATCH"
 ```
 
-This command runs retries you request in the review window. Adding
-`--auto-retry` also allows the provider to process partials **across the profile**.
-The upload permission applies only to the named batch. Its manifest must
-contain the Scholar paper UUID and DOI for each entry. A local-only export
-needs a new connected scan before it can use this option.
+Repeat `--index-repairs` to name several batches. A paper may appear in
+only one of them. The option needs `--serve` but not `--allow-provider`:
+accepting or correcting a paper yourself sends nothing to a provider, and
+the accepted copy can still be uploaded.
 
-Scholar uploads only complete, audited repairs created during this session.
-It rechecks the decision, source revision, PDF digest and live attachment.
+Add `--allow-provider` to run the retries you request in the review window.
+Adding `--auto-retry` also allows the provider to process partials
+**across the profile**. The upload permission applies only to the named
+batches. Each manifest must contain the Scholar paper UUID and DOI for
+each entry. A local-only export needs a new connected scan before it can
+use this option.
+
+Scholar uploads only complete repairs of papers in those batches. That
+covers repairs this session produces and complete repairs that an earlier
+session left in the folder, which it sends one at a time after it starts.
+For each one it rechecks the source revision, PDF digest and live
+attachment, and for a repair made in this session the decision too.
 An indexed parent or a competing newer result prevents another upload.
+If Scholar cannot be reached, a saved repair is tried again about every
+15 minutes. One that Scholar refuses stays on this computer and is not
+sent again in that session.
 The server must confirm embedding before Scholar tags the item and removes
 the repaired job's temporary files. The original batch dashboard records
 the earlier import. Check the review list and Zotero's **Indexed** tag for
