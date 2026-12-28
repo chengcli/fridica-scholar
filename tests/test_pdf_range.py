@@ -33,27 +33,27 @@ class PDFRangeTests(unittest.TestCase):
         self.job.mkdir(parents=True)
         self.pdf = self.job / "input.pdf"
         shutil.copyfile(PDF, self.pdf)
-        self.portable = dict(
-            manager="zotero",
-            library="users/42",
-            key="PARENT23",
-            attachment_key="ATTACH23",
-            version=77,
-            doi="10.1234/article",
-            paper_id=str(uuid4()),
-        )
+        self.portable = {
+            "manager": "zotero",
+            "library": "users/42",
+            "key": "PARENT23",
+            "attachment_key": "ATTACH23",
+            "version": 77,
+            "doi": "10.1234/article",
+            "paper_id": str(uuid4()),
+        }
         self.source = dict(self.portable, client_version=11, pdf_range=SPAN.copy())
         self.client = semantic.SemanticLibrary(token="library", private=True)
         self.request = self.client._request = Mock()
-        self.parent = dict(itemType="journalArticle", DOI=self.source["doi"])
-        self.attachment = dict(
-            itemType="attachment",
-            parentItem=self.source["key"],
-            linkMode="imported_file",
-            contentType="application/pdf",
-            version=11,
-            md5=SPAN["original_md5"],
-        )
+        self.parent = {"itemType": "journalArticle", "DOI": self.source["doi"]}
+        self.attachment = {
+            "itemType": "attachment",
+            "parentItem": self.source["key"],
+            "linkMode": "imported_file",
+            "contentType": "application/pdf",
+            "version": 11,
+            "md5": SPAN["original_md5"],
+        }
         records = {self.source["key"]: self.parent, self.source["attachment_key"]: self.attachment}
         desktop = patch.object(zotero, "_record", side_effect=lambda library, key: records[key])
         self.desktop = desktop.start()
@@ -150,7 +150,7 @@ class PDFRangeTests(unittest.TestCase):
         self.source["pdf_range"]["last"] = 3
         self.save()
         args = SimpleNamespace(allow_provider=True, dry_run=True)
-        entry = dict(source=self.source, sha256=DIGEST, job=self.job.name)
+        entry = {"source": self.source, "sha256": DIGEST, "job": self.job.name}
         with self.assertRaisesRegex(ValueError, "page count"):
             semantic._batch_item(args, self.job, entry)
         with patch.object(semantic, "parse_pdf") as parse:
@@ -168,7 +168,7 @@ class PDFRangeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "digest"):
             self.client.plan(self.source, source_sha256=original)
         batch = self.job.parent / f"batch-{uuid4()}.json"
-        entry = dict(source=self.source, sha256=original, job=self.job.name)
+        entry = {"source": self.source, "sha256": original, "job": self.job.name}
         batch.write_text(json.dumps({"format": "scholar.zotero-batch/1", "jobs": [entry]}))
         with self.assertRaisesRegex(ValueError, "digest"):
             semantic._batch_jobs(batch)
