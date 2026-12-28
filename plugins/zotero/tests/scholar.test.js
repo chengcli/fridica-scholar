@@ -72,7 +72,11 @@ function pdfFixture(count = 1) {
             reads.push([id, limit]);
             const text = pages.get(id) ?? "DOI: 10.1234/x";
             if (text instanceof Error) throw text;
-            return { text, totalPages: pageCounts.get(id) };
+            if (Array.isArray(text)) {
+                const prefix = text.slice(0, limit);
+                return { text: prefix.join("\n\n\f").trim(), totalPages: text.length, extractedPages: prefix.length };
+            }
+            return { text, totalPages: pageCounts.get(id) ?? 1 };
         },
     };
     context.PathUtils = { ...path.posix, filename: path.posix.basename };
@@ -122,6 +126,180 @@ test("even a lone PDF with a matching filename and attachment title must match o
     assert.deepEqual(reads, [[first.id, 1]]);
 });
 
+test("a cover and leading blank scans preserve physical match pages in the preview", async () => {
+    const title = "Cloud cover by latitude";
+    for (const front of [["Publisher banner"], [""], ["", ""], ["", "", "", "", ""]]) {
+        const { parent, pages, fields, choose, reads } = pdfPanel();
+        const original = parent.getField;
+        parent.getField = name => name === "title" ? title : original(name);
+        pages.set(30, [...front, title + "\nDOI: 10.1234/x\nAbstract", "", ""]);
+        await choose();
+        const [box, label] = fields["#fs-pdfs"].children[0].children;
+        assert.equal(box.checked, true);
+        assert.ok(label.includes("Matched by DOI on PDF page " + (front.length + 1)));
+        assert.ok(reads.every(([id]) => id === 30));
+    }
+});
+
+test("a collection match uses only the article header and its publication DOI", async () => {
+    const { context, parent, pages, reads } = pdfFixture();
+    const title = "Cloud cover by latitude";
+    parent.getField = name => ({ title, DOI: "10.48550/arXiv.2210.12345", pages: "10-12" })[name] || "";
+    pages.set(30, [
+        "Table of contents\n" + title + "\n10.48550/arXiv.2210.12345",
+        "A different article\nDOI: 10.1234/unrelated\nAbstract", "References",
+        "Lee et al., " + title + ". arXiv:2210.12345", "Another paper",
+        title + "\narXiv:2210.12345v2\nDOI: 10.1234/journal\nAbstract", "Methods", "References",
+    ]);
+    const [choice] = await context.pdfChoices([parent], "users/25");
+    assert.equal(choice.matchPage, 6);
+    assert.equal(choice.match, "arXiv ID");
+    assert.deepEqual(wire(choice.printedDOIs), ["10.1234/journal"]);
+    assert.deepEqual(wire(choice.pageRange), { first: 6, last: 8, total: 8 });
+    assert.deepEqual(reads, [[30, 1], [30, 8]]);
+});
+
+test("a distinct next article ends the selected paper even when the first page matches", async () => {
+    for (const front of [[], ["Contents", "Another paper DOI: 10.1234/other Abstract"]]) {
+        const { pages, choose, fields } = pdfPanel();
+        // Zotero can flatten separate lines in the PDF into a single text run.
+        pages.set(30, [...front, "Paper DOI: 10.1234/x Abstract", "Methods",
+            "References\nSmith et al. DOI: 10.1234/cited",
+            "New study DOI: 10.1234/next Abstract", "Details"]);
+        await choose();
+        const [, label] = fields["#fs-pdfs"].children[0].children;
+        assert.ok(label.includes("Only pages " + (front.length + 1) + "–" + (front.length + 3)
+            + " of " + (front.length + 5)));
+    }
+});
+
+test("a simple inclusive page count can bound an article within a collection", async () => {
+    const { context, parent, pages } = pdfFixture();
+    const get = parent.getField;
+    parent.getField = key => key === "pages" ? "S10–S12" : get(key);
+    pages.set(30, ["Table of contents", "First work\nAbstract", "Paper\nDOI: 10.1234/x\nAbstract",
+        "Methods", "References", "Another article\nAbstract", "Other pages"]);
+    const [choice] = await context.pdfChoices([parent], "users/25");
+    assert.deepEqual(wire(choice.pageRange), { first: 3, last: 5, total: 7 });
+});
+
+test("unclear ranges are skipped, saved for review and cleared by a clean rescan", async () => {
+    const { context, parent, fields, posts, choose, pages } = pdfPanel();
+    const { files } = panelFiles(context);
+    const marker = context.pdfJobsFolder() + "/pdf-scan-users-25-PARENT00.json";
+    parent.getAttachments = () => [30];
+    const get = parent.getField;
+    const header = "Paper\nDOI: 10.1234/x\nAbstract";
+    for (const [texts, length, first] of [
+        [["Contents", "Other article\nAbstract", header, "More"], "", 3],
+        [[header, "Body", "Another paper\nAbstract"], "", 1],
+        [[header, "Body", "References\nNext work\nDOI: 10.1234/next\nAbstract"], "11–13", 1],
+        [[header, "Body", "New study\nDOI: 10.1234/next\nAbstract", "Body"], "11–14", 1],
+        [[header, "Body", header, "Body"], "", 1],
+        [[header, "Body", "A second study\n10.1234/other"], "", 1],
+        [["Publisher download DOI: 10.1234/x", "Different work DOI: 10.1234/z Abstract"], "", 1],
+        [[header, "References", "Other study DOI: 10.1234/z"], "", 1],
+        [[header, ...Array(1000).fill("Other")], "", null],
+    ]) {
+        parent.getField = key => key === "pages" ? length : get(key);
+        pages.set(30, texts);
+        await choose();
+        assert.equal(fields["#fs-pdfs"].children.length, 0);
+        assert.equal(fields["#fs-export-local"].disabled, true);
+        assert.match(fields["#fs-skipped"].children[0].textContent, /page range unclear/);
+        assert.deepEqual(files.get(marker).warnings, [{ kind: "range", first, total: texts.length }]);
+    }
+    assert.deepEqual(posts, []);
+    pages.set(30, [header, "Methods", "References"]);
+    await choose();
+    assert.equal(fields["#fs-pdfs"].children.length, 1);
+    assert.deepEqual(files.get(marker).warnings, []);
+});
+
+test("an uncertain collection yields to a matching standalone attachment without a range warning", async () => {
+    const { context, parent, pages } = pdfFixture();
+    const header = "Paper DOI: 10.1234/x Abstract";
+    pages.set(30, ["Contents", header, "Body"]);
+    pages.set(31, [header, "Methods", "[8] Smith, 2014. Another paper\nDOI: 10.1234/cited"]);
+    const scans = [];
+    const [choice] = await context.pdfChoices([parent], "users/25", null, null, null, null,
+        (item, warnings) => scans.push(wire(warnings)));
+    assert.equal(choice.attachmentID, 31);
+    assert.equal(choice.pageRange, undefined);
+    assert.deepEqual(scans, [[{ kind: "multiple", actual: 2 }]]);
+});
+
+test("a banner printing the target DOI cannot displace the actual article opening", async () => {
+    const { context, parent, pages } = pdfFixture();
+    pages.set(30, ["Publisher download DOI: 10.1234/x",
+        "Contents lists available at ScienceDirect\nPaper\nDOI: 10.1234/x\nAbstract", "Text"]);
+    const [choice] = await context.pdfChoices([parent], "users/25");
+    assert.deepEqual(wire(choice.pageRange), { first: 2, last: 3, total: 3 });
+});
+
+test("URLs continued from a bibliography and running identifiers do not cut a paper short", async () => {
+    const { context, parent, pages } = pdfFixture();
+    pages.set(30, ["Paper DOI: 10.1234/x Abstract", "DOI: 10.1234/x\nMethods",
+        "References\nSmith, 2022.", "https://doi.org/10.1234/study\nNext reference",
+        "Lee et al. 2023. More results\nDOI: 10.1234/other"]);
+    const [choice] = await context.pdfChoices([parent], "users/25");
+    assert.equal(choice.attachmentID, 30);
+    assert.equal(choice.pageRange, undefined);
+});
+
+test("cancelling while searching a collection stops before scanning a fallback copy", async () => {
+    const { context, parent, pages, reads } = pdfFixture();
+    const signal = { aborted: false };
+    const worker = context.Zotero.PDFWorker, read = worker.getFullText;
+    pages.set(30, ["", "Paper DOI: 10.1234/x Abstract", ""]);
+    worker.getFullText = async (id, limit) => {
+        if (limit > 1) signal.aborted = true;
+        return read(id, limit);
+    };
+    const choices = await context.pdfChoices([parent], "users/25", signal, assert.fail);
+    assert.equal(choices.length, 0);
+    assert.deepEqual(reads, [[30, 1], [30, 3]]);
+});
+
+test("a changed page count or incomplete worker response cannot authorize a whole file", async () => {
+    for (const invalid of [{ totalPages: 3 }, { extractedPages: 1 }]) {
+        const { context, parent } = pdfFixture();
+        context.Zotero.PDFWorker.getFullText = async (id, limit) => ({
+            totalPages: 2, text: "DOI: 10.1234/x", ...(limit === 1 ? {} : invalid),
+        });
+        assert.equal((await context.pdfChoices([parent], "users/25")).length, 0);
+    }
+});
+
+test("later citations, conflicting headers and supplementary material never authorize a PDF", async () => {
+    const { context, parent, pages } = pdfFixture();
+    const title = "Cloud cover by latitude";
+    const original = parent.getField;
+    parent.getField = name => name === "title" ? title : original(name);
+    pages.set(30, [
+        "An unrelated article\nDOI: 10.1234/other", "References\n" + title + "\nDOI: 10.1234/x",
+        "Lee et al. " + title + ". DOI: 10.1234/x", "DOI: 10.1234/x", title,
+        "Supplementary information for " + title + "\nDOI: 10.1234/x\nAbstract",
+        title + "\nDOI: 10.1234/wrong\nAbstract", title + "\narXiv:2210.12346\nAbstract",
+    ]);
+    pages.set(31, ["Publisher cover", "Journal\nCLOUD cov-\ner by latitude\nAuthor\nAbstract"]);
+    const [choice] = await context.pdfChoices([parent], "users/25");
+    assert.equal(choice.attachmentID, 31);
+    assert.equal(choice.match, "title");
+    assert.equal(choice.matchPage, 2);
+});
+
+test("the page count before a matching article cannot hide a severely truncated copy", async () => {
+    const { context, parent, pages } = pdfFixture();
+    const original = parent.getField;
+    parent.getField = name => name === "pages" ? "10–18" : original(name);
+    const header = "Paper\nDOI: 10.1234/x\nAbstract";
+    pages.set(30, [...Array(12).fill("Another article"), header, "Body"]);
+    pages.set(31, ["Cover", header, ...Array(7).fill("Body")]);
+    const [choice] = await context.pdfChoices([parent], "users/25");
+    assert.equal(choice.attachmentID, 31);
+});
+
 test("a two-page excerpt is reported unless a complete matching attachment is available", async () => {
     const { context, parent, first, second, pages, pageCounts, reads } = pdfFixture();
     const getField = parent.getField;
@@ -139,7 +317,7 @@ test("a two-page excerpt is reported unless a complete matching attachment is av
     pages.set(second.id, "DOI: 10.1234/x");
     const choices = await scan();
     assert.deepEqual(wire(choices.map(pdf => pdf.attachmentID)), [second.id]);
-    assert.deepEqual(reads.slice(-2), [[first.id, 1], [second.id, 1]]);
+    assert.deepEqual(reads.slice(-3), [[first.id, 1], [second.id, 1], [second.id, 24]]);
     assert.deepEqual(skipped, []);
 });
 
@@ -162,7 +340,7 @@ test("minor page differences and extra stored PDFs are advisory without reading 
         ["PARENT00", [{ kind: "short", actual: 22, expected: 24 }]],
         ["PARENT01", [{ kind: "multiple", actual: 2 }]],
     ]);
-    assert.deepEqual(reads, [[30, 1], [32, 1]]);
+    assert.deepEqual(reads, [[30, 1], [30, 22], [32, 1]]);
     assert.deepEqual(hashed, ["/local/30", "/local/32"]);
 });
 

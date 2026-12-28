@@ -311,7 +311,11 @@ function openPanel(window) {
                 else selectedPDFs.delete(pdf);
                 updateExportActions();
             };
-            label.append(checkbox, pdf.label + " · Matched by " + pdf.match + (indexed ? " · Indexed" : ""));
+            label.append(checkbox, pdf.label + " · Matched by " + pdf.match
+                + " on PDF page " + pdf.matchPage
+                + (pdf.pageRange ? " · Only pages " + pdf.pageRange.first + "–"
+                    + pdf.pageRange.last + " of " + pdf.pageRange.total : "")
+                + (indexed ? " · Indexed" : ""));
             field("pdfs").append(label);
         }
         updateExportActions();

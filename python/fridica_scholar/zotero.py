@@ -31,7 +31,14 @@ class IncompletePDF(ValueError):
         )
 
 
-def page_shortfall(pages, content):
+def _page_count(content):
+    try:
+        return len(article._pdf(content))
+    except ImportError:
+        raise article.MissingPDFSupport("Install fridica-scholar[pdf] to inspect PDFs") from None
+
+
+def page_shortfall(pages, content, *, actual=None):
     """Mirror the plugin's conservative test using the exported PDF's actual length."""
     if not isinstance(pages, str):
         return None
@@ -43,10 +50,8 @@ def page_shortfall(pages, content):
     expected = int(match[3]) - int(match[2]) + 1
     if expected < 4:
         return None
-    try:
-        actual = len(article._pdf(content))
-    except ImportError:
-        raise article.MissingPDFSupport("Install fridica-scholar[pdf] to inspect PDFs") from None
+    if actual is None:
+        actual = _page_count(content)
     if actual * 2 <= expected and expected - actual >= 3:
         return actual, expected
     return None
@@ -182,18 +187,77 @@ def validate_identity(source, *, allow_local=False):
         raise ValueError("Invalid Zotero item key")
 
 
+def validate_pdf_range(source):
+    """Check the local link between a Zotero attachment and one paper inside it."""
+    validate_identity(source, allow_local=True)
+    span = source["pdf_range"]
+    pages = {"first", "last", "total"}
+    digests = {"original_sha256": 64, "original_md5": 32, "excerpt_sha256": 64}
+    if (
+        not isinstance(span, dict)
+        or span.keys() != pages | digests.keys()
+        or not all(type(span[k]) is int for k in pages)
+        or not 1 <= span["first"] <= span["last"] <= span["total"] <= article._MAX_PAGES
+        or (span["first"] == 1 and span["last"] == span["total"])
+        or not all(
+            isinstance(span[k], str)
+            and len(span[k]) == length
+            and re.fullmatch("[0-9a-f]+", span[k])
+            for k, length in digests.items()
+        )
+        or span["original_sha256"] == span["excerpt_sha256"]
+        or not isinstance(source.get("doi"), str)
+        or _native.publication_doi(source["doi"]) != source["doi"]
+        or not all(
+            type(v) is int and 0 <= v < 2**53
+            for v in (source.get("version"), source.get("client_version", 0))
+        )
+        or source["key"] == source["attachment_key"]
+    ):
+        raise ValueError("Invalid Zotero PDF range or source binding")
+
+
+def check_excerpt(source, sha256, page_count=None):
+    """Bind even offline and resumed jobs to the exported pages."""
+    if "pdf_range" in source:
+        span = source["pdf_range"]
+        if sha256 != span["excerpt_sha256"]:
+            raise ValueError("PDF excerpt digest does not match the Zotero export")
+        if page_count is not None and page_count != span["last"] - span["first"] + 1:
+            raise ValueError("PDF excerpt page count does not match the Zotero range")
+
+
+def read_export(source, pdf, expected_sha256):
+    """Inspect excerpt geometry on the caller thread before parsing."""
+    if pdf is None:
+        raise ValueError("Supply --pdf to verify the Zotero attachment.")
+    content = _read(Path(pdf), _MAX_BYTES)
+    if expected_sha256 is None and "pdf_range" not in source:
+        return content, None
+    digest = hashlib.sha256(content).hexdigest()
+    if expected_sha256 is not None and digest != expected_sha256:
+        raise ValueError("Exported PDF changed during validation.")
+    if "pdf_range" in source:
+        count = _page_count(content)
+        check_excerpt(source, digest, count)
+        return content, count
+    return content, None
+
+
 def check_source(source, pdf, *, expected_sha256=None, require_doi=False):
     """Verify identity and file contents without changing the exported sync version."""
     validate_identity(source)
     library = source["library"]
-    if pdf is None:
-        raise ValueError("Supply --pdf to verify the Zotero attachment.")
-    content = _read(Path(pdf), _MAX_BYTES)
-    if expected_sha256 is not None and hashlib.sha256(content).hexdigest() != expected_sha256:
-        raise ValueError("Exported PDF changed during validation.")
+    if "pdf_range" in source:
+        validate_pdf_range(source)
+    content, page_count = read_export(source, pdf, expected_sha256)
     # Zotero exposes a file checksum under data.md5. Use it only for comparison
     # with the desktop copy. The bundle and the server still use SHA-256.
-    checksum = hashlib.md5(content, usedforsecurity=False).hexdigest()
+    checksum = (
+        source["pdf_range"]["original_md5"]
+        if "pdf_range" in source
+        else hashlib.md5(content, usedforsecurity=False).hexdigest()
+    )
     try:
         parent = _record(library, source["key"])
         attachment = _record(library, source["attachment_key"])
@@ -220,7 +284,7 @@ def check_source(source, pdf, *, expected_sha256=None, require_doi=False):
             raise MissingDOI("Connect to Scholar and rescan the paper to resolve its DOI.")
         if doi and "doi" in source and doi != source.get("arxiv_doi", source["doi"]):
             raise ValueError("Zotero DOI changed. Review and export the PDF again.")
-    if require_doi and (counts := page_shortfall(parent.get("pages"), content)):
+    if require_doi and (counts := page_shortfall(parent.get("pages"), content, actual=page_count)):
         actual, expected = counts
         title = parent.get("title")
         raise IncompletePDF(

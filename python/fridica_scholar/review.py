@@ -44,6 +44,17 @@ def _zotero_link(source):
 
 def _scan_message(warning):
     kind = warning["kind"]
+    if kind == "range":
+        first, total = warning["first"], warning["total"]
+        if type(total) is not int or not 1 <= total <= 1_000_000 or (
+            first is not None and (type(first) is not int or not 1 <= first <= total)
+        ):
+            raise ValueError("Invalid article range warning")
+        where = f" near PDF page {first} of {total}" if first else f" in a {total}-page PDF"
+        return (
+            f"Uncertain article boundaries{where}. No pages were exported. "
+            "Check the printed page range in Zotero or attach a single-paper PDF, then rescan."
+        )
     if kind in ("multiple", "short", "incomplete"):
         actual = warning["actual"]
         if type(actual) is not int or not 1 <= actual <= 1_000_000:
@@ -63,11 +74,11 @@ def _scan_message(warning):
             if kind == "incomplete"
             else "Check the printed page range. A different edition may be complete."
         )
-        return f"PDF has {actual} pages. Zotero suggests {expected}. {action}"
+        return f"{actual} PDF pages available from the match. Zotero suggests {expected}. {action}"
     return {
         "mismatch": "A PDF did not match the article title or identifiers.",
-        "unreadable": "Zotero could not read the first page of a PDF.",
-        "no-text": "A PDF has no first-page text for matching. Check for a scanned page.",
+        "unreadable": "Zotero could not read the PDF pages for matching.",
+        "no-text": "No searchable text in the scanned PDF pages. Check for an image-only copy.",
     }[kind]
 
 
@@ -82,7 +93,7 @@ def _scan_card(path, collect=None):
         or path.name != f"pdf-scan-{library.replace('/', '-')}-{key}.json"
         or not isinstance(info["title"], str)
         or not isinstance(info["warnings"], list)
-        or len(info["warnings"]) > 6
+        or len(info["warnings"]) > 7
     ):
         raise ValueError("Invalid Zotero PDF scan")
     details = [msg for w in info["warnings"] if (msg := _scan_message(w))]

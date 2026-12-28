@@ -44,7 +44,13 @@ fridica-scholar validate docs/p4/example --pdf docs/p4/example/input.pdf
 
 Follow [server setup](storage.md) once. In the [Zotero plugin](../../plugins/zotero/README.md#export-selected-pdfs),
 connect to the same Scholar server and open **Export selected PDFs…**.
-Review the first-page match and use **Sync and export checked PDFs**.
+Review the matching PDF page and selected range, then use **Sync and export checked PDFs**.
+For papers inside larger PDFs the plugin exports only the identified pages.
+The parser, page images and embeddings count from page 1 of that excerpt.
+The local `source.json` records the original physical page range and
+checksums under `pdf_range`. The server receives the excerpt's SHA-256 and
+the portable Zotero binding. Update the plugin and companion together for
+these jobs.
 The plugin syncs the parent metadata before creating the local job.
 Keep Zotero open with
 the local API enabled for personal accounts and groups. Set `SCHOLAR_URL`
@@ -61,7 +67,11 @@ producer's compatible bundle.
 
 ### Choose the provider
 
-Codex is the default. To parse with [Claude Code](https://code.claude.com/docs/en/headless)
+Codex is the default. Scholar requests Astra 6.3 (`gpt-6.3-astra`) with
+medium reasoning effort for each PDF extraction, recovery, assessment and
+audit pass. The Codex account needs access to this model. This setting
+does not change the separate server-side DOI lookup.
+To parse with [Claude Code](https://code.claude.com/docs/en/headless)
 instead, install its CLI, sign in once by running `claude`, and add
 `--provider claude` to `parse`, `repair`, `import` or `review --serve`.
 Set `SCHOLAR_PDF_PROVIDER=claude` to select it for every command in a
@@ -328,11 +338,13 @@ even when an extraction is incomplete. Dry runs leave it unchanged. Keep
 this file private. It contains paper metadata and local file links for
 unresolved parses and PDF warnings across the profile.
 
-**PDF scan warnings** include first-page failures, mismatches, copies at
-least two pages shorter than the publication range and multiple local
+**PDF scan warnings** include uncertain article boundaries, unreadable
+pages, mismatches, copies missing at least two pages and multiple local
 attachments, including skipped or already indexed papers. A one-page
 difference in either direction is acceptable. An attachment count alone
-cannot establish duplication.
+cannot establish duplication. If no copy has a clear page range, the
+plugin skips the paper. Check the printed pages in Zotero or attach a
+single-paper PDF, then rescan.
 Run `fridica-scholar review` after a preview without an import. A successful
 clean rescan clears the item's scan warnings. **Likely incomplete PDFs**
 shows blocked managed jobs whose source hash and page count still match

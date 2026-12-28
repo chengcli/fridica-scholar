@@ -70,8 +70,9 @@ _MODEL_ERRORS = (
 
 def _source(value):
     if isinstance(value, (str, Path)):
-        value = json.loads(_read(Path(value), 16 * 1024))
+        value = json.loads(_read(Path(value), 16 * 1024), object_pairs_hook=_object)
     fields = {"manager", "library", "key", "attachment_key", "version"}
+    optional = {"paper_id", "doi", "doi_origin", "arxiv_doi", "pdf_range"}
     if isinstance(value, dict) and "client_version" in value:
         if (
             value.get("manager") != "zotero"
@@ -82,13 +83,13 @@ def _source(value):
         fields.add("client_version")
     if (
         not isinstance(value, dict)
-        or not fields <= value.keys() <= fields | {"paper_id", "doi", "doi_origin", "arxiv_doi"}
+        or not fields <= value.keys() <= fields | optional
         or type(value["version"]) is not int
         or value["version"] < 0
         or not all(
             isinstance(v, str) and v.strip()
             for k, v in value.items()
-            if k not in ("version", "client_version")
+            if k not in ("version", "client_version", "pdf_range")
         )
     ):
         raise ValueError("Invalid source binding")
@@ -113,13 +114,14 @@ def _source(value):
         or _native.publication_doi(value["arxiv_doi"]) != value["arxiv_doi"]
     ):
         raise ValueError("Expected an arXiv DOI linked to the published paper")
+    if "pdf_range" in value:
+        zotero.validate_pdf_range(value)
     return value
 
 
 def _portable(binding):
-    return {
-        k: v for k, v in binding.items() if k not in ("client_version", "doi_origin", "arxiv_doi")
-    }
+    local = {"client_version", "doi_origin", "arxiv_doi", "pdf_range"}
+    return {k: v for k, v in binding.items() if k not in local}
 
 
 def _batches(vectors):
@@ -170,6 +172,22 @@ def _remove_export(pdf, revision):
         pdf.unlink()
 
 
+def _check_job_excerpt(job, source, digest):
+    # Review retries validate the PDF against the receipt themselves. Cleanup runs
+    # concurrently with parsing, so never open PyMuPDF on its background thread.
+    if "pdf_range" not in source:
+        return
+    bundle = job / "bundle"
+    receipt = bundle / "receipt.json"
+    count = None
+    if not bundle.is_symlink() and os.path.lexists(receipt):
+        data = json.loads(_read(receipt, 64 * 1024), object_pairs_hook=_object)
+        if not isinstance(data, dict) or type(data.get("page_count")) is not int:
+            raise ValueError("Invalid PDF excerpt receipt")
+        count = data["page_count"]
+    zotero.check_excerpt(source, digest, count)
+
+
 def _cleanup_indexed(job, source, status):
     """Remove only the verified job outputs and the private PDF copy."""
     _managed_job(job)
@@ -177,6 +195,7 @@ def _cleanup_indexed(job, source, status):
         raise ValueError("Zotero job changed during indexing")
     bundle, pdf, receipt = job / "bundle", job / "input.pdf", job / "indexed.json"
     parse_id, digest = status["parse_id"], status.get("source_sha256")
+    _check_job_excerpt(job, source, digest)
     revision = pdf.lstat() if os.path.lexists(pdf) else None
     if os.path.lexists(receipt):
         expected = {"parse_id": parse_id, "source_sha256": digest}
@@ -243,9 +262,11 @@ class SemanticLibrary(Library):
         """Preview without a digest, reserve with a digest, renew with the same lease."""
         if not self.private:
             raise ValueError("Use a private library account to request a parse reservation")
-        binding = _portable(_source(source))
+        source = _source(source)
+        binding = _portable(source)
         body = {"source": binding}
         if source_sha256 is not None:
+            zotero.check_excerpt(source, source_sha256)
             body["source_sha256"] = source_sha256
         if lease is not None:
             body["lease"] = str(UUID(lease))
@@ -326,15 +347,18 @@ class SemanticLibrary(Library):
     ) -> dict:
         """Check desktop revisions when present. Only send the portable source binding."""
         binding = _source(source)
+        if "pdf_range" in binding and pdf is None:
+            raise ValueError("Supply --pdf to verify the Zotero PDF excerpt")
         if check_zotero is None:
             check_zotero = (
                 binding["manager"] == "zotero"
-                and ("client_version" in binding or require_doi)
+                and ("client_version" in binding or "pdf_range" in binding or require_doi)
                 and not binding["library"].startswith("local/")
             )
         with tempfile.TemporaryDirectory(prefix="scholar-upload-") as tmp:
             root = Path(tmp)
             doc = validate_bundle(bundle, source=pdf, destination=root)
+            zotero.check_excerpt(binding, doc["source_sha256"], doc["page_count"])
             if expected_sha256 is not None and doc["source_sha256"] != expected_sha256:
                 raise ValueError("Validated PDF does not match the approved batch")
             if check_zotero:
@@ -608,6 +632,7 @@ def _batch_jobs(path):
         job = _managed_job(path.parent / entry["job"])
         source = _source(entry["source"])
         zotero.validate_identity(source, allow_local=True)
+        zotero.check_excerpt(source, entry["sha256"])
         parent = (source["library"], source["key"])
         if job in jobs or parent in parents:
             raise ValueError("Duplicate job or parent in Zotero batch")
@@ -628,6 +653,8 @@ def _check_pdf(job, source, digest):
     if not source["library"].startswith("local/"):
         with zotero.record_pdf_warning(_managed_job(job)):
             zotero.check_source(source, job / "input.pdf", expected_sha256=digest, require_doi=True)
+    elif "pdf_range" in source:
+        zotero.read_export(source, job / "input.pdf", digest)
 
 
 def _preflight(client, args, job, source, digest):
@@ -661,6 +688,7 @@ def _follow(client, job, source, digest, plan, deadline, cancel):
     }
     if source != _source(_managed_job(job) / "source.json"):
         raise ValueError("Zotero job changed while waiting for the article")
+    zotero.check_excerpt(source, digest)
     pdf, bundle = job / "input.pdf", job / "bundle"
     revision = pdf.lstat()
     if hashlib.sha256(_read(pdf, _MAX_BYTES)).hexdigest() != digest:
@@ -705,7 +733,7 @@ def _upload_job(client, args, job):
     source = _source(job / "source.json")
     if source["manager"] != "zotero":
         raise ValueError("Expected a Zotero export")
-    digest, lease = None, None
+    digest, lease = source.get("pdf_range", {}).get("excerpt_sha256"), None
     if client.private:
         digest = hashlib.sha256(_read(job / "input.pdf", _MAX_BYTES)).hexdigest()
         plan = _preflight(client, args, job, source, digest)
@@ -759,7 +787,9 @@ def _batch_item(args, job, entry):
             return {"status": "skipped", "parse_id": saved["parse_id"]}
         # Completion is recorded before any unlink. Resume only the verified cleanup.
         return {"status": "queued", "parse_id": saved["parse_id"]}
-    if hashlib.sha256(_read(pdf, _MAX_BYTES)).hexdigest() != entry["sha256"]:
+    if args.dry_run and "pdf_range" in entry["source"]:
+        zotero.read_export(entry["source"], pdf, entry["sha256"])
+    elif hashlib.sha256(_read(pdf, _MAX_BYTES)).hexdigest() != entry["sha256"]:
         raise ValueError("Zotero PDF changed since batch export")
     if args.dry_run:
         if os.path.lexists(bundle):
@@ -779,7 +809,14 @@ _INDEXING_SLOTS = 2
 def _review_job(job):
     source = _source(_managed_job(job) / "source.json")
     zotero.validate_identity(source, allow_local=True)
-    return source, _indexed_receipt(job)
+    indexed = _indexed_receipt(job)
+    if indexed:
+        zotero.check_excerpt(source, indexed["source_sha256"])
+    elif "pdf_range" in source and (
+        (job / "bundle").exists() or (job / "pdf-warning.json").exists()
+    ):
+        _check_job_excerpt(job, source, review._pdf_digest(job))
+    return source, indexed
 
 
 @contextmanager

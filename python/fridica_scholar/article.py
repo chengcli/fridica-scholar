@@ -386,6 +386,8 @@ def _remaining_parse_files(bundle, status):
 _PROVIDERS = {"codex": "Codex", "claude": "Claude"}
 _PROVIDER_ENV = "SCHOLAR_PDF_PROVIDER"
 # Pin the defaults so a batch never depends on the account's interactive settings.
+_CODEX_MODEL = "gpt-6.3-astra"
+_CODEX_EFFORT = "medium"
 _CLAUDE_MODEL = ("SCHOLAR_CLAUDE_MODEL", "claude-opus-5-6")
 _CLAUDE_EFFORT = ("SCHOLAR_CLAUDE_EFFORT", "medium")
 _CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -485,6 +487,10 @@ def _command(provider, result):
         return [
             "codex",
             "exec",
+            "--model",
+            _CODEX_MODEL,
+            "--effort",
+            _CODEX_EFFORT,
             "--ephemeral",
             "--skip-git-repo-check",
             "--sandbox",

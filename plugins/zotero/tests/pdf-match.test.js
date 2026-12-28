@@ -120,7 +120,7 @@ test("distinctive titles tolerate formatting and word breaks without partial mat
     assert.equal(match("DOI:10.1234/x", { title: "", DOI: "10.1234/x" }), null);
 });
 
-test("references, secondary material and later pages cannot establish a match", () => {
+test("a single header check excludes references, secondary material and text on another page", () => {
     for (const prefix of [
         "A different paper\nReferences\n", "Smith et al. Abstract We compare ", "An article Bibliography 1. ",
         "A different paper\f", "Supplementary material for ", "Supporting information for ",
