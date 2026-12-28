@@ -183,6 +183,7 @@ async fn authorize(State(grants): State<Grants>, mut req: Request, next: Next) -
 pub(super) fn library_router() -> Router<Store> {
     Router::new()
         .route("/v1/library/content/plan", post(processing::plan))
+        .route("/v1/library/content/items/{id}", get(processing::current))
         .route("/v1/library/content/uploads", post(processing::reserve))
         .route(
             "/v1/library/content/uploads/{id}/{page}/{part}",

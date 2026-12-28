@@ -162,6 +162,23 @@ pub(super) async fn plan(
     // slot exists yet. Finishing an upload takes the same lock.
     lock_scope(&mut tx, link.article, link.scope).await?;
     let profile_id = profile_id.or_else(|| link.default_profile.clone());
+    // Joining the default index never grants replacement rights. Test the
+    // current uploader under the same lock that serializes publication.
+    if refresh && link.scope == link.article {
+        let borrowed: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM scholar_parses p WHERE p.scope='catalogue'
+               AND p.article_id=$1 AND p.attachment_key=p.article_id::text AND p.status='current'
+               AND NOT EXISTS (SELECT FROM scholar_parse_receipts r
+                               WHERE r.parse_id=p.id AND r.library_id=$2))",
+        )
+        .bind(link.article)
+        .bind(user.library)
+        .fetch_one(&mut *tx)
+        .await?;
+        if borrowed {
+            return Err(Error::Forbidden);
+        }
+    }
     if !refresh {
         let current: Option<(Uuid, Option<String>, Option<String>)> = sqlx::query_as(
             "SELECT p.id,(SELECT g.profile_id FROM scholar_generations g
@@ -488,6 +505,28 @@ pub(super) async fn status(
     .ok_or(Error::NotFound)?;
     tx.commit().await?;
     Ok(Json(response))
+}
+
+// A saved DOI can have no manager binding or local attachment. Resolve its
+// current document without offering a file or reserving work.
+pub(super) async fn current(
+    State(db): State<Store>,
+    Extension(user): Extension<Principal>,
+    Path(item): Path<Uuid>,
+) -> Result<Json<Value>> {
+    let mut tx = user.begin(&db).await?;
+    let value = sqlx::query_scalar(
+        "SELECT jsonb_build_object('paper_id',item_id,'article_id',article_id,'parse_id',parse_id)
+         FROM scholar_library_parses
+         WHERE library_id=$1 AND item_id=$2 AND profile_id IS NULL",
+    )
+    .bind(user.library)
+    .bind(item)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(Error::NotFound)?;
+    tx.commit().await?;
+    Ok(Json(value))
 }
 
 pub(super) async fn read(

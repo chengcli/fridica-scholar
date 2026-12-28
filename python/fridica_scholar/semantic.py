@@ -468,6 +468,23 @@ class SemanticLibrary(Library):
         data = self._request("GET", f"{prefix}/{int(page)}")
         return base64.b64decode(data["data"], validate=True)
 
+    def current_parse(self, item_id: str) -> str:
+        """Resolve a private library entry to its current parse, even without a PDF."""
+        if not self.private:
+            raise ValueError("Use a personal library to resolve a saved entry")
+        result = self._request("GET", f"library/content/items/{UUID(item_id)}")
+        return str(UUID(result["parse_id"]))
+
+    def parsed_document(self, parse_id: str) -> dict:
+        """Read the complete validated article, including page and block metadata."""
+        return json.loads(self._artifact(f"{self._content}/articles/{UUID(parse_id)}", 0))
+
+    def rendered_page(self, parse_id: str, page: int) -> bytes:
+        """Read a rendered PNG by its one-based page number in this parse."""
+        if type(page) is not int or not 1 <= page <= 1000:
+            raise ValueError("Expected a one-based page number between 1 and 1000")
+        return self._artifact(f"{self._content}/articles/{UUID(parse_id)}", page)
+
     def work_once(self, encoder) -> dict | None:
         """Claim one article for an explicit local encoder, or return None when idle."""
         claim = self._request("POST", "content/claim", {"profile": encoder.profile})

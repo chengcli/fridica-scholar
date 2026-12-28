@@ -1,5 +1,6 @@
 """Owner-only transfer of one legacy manager library, using disposable PostgreSQL."""
 
+import base64
 import json
 import secrets
 import subprocess
@@ -147,7 +148,7 @@ class LibraryAdoptionTests(ServiceFixture):
         self.assertEqual(result, parse_id)
         self.assertEqual(
             self.sql("SELECT scope,article_id,attachment_key FROM scholar_parses;"),
-            f"catalogue|{item['article_id']}|{library}",
+            f"catalogue|{item['article_id']}|{item['article_id']}",
         )
 
     def batch(self, account, rows, operation="copy", *, rollback=False, **options):
@@ -228,6 +229,15 @@ class LibraryAdoptionTests(ServiceFixture):
             self.assertEqual(private["attachment_key"], row["attachment_key"])
             with self.rejected(404):
                 Library(url, bob["token"])._request("GET", "library/" + path)
+            peer = Library(url, bob["token"])
+            saved = peer.import_paper({"doi": row["doi"]})
+            reused = peer._request("GET", "library/" + path)
+            self.assertTrue(reused["embedding_ready"])
+            self.assertEqual(reused["paper_id"], saved["id"])
+            self.assertNotIn("source_sha256", reused)
+            for page, expected in [("0", b"manifest"), ("1", b"page")]:
+                data = peer._request("GET", "library/" + path.removesuffix("status") + page)
+                self.assertEqual(base64.b64decode(data["data"]), expected)
         arriving = self.fixture_parse("DEF12345", second["id"], "10.1234/moon")
         self.assertCountEqual(self.batch(alice, [row, arriving]), ["already_copied", "copied"])
         self.assertEqual(self.sql("SELECT count(*) FROM scholar_parse_receipts;"), "2")
@@ -239,6 +249,41 @@ class LibraryAdoptionTests(ServiceFixture):
         self.assertEqual(self.batch(alice, [row, arriving]), ["already_moved"] * 2)
         self.assertEqual(self.sql("SELECT count(*) FROM scholar_parses;"), "2")
         self.assertEqual(self.sql("SELECT count(*) FROM scholar_vectors;"), "2")
+
+    def test_publish_existing_private_index_keeps_vectors_and_receipt(self):
+        alice, bob = self.accounts
+        with self.server(accounts=self.accounts) as url:
+            work = Library(url, self.curator).import_paper(record("ABC12345", "one"))
+            owner = Library(url, alice["token"]).me()["library_id"]
+        row = self.fixture_parse("ABC12345", work["id"], "10.1234/planet")
+        self.adopt(alice["id"])
+        self.assertEqual(self.batch(alice, [row]), ["copied"])
+        # Simulate the private scope retained when upgrading from 0010.
+        self.sql(
+            """UPDATE scholar_parses SET attachment_key=:'owner' WHERE scope='catalogue';
+               INSERT INTO scholar_content_grants(library_id,article_id,reuse_scope)
+               SELECT library_id,article_id,library_id FROM scholar_library_items;""",
+            owner=owner,
+        )
+        publish = (ROOT / "docs/p5/publish_indexes.sql").read_text() + (
+            "\nSELECT parse_id FROM pg_temp.scholar_publish_indexes(:'owner');"
+        )
+        with self.server(accounts=self.accounts) as url:
+            peer = Library(url, bob["token"])
+            peer.import_paper({"doi": row["doi"]})
+            path = f"library/content/articles/{row['parse_id']}/status"
+            with self.rejected(404):
+                peer._request("GET", path)
+            self.assertEqual(self.sql(publish, owner=peer.me()["library_id"]), "")
+            self.sql("UPDATE scholar_generations SET ready=false WHERE scope='catalogue';")
+            self.assertEqual(self.sql(publish, owner=owner), "")
+            self.sql("UPDATE scholar_generations SET ready=true WHERE scope='catalogue';")
+            self.assertEqual(self.sql(publish, owner=owner), row["parse_id"])
+            self.assertEqual(self.sql(publish, owner=owner), "")
+            self.assertTrue(peer._request("GET", path)["embedding_ready"])
+            self.assertNotIn("attachment_key", peer._request("GET", path))
+        self.assertEqual(self.sql("SELECT count(*) FROM scholar_parse_receipts;"), "1")
+        self.assertEqual(self.sql("SELECT count(*) FROM scholar_vectors WHERE scope='catalogue';"), "1")
 
     def test_only_unambiguous_complete_unleased_files_are_transferred(self):
         alice = self.accounts[0]

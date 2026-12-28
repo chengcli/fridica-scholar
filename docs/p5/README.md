@@ -15,8 +15,9 @@ to the library. The
 and have their own acceptance checks.
 
 [Private account setup](accounts.md) covers migrations 0006 through 0009,
-multiple reference managers, journal identifiers and authorized index
-reuse. The [architecture review](catalogue.md) explains why account,
+multiple reference managers, journal identifiers and the default catalogue
+index introduced in migration 0011. Migration 0012 adds [full document and
+page access](accounts.md#read-a-shared-document). The [architecture review](catalogue.md) explains why account,
 work, article and author UUIDs are independent. The curation operations
 below use the trusted curator workspace.
 

@@ -84,9 +84,9 @@ BEGIN
         IF EXISTS (SELECT FROM scholar_content_grants g WHERE g.article_id=target.article_id
                    AND target_library IN (g.library_id,g.reuse_scope))
            OR EXISTS (SELECT FROM scholar_parse_slots j WHERE j.article_id=target.article_id
-                      AND j.reuse_scope=target_library)
+                      AND j.reuse_scope IN (target_library,target.article_id))
            OR EXISTS (SELECT FROM scholar_parses p WHERE p.scope='catalogue'
-                      AND p.article_id=target.article_id AND p.attachment_key=target_library::text
+                      AND p.article_id=target.article_id AND p.attachment_key=target.article_id::text
                       AND p.id<>f.parse_id AND p.status IN ('staging','current')) THEN
             outcome := 'conflict'; RETURN NEXT; CONTINUE;
         END IF;
@@ -94,7 +94,7 @@ BEGIN
         SELECT p.* INTO saved FROM scholar_parses p
          WHERE p.scope='catalogue' AND p.id=f.parse_id FOR UPDATE;
         IF FOUND AND (saved.article_id<>target.article_id OR saved.status<>'current'
-            OR saved.attachment_key<>target_library::text OR saved.source_sha256<>f.source_sha256
+            OR saved.attachment_key<>target.article_id::text OR saved.source_sha256<>f.source_sha256
             OR NOT EXISTS (SELECT FROM scholar_parse_receipts r WHERE r.parse_id=f.parse_id
                 AND r.library_id=target_library AND r.source_id=target.source_id
                 AND r.source_revision=target.revision AND r.attachment_key=f.attachment_key

@@ -12,7 +12,11 @@ This checkout supports [private accounts](p5/accounts.md), Zotero and RIS
 imports. Users can connect multiple sources to one personal library. One
 article UUID identifies each normalized DOI. Curators link editions to
 people and journals through verified ORCIDs and ISSN assignments. A server
-reservation coordinates parsing and index reuse for authorized readers.
+reservation coordinates parsing across users. Migration 0011 enables
+[automatic index reuse](p5/accounts.md#reuse-a-catalogue-index) for the same
+DOI and profile. Migration 0012 shares the full parsed article and rendered
+pages with libraries that save the same edition. Each contributor's
+reference manager records and original PDF stay private.
 
 The [architecture review and migration plan](p5/catalogue.md) covers
 account isolation, P5 catalogue identities, P4 content reuse and a common

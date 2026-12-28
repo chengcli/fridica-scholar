@@ -39,7 +39,10 @@ Each user can connect Zotero and import [RIS files](docs/p5/accounts.md#save-and
 from other reference managers. Set `SCHOLAR_URL` and `SCHOLAR_LIBRARY_TOKEN`
 on the workstation. Scholar saves personal notes, tags and sources separately
 from the [shared DOI, ORCID and journal catalogue](docs/p5/catalogue.md).
-Users with explicit permission can reuse an existing article index.
+Saving a DOI automatically reuses its [catalogue index](docs/p5/accounts.md#reuse-a-catalogue-index)
+for the same embedding profile. Members who save that edition can read its
+[full parsed document and rendered pages](docs/p5/accounts.md#read-a-shared-document)
+and use visual reranking. Original PDF attachments and upload receipts stay private.
 
 ```sh
 fridica-scholar import-ris references.ris --stream research

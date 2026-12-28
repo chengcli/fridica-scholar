@@ -147,11 +147,92 @@ A private library can still display and search its own pending claims.
 Lists of papers, author profiles, citation edges, bylines, events and
 inventory counts are scoped to the requesting account.
 
+## Reuse a catalogue index
+
+Under [migration 0011](../../migrations/0011_shared_indexes.sql), saving
+the same normalized DOI in another library makes its catalogue index
+searchable immediately. This works across reference managers, including
+when the second user saves only a DOI. A preprint and a journal edition
+with different DOIs keep independent indexes.
+
+For each edition, the first upload reserves a single slot. Other clients
+wait for that parse. Each embedding profile needs one ready generation.
+An existing parse can serve another profile without a new PDF import.
+Only the contributing library may explicitly refresh the default parse.
+Removing an entry ends that library's access and leaves the index available
+to the other libraries that saved the DOI.
+
+## Read a shared document
+
+[Migration 0012](../../migrations/0012_catalogue_documents.sql) extends
+catalogue reuse to the full parsed JSON and every rendered PNG, including
+existing catalogue indexes. A user or their read-only agent can read these
+artifacts after saving the DOI. Visual reranking can use the same pages.
+The owner can still restrict a copy to a private scope or a specific group.
+
+With a personal token, use the saved entry's `id` to resolve its current
+parse. Search evidence also carries a `parse_id`. Use that exact ID when
+following a citation so its page numbers refer to the matching revision.
+
+```python
+from fridica_scholar.semantic import SemanticLibrary
+
+db = SemanticLibrary(private=True)
+parse_id = db.current_parse(saved_item["id"])
+document = db.parsed_document(parse_id)
+first_page_png = db.rendered_page(parse_id, 1)
+```
+
+The HTTP equivalents are `GET /v1/library/content/items/{item_id}` and
+`GET /v1/library/content/articles/{parse_id}/{page}`. The latter returns
+base64 in `data`. Page zero is the full document. Positive page numbers
+select PNGs. Each read checks current access. A removed entry, an unrelated
+library's item ID or an unavailable parse returns 404.
+
+The document preserves its source SHA-256, producer details, block locations
+and uncertainty annotations. The original PDF, manager keys, library notes,
+collections, tags and upload receipts remain private. Anyone with access to
+the edition can see markings or download notices printed on the pages.
+Use a private override before processing sensitive or annotated copies.
+
+## Publish previously private indexes
+
+The upgrade preserves existing private indexes and in-flight reservations
+with a per-library override. To make a library's ready indexes available
+to other members, confirm the contributor's approval to share the full
+document and page images. Stop uploads and workers. As the schema owner, supply the
+owning library UUID as the psql variable `library_id` and rehearse with
+rollback.
+
+```sql
+BEGIN;
+\i docs/p5/publish_indexes.sql
+SELECT * FROM pg_temp.scholar_publish_indexes(:'library_id');
+ROLLBACK;
+```
+
+Inspect the returned article and parse IDs before repeating with a commit.
+The [publication helper](publish_indexes.sql) moves current ready indexes
+in place. It preserves the original private receipts, parse UUIDs, pages
+and vectors. It skips conflicting scopes, pending jobs, inactive memberships
+and indexes with dependent grants. Repeat runs leave published rows alone.
+An index transferred from the original trusted workspace with the current
+adoption helpers goes directly into the catalogue.
+
 ## Authorize reuse
 
-Each article defaults to private processing. Check permissions for text,
-page images, annotations and embeddings before issuing a grant. A DOI
-or a matching hash never confers access.
+To keep a sensitive or annotated copy out of the common index, set a
+private override **before** requesting processing. Use the owning
+library's UUID as both `library_id` and `reuse_scope`.
+
+```sql
+INSERT INTO scholar_content_grants(library_id,article_id,reuse_scope)
+VALUES (:'library_id', :'article_id', :'library_id');
+```
+
+The article UUID is reserved for automatic catalogue reuse. Explicit
+sharing groups can restrict access to the group. Grants cover the full
+parsed document and page images as well as the index.
 
 To let a reader reuse an existing owner's private index, set the following
 psql variables to verified UUIDs. Use the owner's library UUID as the scope
@@ -174,7 +255,8 @@ UPDATE scholar_content_grants SET revoked_at=now()
 WHERE library_id=:'reader_library' AND article_id=:'article_id';
 ```
 
-Revocation restores the independent private scope. It cannot recall data
+Revocation or expiration restores the independent private scope. Deleting
+an override rejoins the default catalogue. Revocation cannot recall data
 already downloaded. Workers reject stale attempts and publish only after
 checking all expected vectors. Search keeps the last ready generation
 for each profile available while a replacement is incomplete.
