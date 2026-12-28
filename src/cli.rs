@@ -79,16 +79,27 @@ enum DbAction {
     Migrate,
     /// Drain pending title and identifier indexing jobs.
     Index,
+    /// Check the trusted catalogue in a read-only snapshot and emit a JSON report.
+    Integrity {
+        /// Fail if any recorded domain differs from this earlier, clean report.
+        #[arg(long, value_name = "REPORT.json")]
+        compare: Option<std::path::PathBuf>,
+    },
+}
+
+#[cfg(feature = "server")]
+async fn connect_database() -> Result<crate::knowledge::Store> {
+    let url = std::env::var("SCHOLAR_DATABASE_URL").context(
+        "set SCHOLAR_DATABASE_URL on the server. For an existing library use SCHOLAR_URL and the health command",
+    )?;
+    crate::knowledge::Store::connect(&url)
+        .await
+        .map_err(|_| anyhow::anyhow!("cannot connect to Scholar PostgreSQL database"))
 }
 
 #[cfg(feature = "server")]
 async fn database(skip_migrations: bool) -> Result<crate::knowledge::Store> {
-    let url = std::env::var("SCHOLAR_DATABASE_URL").context(
-        "set SCHOLAR_DATABASE_URL on the server. For an existing library use SCHOLAR_URL and the health command",
-    )?;
-    let db = crate::knowledge::Store::connect(&url)
-        .await
-        .map_err(|_| anyhow::anyhow!("cannot connect to Scholar PostgreSQL database"))?;
+    let db = connect_database().await?;
     if skip_migrations {
         db.check_schema().await?;
         return Ok(db);
@@ -103,23 +114,43 @@ async fn execute(command: Command) -> Result<String> {
     Ok(match command {
         Command::Health => health::check().await?,
         #[cfg(feature = "server")]
-        Command::Db { action } => {
-            let db = database(false).await?;
-            match action {
-                DbAction::Migrate => "Database migrated".to_owned(),
-                DbAction::Index => {
-                    let mut total = 0;
-                    loop {
-                        let count = db.index_pending().await?;
-                        total += count;
-                        if count < 100 {
-                            break;
-                        }
-                    }
-                    format!("Indexed {total} papers")
+        Command::Db { action } => match action {
+            DbAction::Integrity { compare } => {
+                let baseline = compare
+                    .map(std::fs::File::open)
+                    .transpose()
+                    .context("cannot open integrity baseline")?
+                    .map(|file| serde_json::from_reader(io::BufReader::new(file)))
+                    .transpose()
+                    .map_err(|_| anyhow::anyhow!("invalid integrity baseline JSON"))?;
+                let report = connect_database()
+                    .await?
+                    .integrity(baseline.as_ref())
+                    .await?;
+                let output = to_string_pretty(&report)?;
+                if !report.ok {
+                    write_output(&output)?;
+                    anyhow::bail!("catalogue integrity violations or baseline differences");
                 }
+                output
             }
-        }
+            DbAction::Migrate => {
+                database(false).await?;
+                "Database migrated".to_owned()
+            }
+            DbAction::Index => {
+                let db = database(false).await?;
+                let mut total = 0;
+                loop {
+                    let count = db.index_pending().await?;
+                    total += count;
+                    if count < 100 {
+                        break;
+                    }
+                }
+                format!("Indexed {total} papers")
+            }
+        },
         #[cfg(feature = "server")]
         Command::Serve {
             listen,
@@ -180,6 +211,10 @@ fn dispatch(command: Command) -> Result<()> {
         .enable_all()
         .build()?;
     let output = runtime.block_on(execute(command))?;
+    write_output(&output)
+}
+
+fn write_output(output: &str) -> Result<()> {
     let mut stdout = io::stdout().lock();
     stdout.write_all(output.as_bytes())?;
     if !output.ends_with('\n') {

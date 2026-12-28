@@ -3,9 +3,9 @@
 **Architecture and schema 0005 review.** Migrations 0006–0009 implement
 the shared catalogue, personal libraries and authorized index reuse.
 See [setup and migration](accounts.md) for the supported API and controls.
-The original trusted workspace remains separate. The design below also
-covers future work, including self-service ORCID proof, journal succession
-and reversible identity corrections.
+The original trusted workspace remains separate. Migration 0010 adds
+[reversible identity corrections](corrections.md). The design below also
+covers future work, including self-service ORCID proof and journal succession.
 
 Use **one PostgreSQL database**. The catalogue answers “What article is
 this, who wrote it, and where was it published?” A private library answers
@@ -99,8 +99,8 @@ ISSN-L. Leave `journal_id` unset for unresolved titles or non-journal works.
 verified facts with field-level provenance, a revision and an audit record.
 An ordinary sync can propose a correction or override the user's display.
 Only trusted verification or a catalogue curator can change shared facts.
-Conflicting IDs block automatic linking. P5.3 will add reversible merge and split
-decisions while preserving retired UUIDs and assignment evidence.
+Conflicting IDs block automatic linking. P5.3 preserves retired UUIDs and
+assignment evidence through merges, splits and reversals.
 
 ## Private libraries and connectors
 

@@ -187,7 +187,8 @@ async fn journal(tx: &mut Tx<'_>, input: &JournalInput) -> Result<Uuid> {
 
 async fn profiles(tx: &mut Tx<'_>, orcids: &[String]) -> Result<Vec<Uuid>> {
     let ids: HashMap<String, Uuid> = sqlx::query_as(
-        "SELECT orcid,id FROM scholar_authors WHERE orcid=ANY($1) ORDER BY id FOR SHARE",
+        "SELECT orcid,id FROM scholar_authors
+         WHERE orcid=ANY($1) AND redirect_to IS NULL ORDER BY id FOR SHARE",
     )
     .bind(orcids)
     .fetch_all(&mut **tx)
@@ -306,9 +307,11 @@ impl Store {
         let id = resolve(&mut tx, &input.doi).await?;
         let authors = profiles(&mut tx, &input.author_orcids).await?;
         let decision = json!({"input":input, "author_ids":authors});
+        // An identity correction, including an undo, ends the replay window
+        // even if the same people now hold the original ORCIDs again.
         let (revision, last): (i64, Option<Value>) = sqlx::query_as(
-            "SELECT revision, (SELECT details FROM scholar_events
-                WHERE entity_id=$1 AND action='article.curated' ORDER BY id DESC LIMIT 1)
+            "SELECT revision, (SELECT CASE WHEN action='article.curated' THEN details END
+                FROM scholar_events WHERE entity_id=$1 ORDER BY id DESC LIMIT 1)
              FROM scholar_articles WHERE id=$1 FOR UPDATE",
         )
         .bind(id)
@@ -343,6 +346,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::knowledge::{CorrectionDecision, CorrectionRequest};
     use sqlx::{migrate::Migrate, PgPool};
 
     #[test]
@@ -420,6 +424,74 @@ mod tests {
                 Err(Error::NotFound)
             ));
         }
+        Ok(())
+    }
+
+    #[sqlx::test]
+    #[ignore = "requires PostgreSQL"]
+    async fn catalogue_replay_expires_after_a_merge_and_undo(pool: PgPool) -> Result<()> {
+        let db = Store::from_pool(pool);
+        let source = Uuid::new_v4();
+        let target = Uuid::new_v4();
+        let orcid = "0000-0002-1825-0097";
+        for input in [
+            json!({"id":source,"name":"A. Lee","orcid":orcid}),
+            json!({"id":target,"name":"Ana Lee"}),
+        ] {
+            db.create_author(serde_json::from_value(input).unwrap(), "curator")
+                .await?;
+        }
+        let doi = "10.1234/replay";
+        let edit = |revision: i64| {
+            serde_json::from_value(json!({
+                "doi":doi,"title":"Winds","author_orcids":[orcid],
+                "evidence":"Reviewed byline","expected_revision":revision
+            }))
+            .unwrap()
+        };
+        let correct = async |request: CorrectionRequest| -> Result<Value> {
+            let preview = db.preview_correction(request.clone()).await?;
+            db.apply_correction(
+                CorrectionDecision {
+                    request,
+                    token: preview["token"].as_str().unwrap().into(),
+                    evidence: "Verified registry owner".into(),
+                },
+                "curator",
+            )
+            .await
+        };
+        let article = db.curate_article(edit(0), "curator").await?;
+        assert_eq!(db.curate_article(edit(0), "curator").await?, article);
+        let clear_orcid = serde_json::from_value(json!({
+            "name":"A. Lee","expected_revision":1,"orcid":null
+        }))
+        .unwrap();
+        assert!(matches!(
+            db.update_author(source, clear_orcid, "curator").await,
+            Err(Error::Conflict(_))
+        ));
+        let merge = correct(CorrectionRequest::Merge { source, target }).await?;
+        assert_eq!(
+            db.catalogue_article(doi).await?["authors"][0]["id"],
+            json!(target)
+        );
+        assert!(matches!(
+            db.curate_article(edit(1), "curator").await,
+            Err(Error::Conflict(_))
+        ));
+        correct(CorrectionRequest::Undo {
+            correction_id: serde_json::from_value(merge["id"].clone()).unwrap(),
+        })
+        .await?;
+        let restored = db.catalogue_article(doi).await?;
+        assert_eq!(restored["authors"][0]["id"], json!(source));
+        assert!(matches!(
+            db.curate_article(edit(1), "curator").await,
+            Err(Error::Conflict(_))
+        ));
+        let current = restored["revision"].as_i64().unwrap();
+        db.curate_article(edit(current), "curator").await?;
         Ok(())
     }
 

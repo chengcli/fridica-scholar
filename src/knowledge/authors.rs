@@ -161,8 +161,11 @@ impl Store {
             }
         })?
         .rows_affected();
+        // A merged UUID is still reserved. Even an exact replay must not return
+        // its old profile as an active person or silently edit the survivor.
         let mut rows = sqlx::query_scalar::<_, Json<Author>>(
-            "SELECT to_jsonb(a) FROM scholar_authors a WHERE id=$1 OR orcid=$2 OR openalex_id=$3",
+            "SELECT to_jsonb(a) FROM scholar_authors a
+             WHERE redirect_to IS NULL AND (id=$1 OR orcid=$2 OR openalex_id=$3) FOR SHARE",
         )
         .bind(id)
         .bind(&orcid)
@@ -170,7 +173,7 @@ impl Store {
         .fetch_all(&mut *tx)
         .await?;
         let Some(Json(author)) = rows.pop() else {
-            return Err(Error::NotFound);
+            return Err(Error::Conflict("author UUID is retired".into()));
         };
         if !rows.is_empty()
             || input.id.is_some_and(|v| v != author.id)
@@ -213,7 +216,7 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         super::discovery::lock_identities(&mut tx).await?;
         let Json(mut author) = sqlx::query_scalar::<_, Json<Author>>(
-            "SELECT to_jsonb(a) FROM scholar_authors a WHERE id=$1 FOR UPDATE",
+            "SELECT to_jsonb(a) FROM scholar_authors a WHERE id=$1 AND redirect_to IS NULL FOR UPDATE",
         )
         .bind(id)
         .fetch_optional(&mut *tx)
@@ -241,6 +244,22 @@ impl Store {
         if author.revision != input.expected_revision {
             return Err(Error::Conflict(
                 "author changed, refresh the profile".into(),
+            ));
+        }
+        // Publishing a verified edition holds a share lock on this profile.
+        // Keep each published position tied to its reviewed ORCID.
+        if author.orcid != orcid
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM scholar_article_authors
+                 WHERE author_id=$1 AND verified_orcid IS DISTINCT FROM $2)",
+            )
+            .bind(id)
+            .bind(&orcid)
+            .fetch_one(&mut *tx)
+            .await?
+        {
+            return Err(Error::Conflict(
+                "correct verified catalogue authorships before changing this ORCID".into(),
             ));
         }
         // The profile row is locked here and when a source position is linked.
@@ -295,7 +314,7 @@ impl Store {
 
     pub async fn author(&self, id: Uuid) -> Result<Author> {
         sqlx::query_scalar::<_, Json<Author>>(
-            "SELECT to_jsonb(a) FROM scholar_authors a WHERE id=$1",
+            "SELECT to_jsonb(a) FROM scholar_authors a WHERE id=$1 AND redirect_to IS NULL",
         )
         .bind(id)
         .fetch_optional(&self.pool)
@@ -306,7 +325,7 @@ impl Store {
 
     pub async fn authors(&self) -> Result<Vec<Author>> {
         let rows = sqlx::query_scalar::<_, Json<Author>>(
-            "SELECT to_jsonb(a) FROM scholar_authors a ORDER BY lower(name),id",
+            "SELECT to_jsonb(a) FROM scholar_authors a WHERE redirect_to IS NULL ORDER BY lower(name),id",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -340,7 +359,7 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         let name: String = sqlx::query_scalar(
             "SELECT a.name FROM scholar_papers p, scholar_authors a
-                 WHERE p.id=$1 AND a.id=$2 FOR NO KEY UPDATE OF p,a",
+                 WHERE p.id=$1 AND a.id=$2 AND a.redirect_to IS NULL FOR NO KEY UPDATE OF p,a",
         )
         .bind(paper)
         .bind(author)

@@ -94,7 +94,7 @@ impl Store {
                 "SELECT a.orcid,scholar_byline_matches(b,a.orcid,a.openalex_id)
                  FROM scholar_authors a JOIN scholar_authorships l ON l.author_id=a.id
                  JOIN scholar_byline_entries b ON b.paper_id=l.paper_id
-                 WHERE a.id=$1 AND b.id=$2 AND l.status='confirmed'
+                 WHERE a.id=$1 AND a.redirect_to IS NULL AND b.id=$2 AND l.status='confirmed'
                  FOR SHARE OF a",
             )
             .bind(author)

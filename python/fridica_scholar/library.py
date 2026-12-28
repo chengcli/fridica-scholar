@@ -174,6 +174,30 @@ class Library:
             },
         )
 
+    def author_identity(self, author_id: str) -> dict:
+        """Resolve a profile UUID and inspect any redirect as a curator."""
+        return self._request("GET", f"authors/{UUID(author_id)}/identity")
+
+    def preview_correction(self, request: Mapping[str, Any]) -> dict:
+        """Preview a curator's merge, split or undo without changing the library."""
+        return self._request("POST", "identity-corrections/preview", dict(request))
+
+    def apply_correction(self, preview: Mapping[str, Any], *, evidence: str) -> dict:
+        """Apply a reviewed preview. On HTTP 409, fetch and review a fresh preview."""
+        return self._request(
+            "POST",
+            "identity-corrections",
+            {
+                "request": preview["request"],
+                "token": preview["token"],
+                "evidence": evidence,
+            },
+        )
+
+    def correction(self, correction_id: str) -> dict:
+        """Read the curator audit record of an identity correction by UUID."""
+        return self._request("GET", f"identity-corrections/{UUID(correction_id)}")
+
     def import_paper(self, paper: Mapping[str, Any], *, restore: bool = False) -> dict:
         """Save bibliographic fields from a search hit or an external library item.
 

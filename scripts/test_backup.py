@@ -7,6 +7,7 @@ Set PGHOST, PGPORT, PGUSER and PGPASSWORD for a disposable PostgreSQL server
 where the test role can create databases. No existing database is modified.
 """
 
+import json
 import os
 import secrets
 import subprocess
@@ -28,6 +29,13 @@ INSERT INTO scholar_observations(paper_id,source,contributors,topics,match_keys)
     SELECT id,'Import','[{"name":"A. Lee"},{"name":"A. Lee"}]','{}','{}' FROM scholar_papers;
 UPDATE scholar_byline_entries SET author_id=(SELECT id FROM scholar_authors),
     revision=1,evidence='Checked the second position' WHERE position=2;
+INSERT INTO scholar_institutions(id,name) VALUES (gen_random_uuid(),'Research Centre');
+INSERT INTO scholar_affiliations(author_id,institution_id,start_year,evidence)
+    SELECT a.id,i.id,2023,'Archived CV' FROM scholar_authors a CROSS JOIN scholar_institutions i;
+INSERT INTO scholar_papers(id,title,year) VALUES (gen_random_uuid(),'Earlier work',2021);
+INSERT INTO scholar_citations(citing,cited,evidence)
+    SELECT a.id,b.id,'Reference 20' FROM scholar_papers a CROSS JOIN scholar_papers b
+    WHERE a.title='Clouds' AND b.title='Earlier work';
 INSERT INTO scholar_events(actor,action,entity_id,details)
     SELECT 'tester','link',id,'{"source":"manual"}' FROM scholar_papers;
 INSERT INTO scholar_accounts SELECT gen_random_uuid() FROM generate_series(1,2);
@@ -57,16 +65,18 @@ ORDER BY b.position;
 """
 
 
-def migrate(database: str) -> None:
+def database_command(database: str, *action: str, check=True) -> subprocess.CompletedProcess:
     user = quote(os.environ["PGUSER"], safe="")
     password = quote(os.environ["PGPASSWORD"], safe="")
     host = os.environ["PGHOST"]
     port = int(os.environ["PGPORT"])
     url = f"postgresql://{user}:{password}@{host}:{port}/{database}"
-    subprocess.run(
-        ["target/debug/fridica-scholar", "db", "migrate"],
+    return subprocess.run(
+        ["target/debug/fridica-scholar", "db", *action],
         env=dict(os.environ, SCHOLAR_DATABASE_URL=url),
-        check=True,
+        stdout=subprocess.PIPE,
+        stderr=None if check else subprocess.PIPE,
+        check=check,
     )
 
 
@@ -76,8 +86,10 @@ def roundtrip(archive: Path) -> None:
     subprocess.run(["createdb", "-w", "--template=template0", name], check=True)
     created = [name]
     try:
-        migrate(name)
+        database_command(name, "migrate")
         subprocess.run([*PSQL, "-d", name], input=SEED, text=True, check=True)
+        baseline = archive.with_suffix(".json")
+        baseline.write_bytes(database_command(name, "integrity").stdout)
         expected = subprocess.check_output([*PSQL, "-d", name, "-c", CHECK])
         personal = subprocess.check_output([*PSQL, "-d", name, "-c", PERSONAL])
         assert len(personal.splitlines()) == 2
@@ -99,8 +111,14 @@ def roundtrip(archive: Path) -> None:
         created.append(restored)
         assert subprocess.check_output([*PSQL, "-d", restored, "-c", CHECK]) == expected
         assert subprocess.check_output([*PSQL, "-d", restored, "-c", PERSONAL]) == personal
-        migrate(restored)
-        print("Scholar backup, restore and overwrite protection passed.")
+        database_command(restored, "integrity", "--compare", str(baseline))
+        database_command(restored, "migrate")
+        # Changing only the direction leaves counts and foreign keys intact.
+        subprocess.run([*PSQL, "-d", restored, "-c",
+                        "UPDATE scholar_citations SET (citing,cited)=(cited,citing)"], check=True)
+        drift = database_command(restored, "integrity", "--compare", str(baseline), check=False)
+        assert drift.returncode == 1 and json.loads(drift.stdout)["changed"] == ["citations"]
+        print("Scholar backup, restore, integrity comparison and overwrite protection passed.")
     finally:
         for database in created:
             subprocess.run(["dropdb", "-w", database], check=True)

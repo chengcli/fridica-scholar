@@ -130,10 +130,13 @@ and backup recovery have passed their checks.
 ### P5 · Curate the PostgreSQL library
 
 The [database curation guide](p5/README.md) covers the records Scholar
-maintains and how to verify them. **P5.0 through P5.2 are available in this
+maintains and how to verify them. **P5.0 through P5.4 are available in this
 checkout.** [Compare candidate identities](p5/identity.md#compare-candidates-for-one-entry)
-for an individual name on a paper. P5.3 covers reversible corrections
-for mistaken merges and splits. The [catalogue identities](p5/catalogue.md#catalogue-identities)
+for an individual name on a paper. Migration 0010 adds [reversible
+corrections](p5/corrections.md) for mistaken merges and splits. Before
+production rollout, [compare a restored copy](p5/integrity.md) with
+the original library and verify private access separately.
+The [catalogue identities](p5/catalogue.md#catalogue-identities)
 extend curation to DOI-bearing editions and journals.
 
 | Phase | Deliverable |

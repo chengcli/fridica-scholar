@@ -161,6 +161,9 @@ impl Store {
     ) -> Result<Affiliation> {
         input.normalize()?;
         let mut tx = self.pool.begin().await?;
+        // The FK alone also accepts a retired profile. Serialize with a merge
+        // before inserting any facts or refreshing its suggestions.
+        super::discovery::locked_author(&mut tx, author).await?;
         sqlx::query(
             "INSERT INTO scholar_institutions(id,name,ror) VALUES ($1,$2,$3)
              ON CONFLICT DO NOTHING",

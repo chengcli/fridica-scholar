@@ -1,8 +1,9 @@
 //! All routes, including health and history, require a bearer credential.
 use super::{
     Affiliation, AffiliationInput, Author, AuthorInput, AuthorUpdate, BylineDecision, BylineEntry,
-    Citation, CitationInput, Decision, Discovery, DiscoveryReport, Error, EvolutionFilter, Filter,
-    Link, Paper, PaperInput, Result, Status, Store,
+    Citation, CitationInput, CorrectionDecision, CorrectionRequest, Decision, Discovery,
+    DiscoveryReport, Error, EvolutionFilter, Filter, Link, Paper, PaperInput, Result, Status,
+    Store,
 };
 use axum::{
     extract::{DefaultBodyLimit, Extension, Path, Query, Request, State},
@@ -164,6 +165,42 @@ async fn update_author(
     db.update_author(id, input, role.actor()).await.map(Json)
 }
 
+async fn author_identity(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>> {
+    role.curator()?;
+    db.author_identity(id).await.map(Json)
+}
+
+async fn preview_correction(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Json(request): Json<CorrectionRequest>,
+) -> Result<Json<serde_json::Value>> {
+    role.curator()?;
+    db.preview_correction(request).await.map(Json)
+}
+
+async fn apply_correction(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Json(decision): Json<CorrectionDecision>,
+) -> Result<Json<serde_json::Value>> {
+    role.curator()?;
+    db.apply_correction(decision, role.actor()).await.map(Json)
+}
+
+async fn correction(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>> {
+    role.curator()?;
+    db.correction(id).await.map(Json)
+}
+
 async fn import(
     State(db): State<Store>,
     Extension(role): Extension<Role>,
@@ -272,6 +309,10 @@ pub fn router(db: Store, access: Access) -> Router {
                 .get(|State(db): State<Store>| async move { db.authors().await.map(Json) }),
         )
         .route("/v1/authors/{id}", put(update_author))
+        .route("/v1/authors/{id}/identity", get(author_identity))
+        .route("/v1/identity-corrections/preview", post(preview_correction))
+        .route("/v1/identity-corrections", post(apply_correction))
+        .route("/v1/identity-corrections/{id}", get(correction))
         .route("/v1/authors/{id}/discover", post(discover))
         .route(
             "/v1/authors/{id}/suggestions",

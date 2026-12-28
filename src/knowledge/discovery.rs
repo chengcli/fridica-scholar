@@ -224,9 +224,10 @@ impl Context {
     }
 }
 
-async fn locked_author(conn: &mut PgConnection, id: Uuid) -> Result<Author> {
+pub(super) async fn locked_author(conn: &mut PgConnection, id: Uuid) -> Result<Author> {
     sqlx::query_scalar::<_, Json<Author>>(
-        "SELECT to_jsonb(a) FROM scholar_authors a WHERE id=$1 FOR NO KEY UPDATE",
+        "SELECT to_jsonb(a) FROM scholar_authors a
+         WHERE id=$1 AND redirect_to IS NULL FOR NO KEY UPDATE",
     )
     .bind(id)
     .fetch_optional(conn)
@@ -382,7 +383,8 @@ async fn affected(
                      AND l.paper_id=ANY($1) AND l.status='confirmed'),
             EXISTS (SELECT 1 FROM scholar_authorships l WHERE l.author_id=a.id
                      AND l.paper_id=ANY($1) AND l.status='suggested' AND score IS NOT NULL)
-         FROM scholar_authors a LEFT JOIN scholar_discovery_hints h ON a.id=h.author_id",
+         FROM scholar_authors a LEFT JOIN scholar_discovery_hints h ON a.id=h.author_id
+         WHERE a.redirect_to IS NULL",
     )
     .bind(papers)
     .fetch_all(&mut *conn)
@@ -414,10 +416,20 @@ async fn affected(
             affected.insert(author.id, only);
         }
     }
-    sqlx::query("SELECT id FROM scholar_authors WHERE id=ANY($1) ORDER BY id FOR NO KEY UPDATE")
-        .bind(affected.keys().copied().collect::<Vec<_>>())
-        .execute(conn)
-        .await?;
+    // A merge can commit between candidate selection and the row locks.
+    // Retry against the survivor instead of reviving a retired suggestion.
+    let locked = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM scholar_authors WHERE id=ANY($1) AND redirect_to IS NULL
+         ORDER BY id FOR NO KEY UPDATE",
+    )
+    .bind(affected.keys().copied().collect::<Vec<_>>())
+    .fetch_all(conn)
+    .await?;
+    if locked.len() != affected.len() {
+        return Err(Error::Conflict(
+            "author merged during discovery, retry the import".into(),
+        ));
+    }
     Ok(affected)
 }
 
@@ -593,7 +605,9 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::knowledge::{Decision, Filter, PaperInput, Status};
+    use crate::knowledge::{
+        CorrectionDecision, CorrectionRequest, Decision, Filter, PaperInput, Status,
+    };
     use sqlx::PgPool;
 
     fn work(id: &str) -> PaperInput {
@@ -603,6 +617,94 @@ mod tests {
             "topics":["Clouds"]
         }))
         .unwrap()
+    }
+
+    #[sqlx::test]
+    #[ignore = "requires PostgreSQL"]
+    async fn merged_profiles_cannot_be_revived_by_discovery_or_stale_edits(
+        pool: PgPool,
+    ) -> Result<()> {
+        let db = Store::from_pool(pool);
+        let source = Uuid::new_v4();
+        let original = json!({"id":source,"name":"A. Rivera"});
+        let old = db
+            .create_author(serde_json::from_value(original.clone()).unwrap(), "curator")
+            .await?;
+        let target = db
+            .create_author(
+                serde_json::from_value(json!({"name":"Ana Rivera","openalex_id":"A123"})).unwrap(),
+                "curator",
+            )
+            .await?
+            .id;
+        let request = CorrectionRequest::Merge { source, target };
+        let preview = db.preview_correction(request.clone()).await?;
+        db.apply_correction(
+            CorrectionDecision {
+                request,
+                token: preview["token"].as_str().unwrap().into(),
+                evidence: "Reviewed the same institution and researcher page".into(),
+            },
+            "curator",
+        )
+        .await?;
+
+        // A provider lookup began before the merge. Nothing from its response
+        // may survive the rejected transaction, including newly imported works.
+        assert!(matches!(
+            db.apply_discoveries(&old, &[], "A123".into(), vec![work("W456")])
+                .await,
+            Err(Error::NotFound)
+        ));
+        let inventory = db.inventory().await?;
+        assert_eq!((inventory.profiles, inventory.papers), (1, 0));
+        assert_eq!(db.authors().await?.len(), 1);
+        assert!(matches!(db.author(source).await, Err(Error::NotFound)));
+        assert!(matches!(db.trajectory(source).await, Err(Error::NotFound)));
+        assert!(matches!(db.suggestions(source).await, Err(Error::NotFound)));
+        assert!(matches!(
+            db.discover(source, Discovery::default()).await,
+            Err(Error::NotFound)
+        ));
+        assert!(matches!(
+            db.create_author(serde_json::from_value(original).unwrap(), "curator")
+                .await,
+            Err(Error::Conflict(_))
+        ));
+        let edit = serde_json::from_value(json!({
+            "name":"A. Rivera", "expected_revision":old.revision
+        }))
+        .unwrap();
+        assert!(matches!(
+            db.update_author(source, edit, "curator").await,
+            Err(Error::NotFound)
+        ));
+        let affiliation = serde_json::from_value(json!({
+            "institution":"Michigan", "start_year":2023, "evidence":"CV"
+        }))
+        .unwrap();
+        assert!(matches!(
+            db.add_affiliation(source, affiliation, "curator").await,
+            Err(Error::NotFound)
+        ));
+
+        // The old display name can still identify the survivor on new imports.
+        let paper = db.import(work("W456"), "curator").await?;
+        let entry = db.bylines(paper.id).await?.remove(0);
+        let matches = db.byline_candidates(entry.id).await?.candidates;
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].author.id, target);
+        assert_eq!(db.suggestions(target).await?[0].paper.id, paper.id);
+        let stale = Decision {
+            expected_revision: 0,
+            status: Status::Suggested,
+            evidence: Some("Old profile".into()),
+        };
+        assert!(matches!(
+            db.decide(paper.id, source, stale, "agent").await,
+            Err(Error::NotFound)
+        ));
+        Ok(())
     }
 
     #[sqlx::test]
