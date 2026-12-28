@@ -19,7 +19,7 @@ After [setting up the plugin and content access](plugins/zotero/README.md#export
 connect to Scholar and choose **Export selected PDFs…**. Indexing accepts
 published DOIs and explicit arXiv DOIs. For missing DOIs, Scholar checks
 PostgreSQL first. During the scan it can automatically send a
-[limited citation to Codex for web research](docs/library.md#automatic-doi-lookup)
+[limited citation to Codex or Claude for web research](docs/library.md#automatic-doi-lookup)
 and verify the result with Crossref or DataCite. The plugin checks the first
 page and selects one matching PDF per paper. Confirm **Sync and export
 checked PDFs** to save the metadata and DOI in Scholar. Zotero's DOI
