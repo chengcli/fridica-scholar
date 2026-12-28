@@ -39,13 +39,19 @@ for Scholar API calls. Updates can be installed manually from a newer XPI.
    Scholar paper once, with its confirmed authors. Sync again after changing
    Zotero metadata or to refresh the current links.
 3. Search by name, alias, ORCID, OpenAlex ID or Scholar ID. Check one or more
-   people. The identifiers distinguish people with the same name. Hover to see
-   the full ID. Checked authors stay visible when you search for another name.
+   people. Hover over a name to see the full person UUID and any ORCID or
+   OpenAlex ID. Check these again in the confirmation dialog when two people
+   share a name. Checked authors stay visible when you search for another name.
    **Create author…** adds and checks a new identity. To change a profile,
    check only that person and choose **Edit checked author…**. Enter aliases
    one per line. **Refresh authors** reloads profiles and discards unsaved edits.
 4. Choose **Link** or **Unlink** and confirm. This changes every checked identity
    on every synced paper. **Clear** resets the checked authors and search text.
+
+Linking confirms authorship of a paper. Scholar also keeps a separate UUID
+for each contributor in the original byline. Use the
+[Python review workflow](../../docs/p5/identity.md) to identify a specific
+position, for example when two authors on one paper share a name.
 
 Links and profiles use revisions to catch conflicting edits. If a batch stops,
 earlier changes can remain saved. Re-sync the selection or refresh authors and

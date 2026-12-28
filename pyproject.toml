@@ -34,5 +34,6 @@ include = [
     { path = "plugins/zotero/**/*", format = "sdist" },
     { path = "docs/p4/**/*", format = "sdist" },
     { path = "docs/p5/**/*", format = "sdist" },
+    { path = "docs/p6/**/*", format = "sdist" },
     { path = "docs/*.md", format = "sdist" },
 ]

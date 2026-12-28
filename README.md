@@ -163,9 +163,11 @@ OpenAlex…** action retrieves recent works after confirmation. Read the
 OpenAlex configuration and upgrade instructions.
 
 With a matching service and client from this checkout, use `db.inventory()`
-to check library coverage and `db.evolution(author_id)` to follow saved
-citations between confirmed papers. The [local history guide](docs/p5/README.md#try-the-local-view)
-shows how to distinguish the author's work from other papers in the graph.
+to check coverage. The [P5 database curation guide](docs/p5/README.md)
+explains how to verify identities and distinguish authors who share a name.
+Use `db.evolution(author_id)` to follow saved citations. The
+[P6 history guide](docs/p6/README.md#try-the-local-view) shows how to
+distinguish the author's work from other papers in the graph.
 
 ## Rust and Fridica
 

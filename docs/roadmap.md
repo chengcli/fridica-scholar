@@ -113,20 +113,39 @@ Start the pilot with authorized synthetic and openly licensed material.
 Enable private papers only after content grants, cancellation, deletion
 and backup recovery have passed their checks.
 
-### P5 · Trace how a research direction evolved
+### P5 · Curate the PostgreSQL library
 
-**P5.0 and P5.1 are available in this checkout.** The
-[local history view](p5/README.md#try-the-local-view) measures coverage and
-traces directed citations between confirmed papers in the existing PostgreSQL
-library. It runs alongside the current trajectory with no schema change.
-P5.2 is next.
+The [database curation guide](p5/README.md) covers the records Scholar
+maintains and how to verify them. **P5.0 and P5.1 are available in this
+checkout.** The next task is P5.2, comparing candidate identities for each
+unresolved name in an author list. See the [namesake plan](p5/identity.md#namesake-plan).
 
 | Phase | Deliverable |
 | --- | --- |
-| P5.0–1 · Established history | Rust, HTTP and Python expose the inventory, dated and undated publications, source topics, saved citations and context. |
-| P5.2 · Fill gaps | Resume bounded searches for older works and references. Explain missing papers and preserve review decisions. |
-| P5.3 · Explain changes | Propose foundations, branches and convergence. Save the evidence, limitations and curator decisions in PostgreSQL. |
-| P5.4–5 · Inspect and deploy | Link to authorized P4 evidence, add Zotero and MCP clients, and verify migration and recovery. |
+| P5.0 · Inventory | Measure coverage of papers, metadata, profiles, confirmed authorships and citations. |
+| P5.1 · Stable identities | Assign a UUID to each name in each source’s author list. Link verified entries to a person UUID and pair it with a verified ORCID when available. |
+| P5.2 · Resolve namesakes | Compare saved evidence, surface conflicting identifiers and keep ambiguous matches provisional. |
+| P5.3 · Correct mistakes | Support reversible merges and splits with an audit history and stable UUIDs. |
+| P5.4 · Verify database integrity | Check paper identifiers, source records, affiliations, authorship decisions and citations after sync, migration and restore. |
+
+**Acceptance test.** Two authors with the same name keep distinct identities.
+Correct a mistaken assignment and restore the database. Verify each UUID,
+ORCID, unresolved entry, citation and decision against its source. An
+unresolved name is a valid outcome.
+
+### P6 · Trace how a research direction evolved
+
+The [research history guide](p6/README.md) describes how Scholar uses
+curated records. **P6.0 already works in this checkout.** The remaining
+analysis and client work follows the P5 curation milestones.
+
+| Phase | Deliverable |
+| --- | --- |
+| P6.0 · Local history | Read confirmed papers, dates, source topics, saved citations and adjacent works through Rust, HTTP and Python. |
+| P6.1 · Expand coverage | Resume bounded searches for older works and missing references. Keep provider observations separate from verified records. |
+| P6.2 · Interpret changes | Propose foundations, branches and convergence. Store supporting evidence, limitations and review decisions. |
+| P6.3 · Inspect evidence | Retrieve authorized P4 passages, figures, equations and tables on demand. |
+| P6.4 · Clients and rollout | Add Zotero navigation and read-only MCP tools. Verify that saved analyses survive recovery. |
 
 **Acceptance test.** For a curated author history, follow each narrative
 claim back to its supporting papers, identify a deliberately omitted
