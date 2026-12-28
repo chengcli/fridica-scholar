@@ -1,9 +1,10 @@
-"""Scope uploads to fresh, audited repairs in one approved synthetic batch."""
+"""Scope uploads to complete repairs in the approved synthetic batches."""
 
 import io
 import json
 import os
 import shutil
+import time
 import unittest
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from unittest.mock import patch
@@ -68,22 +69,104 @@ class RepairIndexTests(unittest.TestCase):
         with patch.object(layers, "_pass", side_effect=replies):
             return self.app._recover(*self.app._next())
 
-    def test_cli_requires_interactive_provider_session_and_selected_batch(self):
+    def test_cli_requires_an_interactive_session_and_selected_batches(self):
         args = ["review", str(self.folder), "--index-repairs", str(self.batch)]
+        other = self.folder / f"batch-{uuid4()}.json"
         with redirect_stderr(io.StringIO()), patch.object(review_app, "serve") as serve:
-            for flags in ([], ["--serve"], ["--allow-provider"]):
+            for flags in ([], ["--prune"]):
                 with self.subTest(flags=flags), self.assertRaises(SystemExit) as err:
                     semantic.main(args + flags)
                 self.assertEqual(err.exception.code, 2)
             serve.assert_not_called()
             serve.return_value = None
             with redirect_stdout(io.StringIO()):
-                semantic.main(args + ["--serve", "--allow-provider"])
-            self.assertEqual(serve.call_args.kwargs["index_repairs"], self.batch)
+                # A reviewer's own acceptance needs no provider, so neither does sending it.
+                semantic.main(args + ["--serve"])
+                self.assertEqual(serve.call_args.kwargs["index_repairs"], [self.batch])
+                self.assertFalse(serve.call_args.kwargs["allow_provider"])
+                semantic.main(args + ["--index-repairs", str(other), "--serve"])
+            self.assertEqual(serve.call_args.kwargs["index_repairs"], [self.batch, other])
+        # The same paper in two selected batches leaves no single export to answer for it.
+        other.write_text(json.dumps(self.manifest))
+        for batches in ([], [self.batch, self.batch], [self.batch, other]):
+            with self.subTest(batches=batches), self.assertRaises(ValueError):
+                self.paper.load(index_repairs=batches)
+        other.unlink()
+        self.assertEqual(self.paper.load(index_repairs=[self.batch])["index_repair"], True)
         del self.source["doi"]
         self.batch.write_text(json.dumps(self.manifest))
         with self.assertRaises(ValueError):
             self.paper.load(allow_provider=True, index_repairs=self.batch)
+
+    def uploads(self):
+        return sum(c.args[:2] == ("POST", "content/uploads") for c in self.request.call_args_list)
+
+    def test_repair_saved_by_an_earlier_session_is_sent_once(self):
+        job = self.recover(index=False)
+        self.request.assert_not_called()
+        index = self.paper.load(index_repairs=[self.batch]) and self.paper.app.indexer
+        self.request.side_effect = ConnectionError()
+        with redirect_stderr(io.StringIO()) as log:
+            index.poll()
+            self.assertIn("Found 1 saved repairs", log.getvalue())
+            index.poll()
+        # Scholar was unreachable. The repair stays saved and is tried again later.
+        self.assertEqual((self.uploads(), index.pending, index.refused), (1, {}, set()))
+        index.poll()
+        self.assertEqual(self.uploads(), 1)
+        self.assertGreater(index.due, time.monotonic())
+        index.due = 0.0
+        parse_id = str(uuid4())
+
+        def scholar(method, path, *data):
+            if (method, path) == ("POST", "content/uploads"):
+                self.assertEqual(data[0]["source"], self.source)
+                return {"id": parse_id, "ready": True}
+            raise ConnectionError
+
+        self.request.side_effect = scholar
+        with redirect_stderr(io.StringIO()):
+            for _ in range(2):
+                index.poll()
+        self.assertEqual((self.uploads(), index.pending[job][0]), (2, parse_id))
+        index.due = 0.0
+        for _ in range(3):
+            with redirect_stderr(io.StringIO()):
+                index.poll()
+        self.assertEqual(self.uploads(), 2)
+
+    def test_saved_repair_that_scholar_refuses_is_kept_and_left_alone(self):
+        job = self.recover(index=False)
+        index = self.paper.load(index_repairs=[self.batch]) and self.paper.app.indexer
+        self.request.side_effect = semantic.LibraryError(409, "private conflict")
+        with redirect_stderr(io.StringIO()) as log:
+            for _ in range(2):
+                index.poll()
+            index.due = 0.0
+            for _ in range(3):
+                index.poll()
+        self.assertEqual((self.uploads(), index.refused), (1, {job}))
+        self.assertNotIn("private conflict", log.getvalue())
+        self.assertTrue((job / "bundle/out/document.json").exists())
+
+    def test_saved_partial_or_superseded_work_is_never_sent(self):
+        self.recover(index=False, audit=False)
+        index = self.paper.load(index_repairs=[self.batch]) and self.paper.app.indexer
+        with redirect_stderr(io.StringIO()):
+            for _ in range(3):
+                index.poll()
+        self.request.assert_not_called()
+
+    def test_reviewer_acceptance_is_sent_without_provider_permission(self):
+        item = self.paper.escalate()
+        self.request.assert_not_called()
+        item = self.paper.load(index_repairs=[self.batch])
+        self.assertTrue(item["index_repair"])
+        self.paper.decide(item, "approve")
+        self.request.return_value = {"id": str(uuid4()), "ready": True}
+        app = self.paper.app
+        job = app._recover(*app._next())
+        self.assertEqual((self.uploads(), list(app.indexer.pending)), (1, [job]))
 
     def test_only_the_verified_repair_is_cleaned_after_embedding(self):
         parse_id = str(uuid4())
@@ -133,7 +216,7 @@ class RepairIndexTests(unittest.TestCase):
         self.request.return_value = {"id": "bad-id", "ready": True}
         with redirect_stderr(io.StringIO()):
             job = self.recover()
-        self.assertFalse(self.app.indexer.poll())
+            self.assertFalse(self.app.indexer.poll())
         self.request.assert_called_once()
         self.assertTrue((job / "input.pdf").exists())
 

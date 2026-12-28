@@ -1,5 +1,6 @@
 """Private review decisions and a single bounded local recovery worker."""
 
+import hashlib
 import json
 import sys
 import threading
@@ -56,6 +57,22 @@ def _allowed(case, choice, ignore=(), edit=None):
     return choice == "retry" or (choice == "accept" and item["eligible"])
 
 
+def _feasible(case, choice, ignore, edit):
+    """Refuse a selection that would leave nothing to accept or nothing to check.
+
+    What the review offered was worked out before the reviewer chose what to leave out.
+    """
+    if not (ignore or edit) or choice not in ("approve", "retry", "accept"):
+        return True
+    data = article._read(case.job / "bundle/out/document.json", article._MAX_FILE)
+    if hashlib.sha256(data).hexdigest() != case.manifest:
+        return False
+    doc = json.loads(data)
+    if choice == "approve":
+        return review_retry.acceptable(doc, ignore, edit)
+    return review_retry.revisable(doc, ignore, edit)
+
+
 def _attempt(folder, case):
     return review_retry.attempt(folder, case.source, case.pdf_hash)
 
@@ -79,8 +96,7 @@ class App:
         if index_repairs is not None:
             from .review_index import RepairIndex
 
-            if not allow_provider:
-                raise ValueError("Indexing new repairs requires provider permission")
+            # A reviewer's own acceptance needs no provider, so neither does sending it.
             self.indexer = RepairIndex(self.folder, index_repairs)
         self.read_job = read_job
         self.provider = allow_provider
@@ -196,6 +212,7 @@ class App:
                 not _allowed(case, choice, ignore, edit)
                 or len(note) > 1000
                 or not case.current()
+                or not _feasible(case, choice, ignore, edit)
             ):
                 raise ValueError("Invalid decision or stale evidence")
             run = choice == "approve" or (choice in ("retry", "accept") and self.provider)
@@ -339,6 +356,8 @@ class App:
             except semantic._BATCH_ERRORS:
                 # Keep the locally published repair visible even if the service is unavailable.
                 print("Could not upload the repair. The local job is saved.", file=sys.stderr)
+                # A later look for saved repairs picks it up.
+                self.indexer.again()
         if job is not None:
             # The new copy holds everything later steps need from the copy it came from.
             review_retry.retire(case.job)

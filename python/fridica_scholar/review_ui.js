@@ -199,15 +199,24 @@ function decisions() {
     updateAction();
 }
 
+function nothingLeft() {
+    // True when every page that holds content is ignored, whole or region by region.
+    const pages = Object.entries(paper.content || {});
+    const dropped = page => [...ignored].filter(key => key.split("b")[0] === page && key !== page).length;
+    return pages.length > 0 && pages.every(([page, blocks]) => ignored.has(page) || dropped(page) >= blocks);
+}
+
 function updateAction() {
     const scan = paper.reimport || !paper.pdf || !paper.flags[0]?.page;
     const sent = corrections();
+    const empty = nothingLeft();
     const open = paper.blockers.filter(key => !ignored.has(key) && !ignored.has(key.split("b")[0])
         && (!(key in sent) || unread(sent[key])));
-    el("accept").disabled = !paper.acceptable || open.length > 0;
+    el("accept").disabled = !paper.acceptable || open.length > 0 || empty;
     el("acceptHint").textContent = scan ? "Unavailable for a PDF that needs a new scan or export."
         : !paper.acceptable ? "Unavailable while content is missing or unreadable in the extraction. Request a retry or replace the PDF."
         : open.length ? "Unavailable while a region with missing or unreadable content remains. Correct its text, ignore it if it is outside the article, or request a retry."
+        : empty ? "Unavailable because nothing would be left to index. Undo an ignore, or replace the PDF if no page belongs to the article."
         : (Object.keys(sent).length ? "Your corrections replace the extracted text of those regions. " : "")
             + (ignored.size ? "Ignored content is left out of the index and the rest is accepted as extracted. "
             : "The extracted content matches the source. This clears the flags and saves the paper for indexing. ")
@@ -217,12 +226,16 @@ function updateAction() {
     const immediate = canRetry && request;
     el("save").textContent = !immediate ? "Save decision"
         : choice === "accept" ? "Save and request audit" : "Save and request retry";
+    // A retry of a paper with every page left out has nothing to check.
+    el("save").disabled = request && empty && paper.flags.every(left);
     el("policy").textContent = paper.readonly ? paper.note || "No further review needed."
         : immediate && paper.index_repair ? `${provider} will check the paper. Scholar will upload successful repairs for indexing. Notes stay local.`
         : immediate ? `This sends article content to ${provider}. Repairs and notes stay local.`
         : request ? "Saved locally for later processing. This action does not start a retry or index the paper."
         : "Decisions are saved locally. Zotero attachments stay unchanged.";
-    if ((ignored.size || Object.keys(sent).length) && !paper.readonly) {
+    if (el("save").disabled) {
+        el("policy").textContent = "Nothing would be left for the agent to check. Undo an ignore, or choose to replace the PDF.";
+    } else if ((ignored.size || Object.keys(sent).length) && !paper.readonly) {
         el("policy").textContent += request ? " Ignored content is left out and corrections are applied before the agent checks the rest."
             : " Ignored regions and corrections apply only when you accept or request a retry.";
     }

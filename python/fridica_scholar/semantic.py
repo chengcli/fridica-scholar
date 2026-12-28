@@ -882,8 +882,9 @@ def main(argv=None) -> int:
         help="Run automatic recovery for pending PDFs with --serve --allow-provider",
     )
     sub["review"].add_argument(
-        "--index-repairs", type=Path, metavar="BATCH",
-        help="Upload new audited repairs matching this Zotero batch and check embedding status",
+        "--index-repairs", type=Path, metavar="BATCH", action="append",
+        help="With --serve, upload complete repairs matching this Zotero batch and check "
+        "embedding status. Repeat the option to name several batches",
     )
     sub["review"].add_argument(
         "--prune", action="store_true",
@@ -985,8 +986,8 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.command == "review" and args.auto_retry and not (args.serve and args.allow_provider):
         parser.error("review --auto-retry requires --serve --allow-provider")
-    if args.command == "review" and args.index_repairs and not (args.serve and args.allow_provider):
-        parser.error("review --index-repairs requires --serve --allow-provider")
+    if args.command == "review" and args.index_repairs and not args.serve:
+        parser.error("review --index-repairs requires --serve")
     if args.command == "review" and args.allow_provider and not args.serve:
         parser.error("review --allow-provider requires --serve")
     if args.command == "review" and args.prune and args.serve:
