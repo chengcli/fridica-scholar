@@ -205,20 +205,30 @@ def _corrected(doc, edit):
             text = left.pop(block["id"], None)
             if text is None:
                 continue
-            _require(block["content"]["kind"] == "text", "Only text regions can be corrected")
+            kind = block["content"]["kind"]
+            _require(kind in ("text", "equation"), "Only text and equation regions can be corrected")
             _require(
                 isinstance(text, str) and text.strip() and len(text) <= MAX_TEXT,
                 "Invalid corrected text",
             )
             block["content"]["text"] = text
+            if kind == "equation":
+                # An equation keeps both representations consistent: whatever the
+                # reviewer read is the plain text and the LaTeX of the region.
+                block["content"]["latex"] = text
             block["method"] = "manual"
-            if "unreadable" in block["issues"] and not layers._has_placeholder(block["content"]):
+            resolved = not layers._has_placeholder(block["content"])
+            if resolved:
                 # The reviewer read it. Recovery must not transcribe the region again.
-                block["issues"].remove("unreadable")
-                changed = True
+                for issue in ("unreadable", "math"):
+                    if issue in block["issues"]:
+                        block["issues"].remove(issue)
+                        changed = True
         if changed:
             remaining = {issue for block in page["blocks"] for issue in block["issues"]}
-            page["issues"] = [i for i in page["issues"] if i != "unreadable" or i in remaining]
+            page["issues"] = [
+                i for i in page["issues"] if i not in ("unreadable", "math") or i in remaining
+            ]
             if not page["issues"]:
                 page["state"] = "ok"
     _require(not left, "Unknown region")
