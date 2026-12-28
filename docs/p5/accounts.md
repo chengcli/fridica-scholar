@@ -201,7 +201,8 @@ for each profile available while a replacement is incomplete.
    ROLLBACK;
    ```
 
-4. For each verified current file, use [the parse transfer helper](adopt_parse.sql)
+4. For multiple files, [transfer indexes in batches](#transfer-indexes-in-batches).
+   For a single verified current file, use [the parse transfer helper](adopt_parse.sql)
    with the destination library and entry, original parse UUID, DOI, file
    key, file version and SHA-256. Keep the service stopped. It copies
    pages and vectors inside the transaction and removes the old parse
@@ -216,6 +217,41 @@ The [metadata helper](adopt_library.sql) preserves existing trusted records,
 copies assigned snapshots and preserves matching byline UUIDs. It will not
 assign the same manager library twice. The trusted workspace and personal
 libraries have separate access rules after adoption.
+
+## Transfer indexes in batches
+
+After assigning the manager library, build a private JSON array of
+independently verified files. Include the original `parse_id`, normalized
+`doi`, `parent_key`, `attachment_key`, attachment `version` and
+`source_sha256` for each. Check the original file against its saved
+receipt. Keep the original identifiers and hash if the manager has
+replaced the file. Hold any unverified replacement for inspection.
+
+Set the psql variables from the assignment above and supply the JSON
+array as `manifest`. Use a schema-owner session with `ON_ERROR_STOP` on.
+
+```sql
+BEGIN;
+\i docs/p5/adopt_parse.sql
+\i docs/p5/adopt_batch.sql
+SELECT * FROM pg_temp.scholar_adopt_batch(
+    :'account_id', :'manager', :'external_library', :'manifest'::jsonb, 'copy');
+ROLLBACK;
+```
+
+Rehearse with rollback. Inspect each outcome before committing a real
+transfer. The [batch helper](adopt_batch.sql) checks ownership, source
+and DOI mappings, receipts, page parts and complete vector generations.
+It leaves ambiguous, incomplete and conflicting rows alone.
+
+- `copy` keeps the trusted index available while a client finishes a
+  batch. Allow disk space for both copies. Run again with a fresh
+  manifest for indexes that finished later. No ongoing sync is enabled.
+- `finalize` retires the trusted copy after comparing the saved artifacts
+  against the original. Stop writers and workers first. Check private
+  reads and search before retiring any original.
+- `move` transfers an index and removes its original in one transaction.
+  Use it only with ingestion and workers stopped for the entire cutover.
 
 ## Retire stored content
 

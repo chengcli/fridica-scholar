@@ -138,6 +138,9 @@ production rollout, [compare a restored copy](p5/integrity.md) with
 the original library and verify private access separately.
 The [catalogue identities](p5/catalogue.md#catalogue-identities)
 extend curation to DOI-bearing editions and journals.
+Operators can [review and apply enrichment plans](p5/enrichment.md)
+for the trusted collection and [transfer verified indexes in batches](p5/accounts.md#transfer-indexes-in-batches)
+to private accounts. Recheck held claims when new evidence arrives.
 
 | Phase | Deliverable |
 | --- | --- |

@@ -1,10 +1,11 @@
 -- Load in a schema owner's session with ingestion and workers stopped.
 -- Call once for each independently verified file in a transaction.
 -- pg_temp keeps this operator-only helper out of the service API.
+-- The batch helper uses retain_legacy during a staged cutover.
 CREATE OR REPLACE FUNCTION pg_temp.scholar_adopt_parse(
     target_library uuid, target_item uuid, original_parse uuid,
     expected_doi text, expected_attachment text, expected_version bigint,
-    expected_sha256 text
+    expected_sha256 text, retain_legacy boolean DEFAULT false
 ) RETURNS uuid LANGUAGE plpgsql SECURITY INVOKER
 SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
@@ -68,7 +69,9 @@ BEGIN
         source_revision,attachment_key,version,source_sha256)
     VALUES (original_parse,target_library,source_row.id,source_row.revision,
         old_parse.attachment_key,old_parse.version,old_parse.source_sha256);
-    DELETE FROM scholar_parses WHERE scope=old_parse.scope AND id=original_parse;
+    IF NOT retain_legacy THEN
+        DELETE FROM scholar_parses WHERE scope=old_parse.scope AND id=original_parse;
+    END IF;
     RETURN original_parse;
 END
 $$;
