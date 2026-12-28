@@ -147,7 +147,7 @@ jobs:
           export DATABASE_URL="postgresql://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/$PGDATABASE"
           export SCHOLAR_TEST_DATABASE_URL="$DATABASE_URL"
           cargo build --locked --bin fridica-scholar
-          cargo test --locked --lib --test knowledge --test relations --test discovery --test trajectory -- --ignored
+          cargo test --locked --lib --test knowledge --test relations --test discovery --test trajectory --test evolution -- --ignored
           python scripts/test_backup.py
           python -m unittest discover -s tests -p test_service.py -v
           python -m unittest discover -s tests -p test_agent_service.py -v

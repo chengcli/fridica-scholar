@@ -138,6 +138,134 @@ class ServiceFixture(unittest.TestCase):
 
 
 class ServiceTests(ServiceFixture):
+    def test_local_evolution_uses_confirmed_papers_and_saved_citations(self):
+        with self.server() as url:
+            db = scholar.Library(url, self.curator)
+            reader = scholar.Library(url, self.agent)
+            empty = reader.inventory()
+            self.assertEqual(empty["papers"], 0)
+            self.assertTrue(empty["next_steps"])
+
+            author = db.create_author("Mira Chen")["id"]
+            self.assertTrue(reader.evolution(author)["next_steps"])
+            byline = {"authors": ["Mira Chen"]}
+            first = db.import_paper(
+                dict(byline, title="Jet dynamics", year=2008, doi="10.1234/first")
+            )["id"]
+            db.set_authorship(
+                first, author, "confirmed", expected_revision=0, evidence="Verified seed"
+            )
+            second = db.import_paper(
+                dict(
+                    byline, title="Simulations", year=2014, doi="10.1234/next", topics=["Wind & β"]
+                )
+            )["id"]
+            namesake = db.import_paper(
+                dict(byline, title="Unrelated work", year=2016, doi="10.1234/namesake")
+            )["id"]
+            db.discover(author, provider="local")
+            pending = {s["paper"]["id"]: s["revision"] for s in db.suggestions(author)}
+            self.assertIn(namesake, pending)
+            db.set_authorship(
+                second, author, "confirmed", expected_revision=pending[second], evidence="Byline"
+            )
+            outside = db.import_paper({"title": "Comment", "arxiv_id": "2501.12345"})["id"]
+            reference = db.add_citation(second, first, evidence="Reference 2")
+            incoming = db.add_citation(outside, second, evidence="Reference 1")
+            inventory = reader.inventory()
+            self.assertEqual(inventory, db.inventory())
+            self.assertEqual(inventory["papers"], 4)
+            self.assertEqual(inventory["dated"], 3)
+            self.assertEqual(inventory["with_doi"], 3)
+            self.assertEqual(inventory["with_byline"], 3)
+            self.assertEqual(inventory["with_topics"], 1)
+            self.assertEqual(inventory["profiles"], 1)
+            self.assertEqual(inventory["confirmed_papers"], 2)
+            self.assertEqual(inventory["citation_edges"], 2)
+
+            view = reader.evolution(author)
+            self.assertEqual([p["id"] for p in view["papers"]], [first, second])
+            self.assertEqual([y["year"] for y in view["years"]], [2008, 2014])
+            self.assertEqual(view["years"][1]["new_topics"], ["Wind & β"])
+            self.assertEqual(
+                view["papers"][1]["topic_sources"], [{"source": "Import", "topic": "Wind & β"}]
+            )
+            self.assertEqual(view["coverage"]["scan_coverage"], "unknown")
+            self.assertEqual(view["coverage"]["with_references"], 1)
+            self.assertEqual([p["id"] for p in view["context"]], [outside])
+            self.assertCountEqual(view["citations"], [reference, incoming])
+            self.assertFalse(view["truncated"])
+
+            subset = reader.evolution(author, topic="wind & β", year_from=2014)
+            self.assertEqual([p["id"] for p in subset["papers"]], [second])
+            self.assertCountEqual([p["id"] for p in subset["context"]], [first, outside])
+            self.assertEqual(subset["coverage"]["selected"], 1)
+            self.assertEqual(subset["coverage"]["confirmed"], 2)
+            self.assertEqual(
+                reader.evolution(author, seed_ids=[first], year_from=2014)["papers"], []
+            )
+            self.assertEqual(reader.evolution(author, seed_ids=[first])["citations"], [reference])
+            seeded = reader.evolution(author, seed_ids=[second, namesake, first, second])
+            self.assertEqual(seeded["papers"], view["papers"])
+            self.assertEqual(seeded["selection"]["seed_ids"], sorted([first, second, namesake]))
+            self.assertEqual(seeded["coverage"], view["coverage"])
+
+            page = reader.evolution(author, limit=1, citation_limit=1)
+            self.assertTrue(page["truncated"])
+            self.assertEqual(page["coverage"], view["coverage"])
+            more = reader.evolution(
+                author,
+                limit=1,
+                citation_limit=1,
+                offset=page["next_offset"],
+                citation_offset=page["next_citation_offset"],
+            )
+            self.assertEqual(page["papers"] + more["papers"], view["papers"])
+            self.assertEqual(page["citations"] + more["citations"], view["citations"])
+            self.assertIsNone(more["next_offset"])
+            self.assertIsNone(more["next_citation_offset"])
+
+        with self.server() as url:
+            reader = scholar.Library(url, self.agent)
+            self.assertEqual(reader.evolution(author), view)
+            self.assertEqual(reader.inventory(), inventory)
+            self.assertEqual([s["paper"]["id"] for s in reader.suggestions(author)], [namesake])
+
+    def test_evolution_authentication_and_filter_errors(self):
+        with self.server() as url:
+            db = scholar.Library(url, self.curator)
+            bad = scholar.Library(url, secrets.token_hex(24))
+            author = db.create_author("Mira Chen")["id"]
+            with self.rejected(401):
+                bad.inventory()
+            with self.rejected(401):
+                bad.evolution(author)
+            with self.rejected(404):
+                db.evolution(str(uuid.uuid4()))
+            for filters in (
+                {"limit": 101},
+                {"citation_limit": 201},
+                {"offset": -1},
+                {"citation_offset": -1},
+                {"limit": 0},
+                {"topic": "  "},
+                {"year_from": 0},
+                {"year_to": 10000},
+                {"year_from": 2018, "year_to": 2017},
+            ):
+                with self.subTest(filters=filters), self.rejected(400):
+                    db.evolution(author, **filters)
+            # Invalid selectors must also fail for clients that bypass the Python checks.
+            for query in (
+                "seed_ids=",
+                "seed_ids=bad",
+                f"seed_ids={uuid.uuid4()}&topic=jets",
+                "topic=first&topic=second",
+                "topci=mistyped",
+            ):
+                with self.subTest(query=query), self.rejected(400):
+                    db._request("GET", f"authors/{author}/evolution?{query}")
+
     def test_reference_manager_can_omit_a_doi_held_by_scholar(self):
         item = {
             "title": "Library paper",

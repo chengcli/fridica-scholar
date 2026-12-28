@@ -79,7 +79,7 @@ representative library remain open. The original v0.6.0 release predates P4.
 
 This checkout adds [automatic DOI lookup](library.md#automatic-doi-lookup)
 to connected Zotero scans. Scholar checks saved records first, then uses
-Codex web research and independent Crossref or DataCite verification for
+Codex or Claude Code research and independent Crossref or DataCite verification for
 eligible citations. A confirmed export saves the DOI in PostgreSQL.
 
 The parser now records [attribute-level uncertainty](p4/contract.md#attribute-evidence)
@@ -89,7 +89,7 @@ and verify that image-only figures remain retrievable.
 
 The [review companion](p4/README.md#review-partial-parses) escalates a
 paper only after recovery and audit leave unresolved issues. A reviewer
-can request a retry and [enable indexing for one batch](p4/README.md#index-repairs-from-one-batch).
+can request a retry and [index repairs from selected batches](p4/README.md#index-repairs-from-selected-batches).
 The companion keeps the original partial for comparison.
 
 PDF parsing can run on [Codex or Claude Code](p4/README.md#choose-the-provider)
@@ -115,17 +115,18 @@ and backup recovery have passed their checks.
 
 ### P5 · Trace how a research direction evolved
 
-**Planned.** Start with [one verified author history](p5/README.md) in the
-existing PostgreSQL library. Measure coverage, confirm a seed paper and
-trace a saved citation across two publication years. Keep the current
-trajectory available while adding a separate view for interpretations.
+**P5.0 and P5.1 are available in this checkout.** The
+[local history view](p5/README.md#try-the-local-view) measures coverage and
+traces directed citations between confirmed papers in the existing PostgreSQL
+library. It runs alongside the current trajectory with no schema change.
+P5.2 is next.
 
 | Phase | Deliverable |
 | --- | --- |
-| P5.0–1 · Establish the history | Audit coverage and show a reproducible timeline with directed citations using the existing schema. |
+| P5.0–1 · Established history | Rust, HTTP and Python expose the inventory, dated and undated publications, source topics, saved citations and context. |
 | P5.2 · Fill gaps | Resume bounded searches for older works and references. Explain missing papers and preserve review decisions. |
 | P5.3 · Explain changes | Propose foundations, branches and convergence. Save the evidence, limitations and curator decisions in PostgreSQL. |
-| P5.4–5 · Inspect and deploy | Link to authorized P4 evidence, expose the view in Python, Zotero and MCP, and verify migration and recovery. |
+| P5.4–5 · Inspect and deploy | Link to authorized P4 evidence, add Zotero and MCP clients, and verify migration and recovery. |
 
 **Acceptance test.** For a curated author history, follow each narrative
 claim back to its supporting papers, identify a deliberately omitted

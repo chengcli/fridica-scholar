@@ -202,6 +202,8 @@ records, 409 for conflicts and 400 or 422 for invalid inputs.
 | Endpoint | Python method | Purpose |
 | --- | --- | --- |
 | GET /health | health() | Database readiness and index backlog |
+| GET /inventory | inventory() | Count distinct papers, metadata coverage, profiles, confirmed works and citation edges |
+| GET /authors/{id}/evolution | evolution(author_id, …) | [Read confirmed works, topic sources and one hop of saved citations](p5/README.md#try-the-local-view) |
 | GET /authors | authors() | List profiles with aliases, ORCID and revision |
 | POST /authors | create_author(name, id=…, orcid=…, openalex_id=…, aliases=…) | Create or retry a profile |
 | PUT /authors/{id} | update_author(profile) | Replace profile fields with expected_revision |
@@ -252,7 +254,7 @@ and the matching `DATABASE_URL`. Install the freshly built wheel with the
 ```sh
 export SCHOLAR_TEST_DATABASE_URL="$DATABASE_URL"
 cargo build --locked --bin fridica-scholar
-cargo test --locked --lib --test knowledge --test relations --test discovery --test trajectory -- --ignored
+cargo test --locked --lib --test knowledge --test relations --test discovery --test trajectory --test evolution -- --ignored
 python3 scripts/test_backup.py
 python -m unittest discover -s tests -p test_service.py -v
 python -m unittest discover -s tests -p test_agent_service.py -v

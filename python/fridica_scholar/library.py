@@ -5,7 +5,7 @@ import os
 from collections.abc import Iterable, Mapping
 from http.client import HTTPConnection, HTTPSConnection
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 from uuid import UUID
 
 
@@ -75,6 +75,10 @@ class Library:
 
     def health(self) -> dict:
         return self._request("GET", "health")
+
+    def inventory(self) -> dict:
+        """Count saved metadata, confirmed publications and citations across the library."""
+        return self._request("GET", "inventory")
 
     def authors(self) -> list[dict]:
         return self._request("GET", "authors")
@@ -156,6 +160,44 @@ class Library:
     def trajectory(self, author_id: str) -> dict:
         """List confirmed papers, topic history, collaborators and dated affiliations."""
         return self._request("GET", f"authors/{UUID(author_id)}/trajectory")
+
+    def evolution(
+        self,
+        author_id: str,
+        *,
+        year_from: int | None = None,
+        year_to: int | None = None,
+        topic: str | None = None,
+        seed_ids: Iterable[str] | None = None,
+        limit: int | None = None,
+        offset: int | None = None,
+        citation_limit: int | None = None,
+        citation_offset: int | None = None,
+    ) -> dict:
+        """Read confirmed papers, topic sources and adjacent citations without discovery.
+
+        Choose a topic or seed paper UUIDs, optionally restricted by publication years.
+        Page papers and citations independently using next_offset and next_citation_offset.
+        """
+        filters = {
+            "year_from": year_from,
+            "year_to": year_to,
+            "topic": topic,
+            "limit": limit,
+            "offset": offset,
+            "citation_limit": citation_limit,
+            "citation_offset": citation_offset,
+        }
+        if seed_ids is not None:
+            if topic is not None:
+                raise ValueError("Choose either topic or seed_ids")
+            seeds = ",".join(str(UUID(seed)) for seed in seed_ids)
+            if not seeds:
+                raise ValueError("Provide at least one seed paper UUID")
+            filters["seed_ids"] = seeds
+        query = urlencode({k: v for k, v in filters.items() if v is not None})
+        path = f"authors/{UUID(author_id)}/evolution"
+        return self._request("GET", f"{path}?{query}" if query else path)
 
     def paper(self, id: str) -> dict:
         return self._request("GET", f"papers/{UUID(id)}")

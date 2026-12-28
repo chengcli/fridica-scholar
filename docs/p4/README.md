@@ -650,7 +650,7 @@ the CPU baseline and skips optional local Transformers checkpoints.
 cargo build --locked --bin fridica-scholar
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --locked --all-features
-cargo test --locked --lib --test knowledge --test relations --test discovery --test trajectory -- --ignored
+cargo test --locked --lib --test knowledge --test relations --test discovery --test trajectory --test evolution -- --ignored
 python -m unittest discover -s tests -p 'test_*.py' -v
 python scripts/test_backup.py
 node --test plugins/zotero/tests/*.test.js

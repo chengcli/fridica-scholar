@@ -6,6 +6,8 @@ import sys
 import unittest
 from importlib.metadata import distribution
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
 
 import fridica_scholar as scholar
 
@@ -70,6 +72,35 @@ class ScholarTests(unittest.TestCase):
         for token in ["", "two words", "first\nsecond", "a\x00b"]:
             with self.subTest(token=token), self.assertRaises(ValueError):
                 scholar.Library("http://127.0.0.1", token)
+
+    def test_evolution_encodes_filters_without_widening_a_selection(self):
+        db = scholar.Library("http://127.0.0.1", "test")
+        author, first, second = (str(uuid4()) for _ in range(3))
+        path = f"authors/{author}/evolution"
+        with patch.object(db, "_request") as request:
+            for seeds in ([], iter(()), ["bad-id"]):
+                with self.assertRaises(ValueError):
+                    db.evolution(author, seed_ids=seeds)
+            with self.assertRaises(ValueError):
+                db.evolution(author, seed_ids=[first], topic="Winds")
+            request.assert_not_called()
+            db.inventory()
+            request.assert_called_once_with("GET", "inventory")
+            db.evolution(author)
+            request.assert_called_with("GET", path)
+            db.evolution(author, seed_ids=iter([first, second]), year_to=2025, offset=0)
+            method, target = request.call_args.args
+            self.assertEqual((method, urlsplit(target).path), ("GET", path))
+            self.assertEqual(
+                parse_qs(urlsplit(target).query),
+                {"seed_ids": [f"{first},{second}"], "year_to": ["2025"], "offset": ["0"]},
+            )
+            topic = "β + τ & clouds? #1"
+            db.evolution(author, topic=topic, citation_limit=5, citation_offset=20)
+            self.assertEqual(
+                parse_qs(urlsplit(request.call_args.args[1]).query),
+                {"topic": [topic], "citation_limit": ["5"], "citation_offset": ["20"]},
+            )
 
     def test_cli(self):
         scripts = distribution("fridica-scholar").entry_points

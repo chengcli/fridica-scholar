@@ -162,6 +162,11 @@ OpenAlex…** action retrieves recent works after confirmation. Read the
 [discovery guide](docs/discovery.md) for the Python workflow, ranking rules,
 OpenAlex configuration and upgrade instructions.
 
+With a matching service and client from this checkout, use `db.inventory()`
+to check library coverage and `db.evolution(author_id)` to follow saved
+citations between confirmed papers. The [local history guide](docs/p5/README.md#try-the-local-view)
+shows how to distinguish the author's work from other papers in the graph.
+
 ## Rust and Fridica
 
 Use the `sdk` feature with default features disabled for discovery from a Tokio

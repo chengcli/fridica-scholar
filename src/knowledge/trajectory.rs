@@ -3,7 +3,7 @@ use super::{
     matching_contributor, Affiliation, Author, Contributor, Error, Link, Result, Status, Store,
 };
 use serde::{Deserialize, Serialize};
-use sqlx::types::Json;
+use sqlx::{postgres::PgRow, types::Json, FromRow, Postgres, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
@@ -88,10 +88,48 @@ fn reported(author: &Author, bylines: &[Vec<Contributor>]) -> Vec<String> {
     institutions.into_iter().collect()
 }
 
+/// Both history views use the same first-appearance rule. A paginated
+/// view can seed it with labels seen in earlier years of its selection.
+pub(super) fn publication_years<'a>(
+    papers: impl Iterator<Item = (Uuid, Option<i32>, &'a [String])>,
+    mut seen: BTreeSet<String>,
+) -> Vec<Year> {
+    let mut years = BTreeMap::new();
+    for (id, year, topics) in papers {
+        if let Some(year) = year {
+            let bucket = years.entry(year).or_insert_with(|| Year {
+                year,
+                ..Year::default()
+            });
+            bucket.paper_ids.push(id);
+            bucket.topics.extend_from_slice(topics);
+        }
+    }
+    for year in years.values_mut() {
+        year.topics.sort_by_cached_key(|s| s.to_lowercase());
+        year.topics
+            .dedup_by(|a, b| a.to_lowercase() == b.to_lowercase());
+        year.new_topics = year
+            .topics
+            .iter()
+            .filter(|topic| seen.insert(topic.to_lowercase()))
+            .cloned()
+            .collect();
+    }
+    years.into_values().collect()
+}
+
 impl Store {
-    /// Use a single snapshot so a concurrent correction cannot mix two
-    /// revisions of a profile or a publication in one response.
-    pub async fn trajectory(&self, id: Uuid) -> Result<Trajectory> {
+    /// The caller supplies a fixed column list and completes all dependent
+    /// reads in this transaction. Never interpolate a client-provided value.
+    pub(super) async fn confirmed_snapshot<T>(
+        &self,
+        id: Uuid,
+        columns: &'static str,
+    ) -> Result<(Transaction<'static, Postgres>, Author, Vec<T>)>
+    where
+        T: for<'r> FromRow<'r, PgRow> + Unpin + Send,
+    {
         let mut tx = self.pool.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .execute(&mut *tx)
@@ -103,6 +141,30 @@ impl Store {
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(Error::NotFound)?;
+        let rows = sqlx::query_as::<_, T>(&format!(
+            "SELECT {columns}
+             FROM scholar_records r JOIN scholar_authorships l ON l.paper_id=r.id
+             WHERE l.author_id=$1 AND l.status='confirmed'
+             ORDER BY r.year NULLS LAST, r.title, r.id"
+        ))
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
+        Ok((tx, author, rows))
+    }
+
+    /// Use a single snapshot so a concurrent correction cannot mix two
+    /// revisions of a profile or a publication in one response.
+    pub async fn trajectory(&self, id: Uuid) -> Result<Trajectory> {
+        let (mut tx, author, entries) = self
+            .confirmed_snapshot::<Entry>(
+                id,
+                "r.id,r.title,r.year,r.journal,r.doi,r.arxiv_id,r.bibcode,r.openalex_id,
+             r.external_items,r.authors,r.topics,
+             COALESCE((SELECT jsonb_agg(o.contributors ORDER BY o.source)
+                FROM scholar_observations o WHERE o.paper_id=r.id), '[]') AS bylines",
+            )
+            .await?;
         let affiliations = sqlx::query_as(
             "SELECT * FROM scholar_affiliation_records WHERE author_id=$1
              ORDER BY start_year, institution, institution_id",
@@ -110,22 +172,9 @@ impl Store {
         .bind(id)
         .fetch_all(&mut *tx)
         .await?;
-        let entries = sqlx::query_as::<_, Entry>(
-            "SELECT r.id,r.title,r.year,r.journal,r.doi,r.arxiv_id,r.bibcode,r.openalex_id,
-                    r.external_items,r.authors,r.topics,
-                    COALESCE((SELECT jsonb_agg(o.contributors ORDER BY o.source)
-                        FROM scholar_observations o WHERE o.paper_id=r.id), '[]') AS bylines
-             FROM scholar_records r JOIN scholar_authorships l ON l.paper_id=r.id
-             WHERE l.author_id=$1 AND l.status='confirmed'
-             ORDER BY r.year NULLS LAST, r.title, r.id",
-        )
-        .bind(id)
-        .fetch_all(&mut *tx)
-        .await?;
         tx.commit().await?;
 
         let mut papers = Vec::with_capacity(entries.len());
-        let mut years = BTreeMap::new();
         let mut people = BTreeMap::new();
         for Entry {
             mut paper,
@@ -134,14 +183,6 @@ impl Store {
         } in entries
         {
             paper.reported_affiliations = reported(&author, &bylines);
-            if let Some(year) = paper.year {
-                let bucket = years.entry(year).or_insert_with(|| Year {
-                    year,
-                    ..Year::default()
-                });
-                bucket.paper_ids.push(paper.id);
-                bucket.topics.extend(paper.topics.iter().cloned());
-            }
             for link in authors {
                 if link.id != id && link.status == Status::Confirmed {
                     let person = people.entry(link.id).or_insert_with(|| Collaborator {
@@ -156,18 +197,10 @@ impl Store {
             }
             papers.push(paper);
         }
-        let mut seen = BTreeSet::new();
-        for year in years.values_mut() {
-            year.topics.sort_by_cached_key(|s| s.to_lowercase());
-            year.topics
-                .dedup_by(|a, b| a.to_lowercase() == b.to_lowercase());
-            year.new_topics = year
-                .topics
-                .iter()
-                .filter(|topic| seen.insert(topic.to_lowercase()))
-                .cloned()
-                .collect();
-        }
+        let years = publication_years(
+            papers.iter().map(|p| (p.id, p.year, p.topics.as_slice())),
+            BTreeSet::new(),
+        );
         let mut collaborators: Vec<_> = people.into_values().collect();
         collaborators.sort_by(|a, b| {
             b.count
@@ -179,7 +212,7 @@ impl Store {
             author,
             papers,
             collaborators,
-            years: years.into_values().collect(),
+            years,
             affiliations,
         })
     }

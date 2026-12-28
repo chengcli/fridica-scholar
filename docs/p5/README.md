@@ -1,17 +1,81 @@
 # P5 · Trace how a research direction evolved
 
-**Proposed design.** Start with one researcher and a question such as
+**Available now in this checkout.** P5.0 measures coverage and P5.1 shows
+confirmed papers, topic sources and saved citations. Both use the existing
+PostgreSQL schema. P5.2 through P5.5 below describe future work.
+
+## Try the local view
+
+Use a matching service and Python client with the usual
+[library connection](../library.md#connect-a-workstation). Either metadata
+token can read both endpoints. These reads work without external providers,
+private article access, a GPU or a new PDF import.
+
+```python
+from fridica_scholar import Library
+
+db = Library()
+print(db.inventory())
+for profile in db.authors():
+    print(profile["id"], profile["name"], profile["orcid"])
+```
+
+Use a verified profile UUID. For an empty library, follow the
+[fictional local discovery example](../discovery.md#try-local-discovery)
+on a test service to create a profile and confirm two works. To give that
+example a citation, run `db.add_citation(candidate["id"], seed["id"], evidence="Synthetic reference 1")`
+as curator on the test service. For a real paper, check the bibliography
+and record the reference location as evidence.
+
+```python
+def inspect_history(db, author_id):
+    view = db.evolution(author_id)
+    print(view["coverage"], view["next_steps"])
+    for year in view["years"]:
+        print(year["year"], year["paper_ids"], year["new_topics"])
+    for edge in view["citations"]:
+        print(edge["citing"], "cites", edge["cited"], edge["evidence"])
+    return view
+
+author_id = input("Enter the verified profile UUID > ").strip()
+view = inspect_history(db, author_id)
+```
+
+The HTTP equivalents are `GET /v1/inventory` and
+`GET /v1/authors/{id}/evolution`. Rust callers use `Store::inventory()`
+and `Store::evolution(id, EvolutionFilter::default())`. Both reads leave
+the review queue and audit history untouched.
+
+| Evolution query | Meaning |
+| --- | --- |
+| `year_from`, `year_to` | Inclusive bounds, 1–9999. Either bound excludes undated works. Without bounds, undated works appear last and have separate `undated_ids`. |
+| `topic` | One exact topic label, trimmed and matched case-insensitively. Inspect `papers[].topic_sources` to see which observations supplied each label. |
+| `seed_ids` | One to 100 paper UUIDs, supplied as a Python iterable or a single comma-separated HTTP parameter. Choose seeds or a topic. Only confirmed papers matching the selection and year bounds qualify. |
+| `limit`, `offset` | Page through selected papers, default 50 and maximum 100. Use zero-based offsets. |
+| `citation_limit`, `citation_offset` | Page through ordered citation pairs independently, default 100 and maximum 200. |
+
+Read `coverage` for the whole selection. `confirmed` counts the author's
+papers before filtering. `with_references` counts selected papers with a
+saved outgoing reference. `citation_edges` counts both directions, once
+per ordered pair. `scan_coverage` remains `unknown` because the current
+schema cannot distinguish an empty bibliography from an unchecked one.
+
+For each list, pass its own `next_offset` or `next_citation_offset` back
+with the same filters until that offset is null. `truncated` means the
+response omits some papers or edges, including those on previous pages.
+The year groups describe the current paper page, with first appearances
+calculated across the selection. A citation can point to a selected paper
+on another page. Only adjacent works outside the selection appear in
+`context`. Each request uses a single snapshot. Restart pagination after
+changing records.
+
+## Research questions
+
+Start with one researcher and a question such as
 “How did this author's work on planetary jets split into two approaches,
 and which papers connected them again?” A reader should be able to select
 an apparent turning point, inspect the papers and citations behind it,
 and see what evidence is missing.
-
-The first useful result is a confirmed publication history with one
-explainable citation path. It can run on the current PostgreSQL service
-before AWS cutover, without a GPU, a new PDF import or a provider account.
-The [existing trajectory](../discovery.md) remains available throughout.
-
-## What the reader sees
 
 Choose an author, optionally narrow the years and select seed paper UUIDs
 or a topic. Start with all confirmed papers if no filter is supplied.
@@ -20,8 +84,9 @@ context. For a topic, match normalized, source-attributed topic labels
 and allow explicit seeds when labels are missing. An empty match shows
 coverage and a way to select seeds. Never silently widen the search.
 
-Consider this fictional history. Arrows point from the citing work to
-the work it references.
+Consider this fictional history. Solid arrows are saved citations
+available in P5.1. Dashed arrows represent missing references planned
+for P5.2. Interpreting these patterns is planned for P5.3.
 
 ```mermaid
 flowchart RL
@@ -87,10 +152,12 @@ Keep documented affiliations separate from institutions printed on papers.
 
 ## P5.1 · Build the local view
 
-Reuse the confirmed-publication query in
-[`Store::trajectory`](../../src/knowledge/trajectory.rs) in a single
-read-only, repeatable-read transaction with the citation query. Share
-the query implementation so both views use the same inclusion rules.
+[`Store::evolution`](../../src/knowledge/evolution.rs) shares the
+[confirmed-publication query](../../src/knowledge/trajectory.rs) with
+`Store::trajectory`. It reads the author's confirmed IDs, dates and topic
+labels for coverage and first appearances, then fetches the requested
+paper details and citations in the same read-only, repeatable-read
+transaction.
 
 - Join `scholar_authorships` to `scholar_records` by paper UUID. Only
   `confirmed` links belong in the author's history. Include undated papers
@@ -258,7 +325,7 @@ rules once in Rust. Python, Zotero and Fridica consume the same answers.
 | `PUT /v1/evolution-claims/{id}/decision` | Curator supplies disposition, evidence rationale and `expected_revision`. |
 | `POST /v1/content/evolution/evidence` | Authorized content client requests locations for selected paper UUIDs within its own scope. Return no global author history on a content token. |
 
-Add `Library.evolution()` and curator methods, then an **Evolution** view
+Extend `Library.evolution()` with saved runs and add curator methods, then an **Evolution** view
 beside Zotero's **Trajectory**. Link a claim to its papers, evidence and
 review controls. Keep `db.trajectory()` and `scholar_trajectory` stable.
 Add a paginated read-only `scholar_evolution` tool, update the

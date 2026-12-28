@@ -1,11 +1,11 @@
 //! All routes, including health and history, require a bearer credential.
 use super::{
     Affiliation, AffiliationInput, Author, AuthorInput, AuthorUpdate, Citation, CitationInput,
-    Decision, Discovery, DiscoveryReport, Error, Filter, Link, Paper, PaperInput, Result, Status,
-    Store,
+    Decision, Discovery, DiscoveryReport, Error, EvolutionFilter, Filter, Link, Paper, PaperInput,
+    Result, Status, Store,
 };
 use axum::{
-    extract::{DefaultBodyLimit, Extension, Path, Request, State},
+    extract::{DefaultBodyLimit, Extension, Path, Query, Request, State},
     http::{header, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -223,6 +223,10 @@ pub fn router(db: Store, access: Access) -> Router {
             get(|State(db): State<Store>| async move { db.health().await.map(Json) }),
         )
         .route(
+            "/v1/inventory",
+            get(|State(db): State<Store>| async move { db.inventory().await.map(Json) }),
+        )
+        .route(
             "/v1/authors",
             post(create_author)
                 .get(|State(db): State<Store>| async move { db.authors().await.map(Json) }),
@@ -240,6 +244,16 @@ pub fn router(db: Store, access: Access) -> Router {
             get(|State(db): State<Store>, Path(id): Path<Uuid>| async move {
                 db.trajectory(id).await.map(Json)
             }),
+        )
+        .route(
+            "/v1/authors/{id}/evolution",
+            get(
+                |State(db): State<Store>,
+                 Path(id): Path<Uuid>,
+                 Query(filter): Query<EvolutionFilter>| async move {
+                    db.evolution(id, filter).await.map(Json)
+                },
+            ),
         )
         .route(
             "/v1/authors/{id}/affiliations",

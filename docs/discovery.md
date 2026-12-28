@@ -145,6 +145,8 @@ curator token. Agents can submit evidence through the existing authorship API.
 | POST /v1/authors/{id}/discover | db.discover(id, provider="local") | Recalculate eligible matches or explicitly query OpenAlex |
 | GET /v1/authors/{id}/suggestions | db.suggestions(id) | Pending papers, evidence, source, rank and review revision |
 | GET /v1/authors/{id}/trajectory | db.trajectory(id) | Confirmed papers, years, topics, collaborators and affiliations |
+| GET /v1/inventory | db.inventory() | Library coverage and suggested next steps |
+| GET /v1/authors/{id}/evolution | db.evolution(id) | [Filter confirmed publications and inspect saved citation evidence](p5/README.md#try-the-local-view) |
 | PUT /v1/papers/{paper}/authors/{author} | db.set_authorship(...) | Apply a decision at the displayed revision |
 
 The discovery report counts eligible papers scanned, newly created or updated
