@@ -17,7 +17,6 @@ CREATE OR REPLACE FUNCTION pg_temp.scholar_adopt_library(
 ) RETURNS TABLE(target_library_id uuid, adopted_sources bigint, quarantined_sources bigint)
 LANGUAGE plpgsql SECURITY INVOKER
 SET search_path = pg_catalog, public, pg_temp
-SET scholar.library_id = ''
 AS $$
 DECLARE
     adoption_connection uuid;
@@ -30,12 +29,13 @@ BEGIN
                    AND relowner=current_user::regrole) THEN
         RAISE EXCEPTION 'Run adoption as the schema owner';
     END IF;
+    -- The owner works on base tables. Scope each write by the verified
+    -- target ID and leave the caller's library setting alone.
     SELECT l.id INTO target_library_id FROM scholar_libraries l
         WHERE l.account_id=target_account FOR UPDATE;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'Unknown target account';
     END IF;
-    PERFORM set_config('scholar.library_id',target_library_id::text,true);
     IF NOT EXISTS (SELECT FROM scholar_external_items e
         WHERE e.manager=source_manager AND e.library=external_library) THEN
         RAISE EXCEPTION 'Unknown manager library';

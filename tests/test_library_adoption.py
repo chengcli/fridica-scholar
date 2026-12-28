@@ -50,16 +50,19 @@ class LibraryAdoptionTests(ServiceFixture):
             self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout.strip()
 
-    def adopt(self, account, *, rollback=False, **options):
+    def adopt(self, account, *, rollback=False, caller_library=None, **options):
         options.setdefault("manager", "zotero")
         options.setdefault("external_library", "users/42")
         return self.sql(
             "BEGIN;\n"
+            + ("SET LOCAL scholar.library_id = :'caller_library';\n" if caller_library else "")
             + (ROOT / "docs/p5/adopt_library.sql").read_text()
             + "\nSELECT * FROM pg_temp.scholar_adopt_library("
             ":'account_id', :'manager', :'external_library');\n"
+            + ("SELECT scholar_current_library();\n" if caller_library else "")
             + ("ROLLBACK;" if rollback else "COMMIT;"),
             account_id=account,
+            caller_library=caller_library or "",
             **options,
         )
 
@@ -69,6 +72,7 @@ class LibraryAdoptionTests(ServiceFixture):
             team = Library(url, self.curator)
             owner = Library(url, alice["token"])
             library_id = owner.me()["library_id"]
+            bob_library = Library(url, bob["token"]).me()["library_id"]
             original = record("ABC12345", "one")
             team.import_paper(record("ABC12345", "elsewhere", library="users/43"))
             team.import_paper(original)
@@ -87,7 +91,10 @@ class LibraryAdoptionTests(ServiceFixture):
         self.assertEqual(self.adopt(alice["id"], rollback=True), expected)
         self.adopt(str(uuid.uuid4()), error="Unknown target account")
         self.adopt(alice["id"], manager="ris", error="Unknown manager library")
-        self.assertEqual(self.adopt(alice["id"]), expected)
+        # A caller's existing library must neither redirect the transfer nor change.
+        self.assertEqual(
+            self.adopt(alice["id"], caller_library=bob_library), f"{expected}\n{bob_library}"
+        )
         for account in (bob, alice):
             self.adopt(account["id"], error="already been adopted")
 
