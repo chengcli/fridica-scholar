@@ -3,9 +3,11 @@
 #![cfg(feature = "server")]
 
 use fridica_scholar::knowledge::{
-    AuthorInput, Decision, Error, ExternalItem, Filter, Match, PaperInput, Result, Status, Store,
+    AuthorInput, AuthorUpdate, Decision, Error, ExternalItem, Filter, Match, PaperInput, Result,
+    Status, Store,
 };
-use sqlx::PgPool;
+use serde_json::json;
+use sqlx::{migrate::Migrate, PgPool};
 use uuid::Uuid;
 
 fn paper(doi: &str) -> PaperInput {
@@ -260,6 +262,129 @@ async fn author_profile_retries_respect_orcid_and_namesakes(pool: PgPool) -> Res
     ));
     assert_eq!(store.authors().await?.len(), 2);
     assert_eq!(store.history(author.id).await?.len(), 1);
+    let edit = || AuthorUpdate {
+        expected_revision: author.revision,
+        name: author.name.clone(),
+        aliases: vec!["John Smith".into()],
+        orcid: Some(author.orcid.clone()),
+        openalex_id: None,
+    };
+    assert!(matches!(
+        store.update_author(other.id, edit(), "curator").await,
+        Err(Error::Conflict(_))
+    ));
+    assert!(store.author(other.id).await?.orcid.is_none());
+    let updated = store.update_author(author.id, edit(), "curator").await?;
+    assert_eq!(updated.id, author.id);
+    assert_eq!(updated.orcid, author.orcid);
+    assert_eq!(updated.aliases, ["John Smith"]);
+    Ok(())
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "requires PostgreSQL"]
+async fn p4_upgrade_backfills_each_source_position_without_inferring_identity(
+    pool: PgPool,
+) -> Result<()> {
+    let mut conn = pool.acquire().await?;
+    conn.ensure_migrations_table().await?;
+    for migration in sqlx::migrate!("./migrations").iter().take(4) {
+        conn.apply(migration).await?;
+    }
+    drop(conn);
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO scholar_papers(id,title) VALUES ($1,'Legacy')")
+        .bind(id)
+        .execute(&pool)
+        .await?;
+    let person = json!({"name":"J. Smith"});
+    sqlx::query(
+        "INSERT INTO scholar_observations(paper_id,source,contributors,topics,match_keys) VALUES
+         ($1,'OpenAlex',$2,'{}','{}'), ($1,'Import',$3,'{}','{}'), ($1,'Empty','[]','{}','{}')",
+    )
+    .bind(id)
+    .bind(json!([person]))
+    .bind(json!([person, person]))
+    .execute(&pool)
+    .await?;
+    let store = Store::from_pool(pool);
+    store.migrate().await?;
+    let entries = store.bylines(id).await?;
+    assert_eq!(entries.len(), 3);
+    let mut ids = std::collections::HashSet::new();
+    for (entry, (source, position)) in
+        entries
+            .iter()
+            .zip([("Import", 1), ("Import", 2), ("OpenAlex", 1)])
+    {
+        assert_eq!((entry.source.as_str(), entry.position), (source, position));
+        assert!(ids.insert(entry.id));
+        assert_eq!(entry.contributor.name, "J. Smith");
+        assert!(entry.author_id.is_none() && entry.author_orcid.is_none());
+    }
+    assert!(store.authors().await?.is_empty());
+    assert!(store.paper(id).await?.authors.is_empty());
+    Ok(())
+}
+
+#[sqlx::test]
+#[ignore = "requires PostgreSQL"]
+async fn byline_resync_preserves_only_unchanged_entries_and_reserves_their_ids(
+    pool: PgPool,
+) -> Result<()> {
+    let store = Store::from_pool(pool);
+    let mut original = paper("10.1000/credits");
+    original.contributors = Some(
+        serde_json::from_value(json!([
+            {"name":"J. Smith","orcid":"0000-0002-1825-0097"}, {"name":"A. Lee"}
+        ]))
+        .unwrap(),
+    );
+    let id = store.import(original.clone(), "curator").await?.id;
+    let first = store.bylines(id).await?;
+    assert_eq!(first.len(), 2);
+    assert_eq!(
+        first[0].contributor.orcid.as_deref(),
+        Some("0000-0002-1825-0097")
+    );
+    assert!(first[0].author_id.is_none() && first[0].author_orcid.is_none());
+    assert!(store.authors().await?.is_empty());
+    store.import(original.clone(), "curator").await?;
+    let mut topics = paper("10.1000/credits");
+    topics.topics = Some(vec!["Winds".into()]);
+    store.import(topics, "curator").await?;
+    let replay = store.bylines(id).await?;
+    assert_eq!([replay[0].id, replay[1].id], [first[0].id, first[1].id]);
+
+    let mut correction = original.clone();
+    correction.contributors.as_mut().unwrap()[1].name = "B. Lee".into();
+    store.import(correction, "curator").await?;
+    let changed = store.bylines(id).await?;
+    assert_eq!(changed.len(), 2);
+    assert_eq!(changed[0].id, first[0].id);
+    assert_ne!(changed[1].id, first[1].id);
+    assert_eq!(changed[1].contributor.name, "B. Lee");
+    store.import(original, "curator").await?;
+    let restored = store.bylines(id).await?;
+    assert_eq!(restored[0].id, first[0].id);
+    assert_ne!(restored[1].id, first[1].id);
+    assert_ne!(restored[1].id, changed[1].id);
+
+    // Neither live nor retired entries can become a profile by reusing their UUID.
+    let mut author = profile("A. Lee");
+    for reserved in [id, first[1].id, restored[1].id] {
+        author.id = Some(reserved);
+        assert!(matches!(
+            store.create_author(author.clone(), "curator").await,
+            Err(Error::Conflict(_))
+        ));
+    }
+    author.id = Some(Uuid::nil());
+    assert!(matches!(
+        store.create_author(author, "curator").await,
+        Err(Error::Invalid(_))
+    ));
+    assert!(store.authors().await?.is_empty());
     Ok(())
 }
 

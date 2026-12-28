@@ -114,6 +114,7 @@ function openPanel(window) {
         signal(path === "papers/resolve-doi" ? 165000 : undefined));
     let papers = [];
     let authors = [];
+    let labelsByID = new Map();
     let draft;
     let offset = 0;
     let localIDs = [];
@@ -169,6 +170,11 @@ function openPanel(window) {
         return selected.size === 1 ? authors.find(author => selected.has(author.id)) : null;
     }
 
+    function setAuthors(profiles) {
+        authors = profiles;
+        labelsByID = authorLabels(profiles);
+    }
+
     function showDetails(view = null) {
         field("detail").replaceChildren();
         field("detail").hidden = field("hide").hidden = !view;
@@ -186,7 +192,7 @@ function openPanel(window) {
         const author = checkedAuthor();
         field("research-actions").hidden = !author;
         field("person").textContent = author
-            ? [author.name, author.orcid, author.openalex_id, author.id.slice(0, 8)].filter(Boolean).join(" · ")
+            ? authorIdentity(author)
             : "Check one author for suggestions and a timeline";
         showDetails();
     }
@@ -208,8 +214,8 @@ function openPanel(window) {
                 else selected.delete(author.id);
                 updateActions();
             };
-            label.title = author.id;
-            label.append(checkbox, author.name + " · " + (author.orcid || author.openalex_id || author.id.slice(0, 8)));
+            label.title = authorIdentity(author);
+            label.append(checkbox, labelsByID.get(author.id).label);
             list.append(label);
         }
         if (!list.childElementCount) list.textContent = "No matching authors";
@@ -217,7 +223,8 @@ function openPanel(window) {
     }
 
     function labelFor(paper) {
-        const names = paper.authors.filter(a => a.status === "confirmed").map(a => a.name);
+        const names = paper.authors.filter(a => a.status === "confirmed")
+            .map(a => labelsByID.get(a.id)?.byline ?? authorIdentity(a));
         return [paper.title, paper.year, ...names].filter(Boolean).join(" · ");
     }
 
@@ -368,7 +375,10 @@ function openPanel(window) {
 
     async function editLinks(status) {
         const verb = status === "confirmed" ? "Link" : "Unlink";
-        if (!window.confirm(verb + " " + selected.size + " author(s) on " + papers.length + " paper(s)?")) return;
+        const people = authors.filter(author => selected.has(author.id));
+        if (people.length !== selected.size) throw new Error("Refresh authors before changing links.");
+        if (!window.confirm(verb + " " + people.length + " author(s) on " + papers.length + " paper(s)?\n\n"
+            + people.map(authorIdentity).join("\n"))) return;
         try {
             await changeLinks(request, papers, selected, status);
         }
@@ -487,7 +497,10 @@ function openPanel(window) {
             const titles = new Map(data.papers.map(paper => [paper.id, paper.title]));
             for (const person of data.collaborators) {
                 const row = element("details", "");
-                row.append(element("summary", person.name + " · " + person.id.slice(0, 8) + " · " + person.count));
+                const label = labelsByID.get(person.id)?.label ?? authorIdentity(person);
+                const heading = element("summary", label + " · " + person.count);
+                heading.title = authorIdentity(person);
+                row.append(heading);
                 for (const id of person.paper_ids) row.append(element("p", titles.get(id) || id));
                 list.append(row);
             }
@@ -571,18 +584,19 @@ function openPanel(window) {
     }
 
     async function refresh() {
-        authors = await request("GET", "authors");
+        setAuthors(await request("GET", "authors"));
         field("profile").hidden = true;
         for (const id of selected) {
             if (!authors.some(a => a.id === id)) selected.delete(id);
         }
         renderAuthors();
+        renderSelection();
     }
 
     button("connect", async () => {
         const client = connectScholar(field("server").value, field("token").value);
         field("token").value = "";
-        authors = await client.request("GET", "authors", undefined, signal());
+        setAuthors(await client.request("GET", "authors", undefined, signal()));
         if (controller.signal.aborted) return;
         session = client;
         showSession();
@@ -597,7 +611,7 @@ function openPanel(window) {
     function editProfile(author) {
         draft = author || { id: crypto.randomUUID() };
         field("profile").hidden = false;
-        field("profile-heading").textContent = author ? "Edit " + author.name : "Create author";
+        field("profile-heading").textContent = author ? "Edit " + authorIdentity(author) : "Create author";
         field("name").value = author?.name || "";
         field("orcid").value = author?.orcid || "";
         field("openalex").value = author?.openalex_id || "";
@@ -609,7 +623,7 @@ function openPanel(window) {
     button("save", async () => {
         const author = await saveAuthor(request, draft, field("name").value,
             field("orcid").value, field("aliases").value, field("openalex").value);
-        authors = [author, ...authors.filter(a => a.id !== author.id)];
+        setAuthors([author, ...authors.filter(a => a.id !== author.id)]);
         selected.add(author.id);
         field("profile").hidden = true;
         for (const paper of papers) {

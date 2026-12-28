@@ -1,8 +1,8 @@
 //! All routes, including health and history, require a bearer credential.
 use super::{
-    Affiliation, AffiliationInput, Author, AuthorInput, AuthorUpdate, Citation, CitationInput,
-    Decision, Discovery, DiscoveryReport, Error, EvolutionFilter, Filter, Link, Paper, PaperInput,
-    Result, Status, Store,
+    Affiliation, AffiliationInput, Author, AuthorInput, AuthorUpdate, BylineDecision, BylineEntry,
+    Citation, CitationInput, Decision, Discovery, DiscoveryReport, Error, EvolutionFilter, Filter,
+    Link, Paper, PaperInput, Result, Status, Store,
 };
 use axum::{
     extract::{DefaultBodyLimit, Extension, Path, Query, Request, State},
@@ -201,6 +201,18 @@ async fn discover(
     db.discover(author, request).await.map(Json)
 }
 
+async fn link_byline(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Path(entry): Path<Uuid>,
+    Json(decision): Json<BylineDecision>,
+) -> Result<Json<BylineEntry>> {
+    role.curator()?;
+    db.link_byline(entry, decision, role.actor())
+        .await
+        .map(Json)
+}
+
 async fn decide(
     State(db): State<Store>,
     Extension(role): Extension<Role>,
@@ -284,6 +296,13 @@ pub fn router(db: Store, access: Access) -> Router {
             ),
         )
         .route("/v1/papers/{paper}/authors/{author}", put(decide))
+        .route(
+            "/v1/papers/{id}/bylines",
+            get(|State(db): State<Store>, Path(id): Path<Uuid>| async move {
+                db.bylines(id).await.map(Json)
+            }),
+        )
+        .route("/v1/bylines/{id}", put(link_byline))
         .route(
             "/v1/events/{id}",
             get(|State(db): State<Store>, Path(id): Path<Uuid>| async move {

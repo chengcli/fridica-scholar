@@ -31,8 +31,9 @@ pub struct Author {
 pub struct AuthorUpdate {
     pub expected_revision: i64,
     pub name: String,
-    pub orcid: Option<String>,
-    // A P1 client omits this field. Only an explicit null clears a saved ID.
+    // An omitted identifier is unchanged. Only an explicit null clears it.
+    #[serde(default, deserialize_with = "present_id")]
+    pub orcid: Option<Option<String>>,
     #[serde(default, deserialize_with = "present_id")]
     pub openalex_id: Option<Option<String>>,
     #[serde(default)]
@@ -132,6 +133,9 @@ impl Store {
             .map(|s| super::openalex::id(s, 'A'))
             .transpose()?;
         let id = input.id.unwrap_or_else(Uuid::new_v4);
+        if id.is_nil() {
+            return Err(Error::Invalid("author UUID cannot be nil".into()));
+        }
         let mut tx = self.pool.begin().await?;
         if openalex.is_some() || orcid.is_some() {
             super::discovery::lock_identities(&mut tx).await?;
@@ -146,7 +150,16 @@ impl Store {
         .bind(&aliases)
         .bind(&openalex)
         .execute(&mut *tx)
-        .await?
+        .await
+        .map_err(|err| {
+            if err.as_database_error().and_then(|e| e.constraint())
+                == Some("scholar_entity_ids_pkey")
+            {
+                Error::Conflict("UUID already belongs to another Scholar record".into())
+            } else {
+                err.into()
+            }
+        })?
         .rows_affected();
         let mut rows = sqlx::query_scalar::<_, Json<Author>>(
             "SELECT to_jsonb(a) FROM scholar_authors a WHERE id=$1 OR orcid=$2 OR openalex_id=$3",
@@ -197,7 +210,6 @@ impl Store {
     ) -> Result<Author> {
         let name = name(&input.name)?;
         let aliases = aliases(&input.aliases)?;
-        let orcid = input.orcid.as_deref().map(orcid).transpose()?;
         let mut tx = self.pool.begin().await?;
         super::discovery::lock_identities(&mut tx).await?;
         let Json(mut author) = sqlx::query_scalar::<_, Json<Author>>(
@@ -207,6 +219,10 @@ impl Store {
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(Error::NotFound)?;
+        let orcid = match input.orcid {
+            None => author.orcid.clone(),
+            Some(value) => value.as_deref().map(orcid).transpose()?,
+        };
         let openalex = match input.openalex_id {
             None => author.openalex_id.clone(),
             Some(value) => value
@@ -226,6 +242,15 @@ impl Store {
             return Err(Error::Conflict(
                 "author changed, refresh the profile".into(),
             ));
+        }
+        // The profile row is locked here and when a source position is linked.
+        if (author.orcid != orcid || author.openalex_id != openalex)
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM scholar_byline_entries b
+                 WHERE author_id=$1 AND retired_at IS NULL AND NOT scholar_byline_matches(b,$2,$3))"
+            ).bind(id).bind(&orcid).bind(&openalex).fetch_one(&mut *tx).await?
+        {
+            return Err(Error::Conflict("resolve conflicting verified byline links before changing identifiers".into()));
         }
         author.name = name;
         author.aliases = aliases;

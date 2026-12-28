@@ -176,7 +176,7 @@ function pdfPanel(count = 1, { collection = false, respond, resolve } = {}) {
     });
     context.DOMParser = class { parseFromString() { return {}; } };
     context.Zotero.Collections.getByLibrary = () => [];
-    const answers = [];
+    const answers = [], prompts = [];
     const posts = [];
     const lookups = [];
     const requests = [];
@@ -203,7 +203,7 @@ function pdfPanel(count = 1, { collection = false, respond, resolve } = {}) {
     };
     vm.runInContext(source("bootstrap.js"), context);
     const window = {
-        AbortController, AbortSignal, confirm: () => answers.shift(),
+        AbortController, AbortSignal, confirm: text => { prompts.push(text); return answers.shift(); },
         ZoteroPane: {
             getSelectedLibraryID: () => 1,
             getSelectedItems: () => collection ? [] : parents,
@@ -238,7 +238,7 @@ function pdfPanel(count = 1, { collection = false, respond, resolve } = {}) {
         box.checked = false;
         box.onchange();
     }
-    return { ...fixture, fields, open, choose, uncheck, connect, answers, posts, lookups, requests, papers };
+    return { ...fixture, fields, open, choose, uncheck, connect, answers, prompts, posts, lookups, requests, papers };
 }
 
 test("an offline scan skips a missing DOI but manual metadata sync can still proceed", async () => {
@@ -1583,6 +1583,56 @@ test("profile creation keeps its UUID and edits preserve identity and require th
     ]);
 });
 
+test("namesakes sharing a UUID prefix stay distinguishable in the picker, papers, timeline and bulk edits", async () => {
+    const people = [1, 2].map(n => ({
+        id: "11111111-0000-4000-8000-00000000000" + n, name: "A. Lee", aliases: [],
+    }));
+    const host = { name: "N. Smith", id: crypto.randomUUID(), aliases: [],
+        orcid: "0000-0002-1825-0097", openalex_id: "A12345" };
+    const { context, fields, connect, prompts } = pdfPanel();
+    const requests = [];
+    context.fetch = async (url, options) => {
+        requests.push([options.method, url]);
+        if (url.endsWith("/authors")) return Response.json([host, ...people]);
+        if (url.endsWith("/papers")) return Response.json({
+            id: "paper", title: "Clouds", authors: people.map(p => ({ ...p, status: "confirmed" })),
+        });
+        if (url.endsWith("/trajectory")) return Response.json({
+            papers: [], affiliations: [], years: [],
+            collaborators: people.map(p => ({ ...p, count: 1, paper_ids: ["paper"] })),
+        });
+        throw new Error("Unexpected request");
+    };
+    await connect();
+    await fields["#fs-sync"].onclick();
+    const rows = fields["#fs-authors"].children;
+    const check = i => {
+        const box = rows[i].children[0];
+        box.checked = true;
+        box.onchange();
+    };
+    check(0);
+    for (const value of [host.id, host.orcid, host.openalex_id]) {
+        assert.ok(fields["#fs-person"].textContent.includes(value));
+    }
+    await fields["#fs-timeline"].onclick();
+    const collaborators = fields["#fs-detail"].children[1].children.slice(1);
+    for (const [i, person] of people.entries()) {
+        assert.ok(rows[i + 1].children[1].includes(person.id));
+        assert.ok(fields["#fs-papers"].children[0].textContent.includes(person.id));
+        assert.ok(collaborators[i].children[0].textContent.includes(person.id));
+        check(i + 1);
+    }
+    for (const action of ["link", "unlink"]) {
+        await fields["#fs-" + action].onclick();
+        const prompt = prompts.pop();
+        for (const value of [host.id, host.orcid, host.openalex_id, ...people.map(p => p.id)]) {
+            assert.ok(prompt.includes(value));
+        }
+    }
+    assert.equal(requests.length, 3); // Neither bulk change was accepted.
+});
+
 test("external discovery requires confirmation and transmits only the selected ID, provider and limit", async () => {
     const { discoverPapers } = plugin();
     const author = { name: "A. Lee", id: "a/b", orcid: "private" };
@@ -1594,6 +1644,8 @@ test("external discovery requires confirmation and transmits only the selected I
     await discoverPapers(request, author, "local");
     await discoverPapers(request, author, "openalex", text => {
         assert.match(text, /A\. Lee/);
+        assert.ok(text.includes(author.id));
+        assert.ok(text.includes(author.orcid));
         assert.match(text, /DOIs/);
         assert.match(text, /API quota/);
         return true;
@@ -1606,13 +1658,14 @@ test("external discovery requires confirmation and transmits only the selected I
 
 test("reviews bind the chosen author, paper and observed revision, cancel safely and preserve history", async () => {
     const { reviewSuggestion, updateLink } = plugin();
-    const author = { id: "A", name: "A. Lee" };
+    const author = { id: crypto.randomUUID(), name: "A. Lee",
+        openalex_id: "A12345", orcid: "0000-0002-1825-0097" };
     const item = { id: "W", title: "Clouds", authors: [{ id: "B", status: "confirmed" }] };
     const suggestion = { paper: item, revision: 3, evidence: "Byline match" };
     const calls = [];
     const request = async (...args) => {
         calls.push(wire(args));
-        return { id: "A", status: args[2].status, revision: 4 };
+        return { id: author.id, status: args[2].status, revision: 4 };
     };
     await assert.rejects(reviewSuggestion(request, author, suggestion, "suggested", () => true));
     await assert.rejects(reviewSuggestion(request, author, { ...suggestion, revision: 0 }, "confirmed", () => true));
@@ -1621,12 +1674,15 @@ test("reviews bind the chosen author, paper and observed revision, cancel safely
     for (const status of ["confirmed", "rejected"]) {
         const link = await reviewSuggestion(request, author, suggestion, status, text => {
             assert.match(text, /A\. Lee.*Clouds/);
+            assert.ok(text.includes(author.id));
+            assert.ok(text.includes(author.orcid));
+            assert.ok(text.includes(author.openalex_id));
             return true;
         });
         updateLink(item, link);
         assert.equal(item.authors.length, 2);
         assert.equal(item.authors[1].status, status);
-        assert.deepEqual(calls.pop(), ["PUT", "papers/W/authors/A", { status, expected_revision: 3 }]);
+        assert.deepEqual(calls.pop(), ["PUT", "papers/W/authors/" + author.id, { status, expected_revision: 3 }]);
     }
 });
 

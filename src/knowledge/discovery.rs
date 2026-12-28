@@ -73,7 +73,7 @@ fn conflicts(author: &Author, c: &Contributor) -> bool {
     .any(|(a, b)| matches!((a,b),(Some(x),Some(y)) if x != y))
 }
 
-fn strong(author: &Author, c: &Contributor) -> bool {
+pub(super) fn strong(author: &Author, c: &Contributor) -> bool {
     (author.orcid.is_some() && author.orcid == c.orcid)
         || (author.openalex_id.is_some() && author.openalex_id == c.openalex_id)
 }

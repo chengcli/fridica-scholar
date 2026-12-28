@@ -75,12 +75,24 @@ sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d scholar <<'SQL'
 GRANT USAGE ON SCHEMA public TO scholar_api;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO scholar_api;
 REVOKE INSERT, UPDATE, DELETE ON _sqlx_migrations FROM scholar_api;
+REVOKE UPDATE, DELETE ON scholar_entity_ids FROM scholar_api;
+REVOKE DELETE ON scholar_byline_entries FROM scholar_api;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO scholar_api;
 SQL
 ```
 
-These grants assume a database dedicated to Scholar. On upgrades apply
-migrations as the owner, then grant the required access on new objects.
+These grants assume a database dedicated to Scholar. For an existing
+runtime role upgrading from 0004, stop API writes, apply
+[migration 0005](../../migrations/0005_byline_identity.sql) as the owner,
+then apply these additional grants in the Scholar database. Triggers use
+the runtime role when saving papers, profiles and source bylines.
+
+```sql
+GRANT SELECT, INSERT ON scholar_entity_ids TO scholar_api;
+GRANT SELECT, INSERT, UPDATE ON scholar_byline_entries TO scholar_api;
+GRANT EXECUTE ON FUNCTION scholar_byline_matches(scholar_byline_entries, text, text) TO scholar_api;
+```
+
 Use a systemd drop-in for `fridica-scholar.service` to select the runtime
 account. The service manager reads the protected environment file. Leave
 the backup unit under the original account.

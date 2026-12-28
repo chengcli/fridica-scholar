@@ -106,7 +106,7 @@ class Library:
         )
 
     def update_author(self, author: Mapping[str, Any]) -> dict:
-        """Replace the name, ORCID and aliases of a previously fetched profile."""
+        """Replace a fetched profile's name, ORCID and aliases. Set orcid to None to clear it."""
         return self._request(
             "PUT",
             f"authors/{UUID(author['id'])}",
@@ -205,6 +205,29 @@ class Library:
     def papers(self, **filters: Any) -> list[dict]:
         """Query confirmed authorships and metadata. The default page size is 100."""
         return self._request("POST", "papers/query", filters)
+
+    def bylines(self, paper_id: str) -> list[dict]:
+        """List each source's byline entries, one-based positions and reviewed profile links."""
+        return self._request("GET", f"papers/{UUID(paper_id)}/bylines")
+
+    def link_byline(
+        self,
+        entry_id: str,
+        author_id: str | None,
+        *,
+        expected_revision: int,
+        evidence: str,
+    ) -> dict:
+        """Link an entry to a confirmed author or pass None to clear the entry's link."""
+        return self._request(
+            "PUT",
+            f"bylines/{UUID(entry_id)}",
+            {
+                "author_id": str(UUID(author_id)) if author_id is not None else None,
+                "expected_revision": expected_revision,
+                "evidence": evidence,
+            },
+        )
 
     def set_authorship(
         self,

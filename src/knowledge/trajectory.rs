@@ -1,5 +1,6 @@
 //! An author's confirmed publications, with evidence for each summary.
 use super::{
+    discovery::{name_key, strong},
     matching_contributor, Affiliation, Author, Contributor, Error, Link, Result, Status, Store,
 };
 use serde::{Deserialize, Serialize};
@@ -66,17 +67,49 @@ struct Entry {
     #[sqlx(json)]
     authors: Vec<Link>,
     #[sqlx(json)]
-    bylines: Vec<Vec<Contributor>>,
+    bylines: Vec<Byline>,
 }
 
-fn reported(author: &Author, bylines: &[Vec<Contributor>]) -> Vec<String> {
+#[derive(Deserialize)]
+struct Byline {
+    contributors: Vec<Contributor>,
+    // One-based source positions. An explicit clear is distinct from no review.
+    reviewed: BTreeMap<usize, Option<Uuid>>,
+}
+
+impl Byline {
+    fn contributor(&self, author: &Author, other_names: &BTreeSet<String>) -> Option<&Contributor> {
+        if let Some((&position, _)) = self.reviewed.iter().find(|(_, id)| **id == Some(author.id)) {
+            return self.contributors.get(position - 1);
+        }
+        // Match the whole byline before checking the assignment. Removing
+        // another author's slot first could turn ambiguity into a false match.
+        let candidate = matching_contributor(author, &self.contributors)?;
+        if self.reviewed.keys().any(|&pos| {
+            self.contributors
+                .get(pos - 1)
+                .is_some_and(|c| std::ptr::eq(c, candidate))
+        }) || (!strong(author, candidate) && other_names.contains(&name_key(&candidate.name)))
+        {
+            return None;
+        }
+        Some(candidate)
+    }
+}
+
+fn reported(author: &Author, bylines: &[Byline], authors: &[Link]) -> Vec<String> {
     // Match within each source's byline so duplicate copies do not look like
     // namesakes. Withhold ambiguous attribution across conflicting sources.
     let mut orcids = BTreeSet::new();
     let mut openalex = BTreeSet::new();
     let mut institutions = BTreeSet::new();
+    let other_names = authors
+        .iter()
+        .filter(|link| link.id != author.id && link.status == Status::Confirmed)
+        .map(|link| name_key(&link.name))
+        .collect();
     for byline in bylines {
-        if let Some(person) = matching_contributor(author, byline) {
+        if let Some(person) = byline.contributor(author, &other_names) {
             orcids.extend(person.orcid.iter());
             openalex.extend(person.openalex_id.iter());
             if orcids.len() > 1 || openalex.len() > 1 {
@@ -161,7 +194,12 @@ impl Store {
                 id,
                 "r.id,r.title,r.year,r.journal,r.doi,r.arxiv_id,r.bibcode,r.openalex_id,
              r.external_items,r.authors,r.topics,
-             COALESCE((SELECT jsonb_agg(o.contributors ORDER BY o.source)
+             COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                  'contributors',o.contributors,
+                  'reviewed',COALESCE((SELECT jsonb_object_agg(b.position,b.author_id)
+                       FROM scholar_byline_entries b WHERE b.paper_id=o.paper_id
+                       AND b.source=o.source AND b.retired_at IS NULL AND b.revision>0),'{}')
+                ) ORDER BY o.source)
                 FROM scholar_observations o WHERE o.paper_id=r.id), '[]') AS bylines",
             )
             .await?;
@@ -182,7 +220,7 @@ impl Store {
             bylines,
         } in entries
         {
-            paper.reported_affiliations = reported(&author, &bylines);
+            paper.reported_affiliations = reported(&author, &bylines, &authors);
             for link in authors {
                 if link.id != id && link.status == Status::Confirmed {
                     let person = people.entry(link.id).or_insert_with(|| Collaborator {

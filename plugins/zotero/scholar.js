@@ -54,6 +54,33 @@ function connectScholar(endpoint, token) {
     return { server, request };
 }
 
+function authorIdentity(author) {
+    return [author.name, author.orcid && "ORCID " + author.orcid,
+        author.openalex_id && "OpenAlex " + author.openalex_id, author.id].filter(Boolean).join(" · ");
+}
+
+// Use all profiles, even when the author picker is filtered. A short UUID
+// is a display hint only and must still distinguish two namesakes.
+function authorLabels(authors) {
+    const names = new Set(), namesakes = new Set();
+    const hints = new Set(), collisions = new Set();
+    for (const author of authors) {
+        const name = author.name.trim().toLowerCase();
+        if (names.has(name)) namesakes.add(name);
+        names.add(name);
+        const prefix = author.id.slice(0, 8);
+        if (hints.has(prefix)) collisions.add(prefix);
+        hints.add(prefix);
+    }
+    return new Map(authors.map(author => {
+        const prefix = author.id.slice(0, 8);
+        const hint = author.orcid || author.openalex_id || (collisions.has(prefix) ? author.id : prefix);
+        const label = author.name + " · " + hint;
+        const byline = namesakes.has(author.name.trim().toLowerCase()) ? label : author.name;
+        return [author.id, { label, byline }];
+    }));
+}
+
 function saveAuthor(request, draft, name, orcid, aliases, openalex = "") {
     const body = {
         name: name.trim(),
@@ -686,7 +713,7 @@ async function changeLinks(request, papers, authorIDs, status) {
 async function discoverPapers(request, author, provider, confirm) {
     if (provider !== "local" && provider !== "openalex") throw new Error("Unknown provider.");
     if (provider === "openalex" && !confirm(
-        "Search OpenAlex for " + author.name + "?\n\n"
+        "Search OpenAlex for " + authorIdentity(author) + "?\n\n"
         + "Scholar may send an OpenAlex ID, ORCID or DOIs of confirmed papers to OpenAlex. "
         + "This uses the server's API quota and saves results in Scholar. Zotero stays unchanged."
     )) return null;
@@ -700,7 +727,7 @@ async function reviewSuggestion(request, author, suggestion, status, confirm) {
         throw new Error("Refresh suggestions before reviewing.");
     }
     const verb = status === "confirmed" ? "Confirm" : "Reject";
-    if (!confirm(verb + " " + author.name + " as an author of “" + paper.title + "”?")) return null;
+    if (!confirm(verb + " " + authorIdentity(author) + " as an author of “" + paper.title + "”?")) return null;
     try {
         return await decideLink(request, paper.id, author.id, status, revision);
     }
