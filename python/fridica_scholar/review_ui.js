@@ -160,7 +160,7 @@ function showRegion(index) {
     if (el("evidence").hidden) return;
     link("page", region.image, true);
     el("frame").hidden = el("zoom").hidden = el("imageError").hidden = true;
-    zoom = !!region.box;
+    zoom = false;
     const image = el("image");
     image.alt = "Source page " + region.page + (region.block ? ", region " + region.block : "");
     image.onload = displayImage;
