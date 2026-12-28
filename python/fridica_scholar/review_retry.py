@@ -206,16 +206,31 @@ def _corrected(doc, edit):
             if text is None:
                 continue
             kind = block["content"]["kind"]
-            _require(kind in ("text", "equation"), "Only text and equation regions can be corrected")
+            _require(
+                kind in ("text", "equation", "figure"),
+                "Only text, equation and figure regions can be corrected",
+            )
             _require(
                 isinstance(text, str) and text.strip() and len(text) <= MAX_TEXT,
                 "Invalid corrected text",
             )
-            block["content"]["text"] = text
-            if kind == "equation":
-                # An equation keeps both representations consistent: whatever the
-                # reviewer read is the plain text and the LaTeX of the region.
-                block["content"]["latex"] = text
+            if kind == "figure":
+                # A figure has no text field of its own: the correction lands wherever
+                # the parser left a placeholder. Unreadable labels become one label
+                # per line of what the reviewer read; an unreadable caption is replaced.
+                labels = block["content"].get("labels") or []
+                if any("[unreadable]" in label.lower() for label in labels):
+                    block["content"]["labels"] = [
+                        line for line in text.splitlines() if line.strip()
+                    ]
+                else:
+                    block["content"]["caption"] = text
+            else:
+                block["content"]["text"] = text
+                if kind == "equation":
+                    # An equation keeps both representations consistent: whatever the
+                    # reviewer read is the plain text and the LaTeX of the region.
+                    block["content"]["latex"] = text
             block["method"] = "manual"
             resolved = not layers._has_placeholder(block["content"])
             if resolved:
