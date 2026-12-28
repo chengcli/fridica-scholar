@@ -230,7 +230,8 @@ impl Store {
         let profiles = sqlx::query_as::<_, (Json<Author>, Option<Status>, i64)>(
             "SELECT to_jsonb(a), l.status, COALESCE(l.revision,0)
              FROM scholar_authors a LEFT JOIN scholar_authorships l
-               ON l.author_id=a.id AND l.paper_id=$1",
+               ON l.author_id=a.id AND l.paper_id=$1
+             WHERE a.redirect_to IS NULL",
         )
         .bind(entry.paper_id)
         .fetch_all(&mut *tx)

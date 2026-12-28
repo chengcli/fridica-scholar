@@ -191,7 +191,9 @@ does not establish employment dates.
 profile. [P5.2](README.md#delivery-order) compares profiles for one entry.
 The [synthetic regression cases](../../tests/discovery.rs) count correct
 first choices, false recommendations and unresolved entries separately.
-Reversible profile merges and splits are planned for P5.3.
+Use the [correction workflow](corrections.md) to separate namesakes or
+merge duplicate profiles. [Check the resulting records](integrity.md)
+after reimporting a source or restoring a backup.
 
 | Phase | Change | Acceptance check |
 | --- | --- | --- |

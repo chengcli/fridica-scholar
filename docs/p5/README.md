@@ -5,10 +5,12 @@ and the relationships between them. PostgreSQL is the source of truth. Zotero
 and external catalogues supply candidate records. Preserve each source's
 claims separately from the curator's decision and supporting evidence.
 
-**P5.0 through P5.2 are available in this checkout.** Use the
+**P5.0 through P5.4 are available in this checkout.** Use the
 [candidate comparison](identity.md#compare-candidates-for-one-entry) to
-check a name against existing profiles. P5.3 will cover reversible
-corrections to profiles. The
+check a name against existing profiles. A curator can [preview, apply and
+undo a merge or split](corrections.md). The database operator can
+[check integrity and compare snapshots](integrity.md) without writing
+to the library. The
 [research history view and analysis plan](../p6/README.md) use these records
 and have their own acceptance checks.
 
@@ -55,7 +57,7 @@ SET LOCAL statement_timeout = '15s';
 SELECT count(*) AS papers, count(year) AS dated, count(doi) AS with_doi,
        count(*) FILTER (WHERE jsonb_array_length(contributors) > 0) AS with_byline,
        count(*) FILTER (WHERE cardinality(topics) > 0) AS with_topics,
-       (SELECT count(*) FROM scholar_authors) AS profiles,
+       (SELECT count(*) FROM scholar_authors WHERE redirect_to IS NULL) AS profiles,
        (SELECT count(DISTINCT paper_id) FROM scholar_authorships
         WHERE status = 'confirmed') AS confirmed_papers,
        (SELECT count(*) FROM scholar_citations) AS citation_edges
@@ -88,6 +90,11 @@ COMMIT;
 UUIDs to existing bylines. Apply it as the schema owner, grant the
 [runtime role access](../p4/storage.md#separate-the-runtime-from-the-owner)
 and start the matching service. Existing bylines require no reimport.
+
+[Migration 0010](../../migrations/0010_identity_corrections.sql) adds person
+redirects and a correction ledger. Reapply the [API grants](../p4/storage.md#separate-the-runtime-from-the-owner)
+after migrating. The inventory query above uses this schema. The integrity
+command can also read a verified migration prefix starting at 0005.
 
 Use a disposable database for the [integration tests](../library.md#integration-tests)
 and [restore rehearsal](../library.md#backup-and-restore). Include two

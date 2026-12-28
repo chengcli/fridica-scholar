@@ -220,6 +220,10 @@ records, 409 for conflicts and 400 or 422 for invalid inputs.
 | GET /authors | authors() | List profiles with aliases, ORCID and revision |
 | POST /authors | create_author(name, id=…, orcid=…, openalex_id=…, aliases=…) | Create or retry a profile |
 | PUT /authors/{id} | update_author(profile) | Replace profile fields with expected_revision |
+| GET /authors/{id}/identity | author_identity(id) | Resolve a retired profile to its current UUID (curator only) |
+| POST /identity-corrections/preview | preview_correction(request) | [Inspect a merge, split or undo](p5/corrections.md) without changing any records (curator only) |
+| POST /identity-corrections | apply_correction(preview, evidence=…) | Commit a reviewed correction (curator only) |
+| GET /identity-corrections/{id} | correction(id) | Read both snapshots, the decision and any reversal (curator only) |
 | POST /papers | import_paper(record) | Save selected metadata or sync a copy |
 | POST /papers/resolve-doi | HTTP only | Preview a missing DOI for a reference manager item as a curator |
 | GET /papers/{id} | paper(id) | Load all link states, copies and versions |
@@ -261,8 +265,10 @@ Keep the archive private. It contains the entire dedicated database. Backup
 refuses to replace existing files. Restore only trusted archives. Restore needs
 `CREATEDB` and creates a fresh database. It refuses existing database names.
 The restoring role owns the restored objects. Reapply any grants separately.
-A failed restore leaves its new database for inspection. Point a separate
-Scholar process at the restored database, run `db migrate`, then check a known
+A failed restore leaves its new database for inspection. For schemas
+0005 and later, [compare the restored records](p5/integrity.md) with a
+baseline recorded before backup. Repeat the comparison after `db migrate`.
+Point a separate Scholar process at the restored database, then check a known
 paper UUID, authorship history and joint search before switching clients.
 
 ## Integration tests
@@ -275,7 +281,7 @@ and the matching `DATABASE_URL`. Install the freshly built wheel with the
 ```sh
 export SCHOLAR_TEST_DATABASE_URL="$DATABASE_URL"
 cargo build --locked --bin fridica-scholar
-cargo test --locked --lib --test knowledge --test relations --test discovery --test trajectory --test evolution -- --ignored
+cargo test --locked --lib --test knowledge --test relations --test discovery --test trajectory --test evolution --test corrections --test integrity -- --ignored
 python3 scripts/test_backup.py
 python -m unittest discover -s tests -p test_service.py -v
 python -m unittest discover -s tests -p test_agent_service.py -v

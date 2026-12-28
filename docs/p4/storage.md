@@ -80,6 +80,7 @@ GRANT USAGE ON SCHEMA public TO scholar_api;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO scholar_api;
 REVOKE INSERT, UPDATE, DELETE ON _sqlx_migrations FROM scholar_api;
 REVOKE UPDATE, DELETE ON scholar_entity_ids FROM scholar_api;
+REVOKE UPDATE, DELETE ON scholar_identity_corrections FROM scholar_api;
 REVOKE DELETE ON scholar_byline_entries FROM scholar_api;
 REVOKE INSERT, UPDATE, DELETE ON scholar_content_grants FROM scholar_api;
 REVOKE ALL ON scholar_legacy_ownership FROM scholar_api;

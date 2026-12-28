@@ -180,7 +180,7 @@ impl Store {
                     WHERE jsonb_array_length(contributors)>0) AS with_byline,
                 (SELECT count(DISTINCT paper_id) FROM scholar_observations
                     WHERE cardinality(topics)>0) AS with_topics,
-                (SELECT count(*) FROM scholar_authors) AS profiles,
+                (SELECT count(*) FROM scholar_authors WHERE redirect_to IS NULL) AS profiles,
                 (SELECT count(DISTINCT paper_id) FROM scholar_authorships
                     WHERE status='confirmed') AS confirmed_papers,
                 (SELECT count(*) FROM scholar_citations) AS citation_edges

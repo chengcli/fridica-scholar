@@ -14,6 +14,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import unittest
 import uuid
 from contextlib import closing, contextmanager
@@ -141,6 +142,148 @@ class ServiceFixture(unittest.TestCase):
 
 
 class ServiceTests(ServiceFixture):
+    def test_only_curators_can_preview_apply_or_read_identity_corrections(self):
+        account = {
+            "id": str(uuid.uuid4()),
+            "token": secrets.token_hex(24),
+            "agent_token": secrets.token_hex(24),
+        }
+        with self.server(accounts=[account]) as url:
+            db = scholar.Library(url, self.curator)
+            source = db.create_author("A. Lee")["id"]
+            person = db.create_author("Alex Lee")
+            target = person["id"]
+            request = {"action": "merge", "source": source, "target": target}
+            preview = db.preview_correction(request)
+            self.assertEqual(preview["request"], request)
+            self.assertNotEqual(preview["before"], preview["after"])
+            self.assertIsNone(db.author_identity(source)["redirect_to"])
+            missing = str(uuid.uuid4())
+            with self.rejected(404):
+                db.correction(missing)
+            with self.rejected(404):
+                db.author_identity(missing)
+            for token, status in (
+                (secrets.token_hex(24), 401),
+                (self.agent, 403),
+                (account["token"], 403),
+                (account["agent_token"], 403),
+            ):
+                reader = scholar.Library(url, token)
+                with self.rejected(status):
+                    reader.preview_correction(request)
+                with self.rejected(status):
+                    reader.apply_correction(preview, evidence="Unauthorized")
+                with self.rejected(status):
+                    reader.author_identity(source)
+                with self.rejected(status):
+                    reader.correction(missing)
+
+            with self.rejected(400):
+                db.apply_correction(preview, evidence="  ")
+            db.update_author(dict(person, name="A. Lee"))
+            with self.rejected(409):
+                db.apply_correction(preview, evidence="Stale review")
+            self.assertIsNone(db.author_identity(source)["redirect_to"])
+            preview = db.preview_correction(request)
+            evidence = "Checked duplicate institutional records"
+            merged = db.apply_correction(preview, evidence=evidence)
+            self.assertEqual(db.author_identity(source)["redirect_to"], target)
+            self.assertEqual(db.author_identity(source)["canonical_id"], target)
+            self.assertEqual([a["id"] for a in db.authors()], [target])
+            self.assertNotIn(evidence, json.dumps(scholar.Library(url, self.agent).events(source)))
+
+        # The redirect and its undo record must survive a service restart.
+        with self.server() as url:
+            db = scholar.Library(url, self.curator)
+            audit = db.correction(merged["id"])
+            self.assertEqual(audit["actor"], "curator")
+            self.assertEqual(audit["evidence"], evidence)
+            self.assertEqual(audit["request"], request)
+            self.assertIsNone(audit["undone_by"])
+            undo = db.preview_correction({"action": "undo", "correction_id": merged["id"]})
+            restored = db.apply_correction(undo, evidence="Verified namesakes")
+            self.assertEqual(restored["undo_of"], merged["id"])
+            self.assertEqual(db.correction(merged["id"])["undone_by"], restored["id"])
+            self.assertEqual(db.author_identity(source)["canonical_id"], source)
+            self.assertEqual({a["id"] for a in db.authors()}, {source, target})
+
+    def test_split_moves_only_reviewed_papers_positions_and_affiliations(self):
+        with self.server() as url:
+            db = scholar.Library(url, self.curator)
+            kept = db.import_paper({"title": "Jets", "doi": "10.1234/jets"})["id"]
+            paper = db.import_paper(
+                {"title": "Winds", "doi": "10.1234/winds", "authors": ["A. Lee", "B. Smith"]}
+            )["id"]
+            citation = db.add_citation(paper, kept, evidence="Reference 1")
+            source = db.create_author("A. Lee")["id"]
+            target = db.create_author("A. Lee")["id"]
+            for work in (paper, kept):
+                db.set_authorship(work, source, "confirmed", expected_revision=0, evidence="Byline")
+            first, second = db.bylines(paper)
+            first = db.link_byline(first["id"], source, expected_revision=0, evidence="First position")
+            affiliation = db.add_affiliation(source, "Institute", start_year=2015, evidence="CV")
+            preview = db.preview_correction(
+                {
+                    "action": "split",
+                    "source": source,
+                    "target": target,
+                    "paper_ids": [paper],
+                    "affiliations": [
+                        {"institution_id": affiliation["institution_id"], "start_year": 2015}
+                    ],
+                }
+            )
+            self.assertIn(first["id"], json.dumps(preview["before"]))
+            self.assertEqual(db.bylines(paper)[0]["author_id"], source)
+            split = db.apply_correction(preview, evidence="Checked authors' publication lists")
+            self.assertEqual([p["id"] for p in db.papers(author_ids=[source])], [kept])
+            self.assertEqual([p["id"] for p in db.papers(author_ids=[target])], [paper])
+            moved, untouched = db.bylines(paper)
+            self.assertEqual(moved["id"], first["id"])
+            self.assertEqual(moved["author_id"], target)
+            self.assertEqual(untouched, second)
+            self.assertEqual(db.affiliations(target), [dict(affiliation, author_id=target)])
+            self.assertEqual(db.citations(paper), [citation])
+
+        # Round trip the actual decision and the two byline UUIDs. The
+        # restored server must be able to reverse it without the original DB.
+        restored = "scholar_restored_" + secrets.token_hex(12)
+        original = urlsplit(self.database).path[1:]
+        restored_url = self.database.rsplit("/", 1)[0] + "/" + restored
+        with tempfile.TemporaryDirectory() as folder:
+            archive = Path(folder) / "library.dump"
+            for action, name in (("backup", original), ("restore", restored)):
+                subprocess.run(
+                    [sys.executable, ROOT / "scripts/backup.py", action, archive],
+                    env=dict(os.environ, PGDATABASE=name),
+                    check=True,
+                )
+            self.addCleanup(subprocess.run, ["dropdb", "-w", restored], check=True)
+            check = [ROOT / "target/debug/fridica-scholar", "db", "integrity"]
+            baseline = Path(folder) / "before.json"
+            baseline.write_bytes(subprocess.check_output(
+                check, env=dict(os.environ, SCHOLAR_DATABASE_URL=self.database)
+            ))
+            report = subprocess.check_output(
+                [*check, "--compare", baseline], env=dict(os.environ, SCHOLAR_DATABASE_URL=restored_url)
+            )
+            self.assertTrue(json.loads(report)["ok"])
+
+        with self.server(runtime_url=restored_url) as url:
+            db = scholar.Library(url, self.curator)
+            self.assertEqual(db.correction(split["id"]), split)
+            undo = db.preview_correction({"action": "undo", "correction_id": split["id"]})
+            db.apply_correction(undo, evidence="Corrected publication list")
+            back, provisional = db.bylines(paper)
+            self.assertEqual(back["id"], first["id"])
+            self.assertEqual(back["author_id"], source)
+            self.assertEqual(back["evidence"], first["evidence"])
+            self.assertEqual(provisional, second)
+            self.assertEqual(db.affiliations(source), [affiliation])
+            self.assertEqual(db.affiliations(target), [])
+            self.assertEqual(db.citations(paper), [citation])
+
     def test_byline_candidates_explain_namesakes_without_assigning_them(self):
         with self.server() as url:
             db = scholar.Library(url, self.curator)

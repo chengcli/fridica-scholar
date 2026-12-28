@@ -168,7 +168,7 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         let Json(author) = sqlx::query_scalar::<_, Json<Author>>(
-            "SELECT to_jsonb(a) FROM scholar_authors a WHERE id=$1",
+            "SELECT to_jsonb(a) FROM scholar_authors a WHERE id=$1 AND redirect_to IS NULL",
         )
         .bind(id)
         .fetch_optional(&mut *tx)
