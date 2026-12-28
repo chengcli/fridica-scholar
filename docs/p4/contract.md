@@ -33,7 +33,8 @@ need local OCR. A production runner must apply the isolation policy below.
   cd "$job"
   mkdir out scratch
   chmod 400 input.pdf document.schema.json receipt.schema.json parse-pdf.md
-  codex exec --ephemeral --skip-git-repo-check --sandbox workspace-write \
+  codex exec --model gpt-6.3-astra --effort medium \
+    --ephemeral --skip-git-repo-check --sandbox workspace-write \
     --web-search disabled --no-read-memories --no-subagents --ignore-user-config \
     --output-schema receipt.schema.json --output-last-message receipt.json \
     - < parse-pdf.md

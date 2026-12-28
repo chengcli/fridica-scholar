@@ -858,6 +858,7 @@ class ZoteroImportTests(unittest.TestCase):
                 {"kind": "mismatch"},
                 {"kind": "no-text"},
                 {"kind": "unreadable"},
+                {"kind": "range", "first": 6, "total": 28},
             ],
         )
         personal.write_text(json.dumps(second))
@@ -870,12 +871,14 @@ class ZoteroImportTests(unittest.TestCase):
         self.assertIn("zotero://select/library/items/PARENT25", html)
         self.assertIn("&lt;script&gt;Haze &amp; wind&lt;/script&gt;", html)
         self.assertNotIn("<script>", html)
-        self.assertNotIn("20 pages. Zotero suggests 21", html)
+        self.assertNotIn("Zotero suggests 21", html)
         self.assertIn("2 local PDF attachments", html)
-        self.assertIn("2 pages. Zotero suggests 24", html)
+        self.assertIn("2 PDF pages available from the match. Zotero suggests 24", html)
         self.assertIn("likely incomplete", html)
         self.assertIn("did not match", html)
-        self.assertIn("no first-page text", html)
+        self.assertIn("No searchable text", html)
+        self.assertIn("Uncertain article boundaries near PDF page 6 of 28", html)
+        self.assertIn("attach a single-paper PDF", html)
         self.assertIn("could not read", html)
         self.assertIn("Partial parses", html)
         self.assertIn(f"{self.job.name}/bundle/out/pages/0001.png", html)

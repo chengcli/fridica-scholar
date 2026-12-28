@@ -194,6 +194,8 @@ class ArticleTests(unittest.TestCase):
 
     def codex(self, command, *, cwd, input, env, **kwargs):
         self.assertEqual(command[:2], ["codex", "exec"])
+        self.assertEqual(command[command.index("--model") + 1], "gpt-6.3-astra")
+        self.assertEqual(command[command.index("--effort") + 1], "medium")
         self.assertEqual(command[command.index("--sandbox") + 1], "workspace-write")
         self.assertEqual(command[command.index("--web-search") + 1], "disabled")
         self.assertIn("--no-subagents", command)

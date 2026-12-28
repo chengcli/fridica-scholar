@@ -84,7 +84,7 @@ review the latest state before trying again.
 2. Choose **Export selected PDFs…**. This starts [automatic DOI lookup](#how-the-plugin-matches-pdfs)
    for papers missing a valid DOI. Review the preselected match for each
    paper and uncheck any paper you want to leave out. The list shows the
-   filename, attachment key and reason for each match.
+   filename, attachment key, physical PDF page and reason for each match.
 3. Choose **Sync and export checked PDFs** and confirm. The plugin sends
    [metadata](#metadata-sent-to-scholar) once per parent with a checked PDF.
    You can skip **Sync selection**. The plugin checks that Scholar returned
@@ -93,7 +93,7 @@ review the latest state before trying again.
    For each remaining PDF, including those waiting on work already in progress,
    the plugin creates
    a private `fridica-scholar-jobs/scholar-<uuid>` folder inside your Zotero
-   profile. It saves the copy as `input.pdf` and records the
+   profile. It saves the selected pages as `input.pdf` and records the
    canonical DOI, Scholar `paper_id`, Zotero identifiers and attachment
    versions in `source.json`.
    The panel shows each job path.
@@ -160,10 +160,19 @@ DOI for the same arXiv paper, the export uses that DOI and keeps the paper's UUI
 Ambiguous, conflicting or unavailable results are skipped. You can still
 use **Sync selection** for metadata-only papers.
 
-The plugin reads the first page of each local stored PDF with Zotero's PDF
-worker. It looks for a matching DOI, arXiv ID or distinctive full title in
-the article header. It ignores case, punctuation and line wrapping in titles.
-A conflicting identifier rules out a match. The plugin skips linked files,
+The plugin uses Zotero's local PDF worker to check the opening page for a
+matching DOI, arXiv ID or distinctive full title. It searches the remaining
+pages for the paper and neighboring article headers, even when the first
+page matches. The preview counts physical PDF pages, including blank covers.
+PDFs over the companion's 1,000-page limit go to review.
+
+On a later page, the full title must appear near the top with evidence
+of an article opening, such as an abstract. A matching identifier with
+the complete title on its own line also qualifies. A DOI alone in a
+reference list cannot identify a paper. Conflicting identifiers disqualify
+that page. Identifiers from neighboring articles stay separate.
+
+The plugin ignores case, punctuation and line wrapping in titles. It skips linked files,
 missing files and notices such as supplementary material. It never requests
 a download. An attachment's name alone cannot establish a match.
 
@@ -171,14 +180,24 @@ Some journal pages print the DOI below the abstract. A standalone footer
 DOI can qualify when the full title also appears on a line near the top
 and the page contains no reference section. Conflicting IDs still veto it.
 
-For simple page ranges such as `1633–1656`, the plugin compares the
-inclusive length with Zotero's PDF page count. One page more or less is
-accepted without a length warning. A shortfall of two or more pages
-produces a warning. The plugin skips the copy and tries the next attachment
-only if at least three pages are missing and the copy has at most half the
-expected length. Article numbers and uncertain ranges never cause a
-rejection. The companion repeats the blocking check for managed account
-and group imports. The parser must still account for every page in the PDF.
+Scholar leaves publisher covers out of the exported PDF. For a collection,
+it uses the next distinct article opening or the length of a simple printed
+page range such as `1633–1656` to locate the end. It skips a copy if the
+boundaries are unclear or contradictory. If no other copy qualifies, check
+**PDF scan warnings** in `review.html`, correct the pages in Zotero or
+attach a single-paper PDF, then scan again.
+
+For example, **Only pages 3–5 of 6** exports three pages. The parser numbers
+them 1–3. The original stays in Zotero. The local job's `source.json`
+records the inclusive physical range and checksums in `pdf_range`. Scholar
+uses the exported PDF's SHA-256 for parsing, upload and indexing. The worker
+can preserve document metadata such as bookmarks from the collection.
+
+For length checks, one page more or less is accepted without a warning.
+A shortfall of two or more pages produces a warning. The plugin rejects
+likely incomplete copies missing at least three pages and at least half
+the expected length. The companion repeats that check for managed account
+and group imports. The parser must account for every exported page.
 
 The first eligible match wins. Remaining local PDFs count toward an
 attachment warning. If no PDF matches, the

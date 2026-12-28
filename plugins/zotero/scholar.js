@@ -196,6 +196,7 @@ async function pdfChoices(items, library, signal, onSkipped, onProgress, request
         const local = publicationDOI(raw);
         let reason = "No local stored PDF";
         let shortfall;
+        let uncertain;
         let suggestion;
         const findings = new Map();
         const warn = warning => {
@@ -261,41 +262,41 @@ async function pdfChoices(items, library, signal, onSkipped, onProgress, request
                 pdf.suggestion = suggestion;
                 pdf.label += " · " + doiProvider(suggestion.origin, pdf.doi) + " DOI " + pdf.doi;
             }
-            let sha256, text, totalPages;
+            let sha256, result;
             try {
                 sha256 = await IOUtils.computeHexDigest(pdf.path, "sha256");
                 if (signal?.aborted) return [];
                 // Zotero's local reader does not index or upload the PDF.
-                ({ text, totalPages } = await Zotero.PDFWorker.getFullText(id, 1));
+                result = await identifyPDF(id, pdf.identity, signal);
             }
             catch {
-                reason = "Could not read the first page";
+                reason = "Could not read the PDF pages";
                 warn({ kind: "unreadable" });
                 continue;
             }
             if (signal?.aborted) return [];
-            if (typeof text !== "string" || !text.trim()) {
-                reason = "No first-page text";
-                warn({ kind: "no-text" });
+            if (result.uncertain) {
+                uncertain = { kind: "range", first: result.matchPage || null, total: result.totalPages };
+                reason = "Article page range unclear";
                 continue;
             }
-            const printedDOIs = [];
-            const match = matchPDF(pdf.identity, text, printedDOIs);
-            if (!match) {
-                reason = "No matching identifier or title";
-                warn({ kind: "mismatch" });
+            if (!result.match) {
+                reason = result.hasText ? "No matching article header" : "No searchable PDF text";
+                warn({ kind: result.hasText ? "mismatch" : "no-text" });
                 continue;
             }
-            const expected = pdfPageShortfall(pdf.identity.pages, totalPages, warn);
+            const available = (result.pageRange?.last ?? result.totalPages) - result.matchPage + 1;
+            const expected = pdfPageShortfall(pdf.identity.pages, available, warn);
             if (expected) {
-                shortfall = "Likely incomplete PDF (" + totalPages + " of " + expected + " pages)";
+                shortfall = "Likely incomplete PDF (" + available + " of " + expected + " pages)";
                 continue;
             }
-            choices.push({ ...pdf, sha256, match, printedDOIs });
+            choices.push({ ...pdf, sha256, ...result });
             reason = "";
             break;
         }
         if (onScan && stored) {
+            if (reason && uncertain) warn(uncertain);
             // Count local alternatives without hashing or reading past the first match.
             for (const id of attachments.slice(visited)) {
                 if (signal?.aborted) return [];
@@ -305,7 +306,7 @@ async function pdfChoices(items, library, signal, onSkipped, onProgress, request
             if (stored > 1) warn({ kind: "multiple", actual: stored });
             if (!reason || findings.size) onScan(item, [...findings.values()]);
         }
-        if (reason) onSkipped?.(item, shortfall || reason);
+        if (reason) onSkipped?.(item, uncertain ? "Article page range unclear" : shortfall || reason);
         onProgress?.(seen.size);
     }
     return choices;
@@ -436,7 +437,59 @@ async function planLibraryPDFs(request, choices, signal, onProgress) {
     return { pending, reused: ready.length, untagged };
 }
 
+function validPDFPages(range) {
+    return range && [range.first, range.last, range.total].every(Number.isSafeInteger)
+        && 1 <= range.first && range.first <= range.last && range.last <= range.total
+        && range.total <= 1000 && (range.first > 1 || range.last < range.total);
+}
+
+function validPDFRange(source, digest) {
+    if (!("pdf_range" in source)) return true;
+    const range = source.pdf_range;
+    const hex = (s, length) => typeof s === "string" && s.length === length && /^[a-f0-9]+$/.test(s);
+    return source.key !== source.attachment_key && source.doi && source.doi === publicationDOI(source.doi)
+        && validPDFPages(range) && Object.keys(range).length === 6
+        && hex(range.original_sha256, 64) && hex(range.original_md5, 32)
+        && hex(range.excerpt_sha256, 64) && range.excerpt_sha256 === digest
+        && range.original_sha256 !== digest;
+}
+
+async function pdfSHA256(buffer) {
+    const hash = await crypto.subtle.digest("SHA-256", buffer);
+    return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function exportPDFRange(pdf, input) {
+    const worker = Zotero.PDFWorker;
+    if (!validPDFPages(pdf.pageRange)) throw new Error("Invalid PDF page range.");
+    const { first, last, total } = pdf.pageRange;
+    // The public deletePages method edits the attachment and its annotations.
+    // Transfer only a private copy of the verified bytes to Zotero's worker.
+    const buf = new Uint8Array(await IOUtils.read(pdf.path)).buffer;
+    if (await pdfSHA256(buf) !== pdf.sha256) throw new Error("The source PDF changed.");
+    const original_md5 = await Zotero.Utilities.Internal.md5Async(pdf.path);
+    const pageIndexes = [];
+    for (let i = 0; i < total; i++) {
+        if (i < first - 1 || i >= last) pageIndexes.push(i);
+    }
+    const { buf: excerpt } = await worker._query("pdf.deletePages", { buf, pageIndexes }, [buf]);
+    const check = await worker._query("pdf.getFulltext", { buf: excerpt, maxPages: 1 }, []);
+    if (check.totalPages !== last - first + 1 || !matchPDF(pdf.identity, check.text, undefined, first > 1)
+        || await IOUtils.computeHexDigest(pdf.path, "sha256") !== pdf.sha256) {
+        throw new Error("The selected PDF pages could not be verified.");
+    }
+    const excerpt_sha256 = await pdfSHA256(excerpt);
+    if (!excerpt.byteLength || excerpt_sha256 === pdf.sha256) throw new Error("Invalid PDF excerpt.");
+    await IOUtils.write(input, new Uint8Array(excerpt), { mode: "create" });
+    return { first, last, total, original_sha256: pdf.sha256, original_md5, excerpt_sha256 };
+}
+
 async function exportPDFs(choices, folder, signal, batch = false, onProgress) {
+    if (choices.some(pdf => pdf.pageRange !== undefined)
+        && (typeof Zotero.PDFWorker?._query !== "function"
+            || typeof Zotero.Utilities?.Internal?.md5Async !== "function")) {
+        throw new Error("PDF export stopped. This Zotero version cannot safely extract selected pages.");
+    }
     const created = [];
     const entries = [];
     let manifest;
@@ -448,12 +501,14 @@ async function exportPDFs(choices, folder, signal, batch = false, onProgress) {
             await IOUtils.makeDirectory(job, { createAncestors: false, ignoreExisting: false, permissions: 0o700 });
             created.push(job);
             const input = PathUtils.join(job, "input.pdf");
-            await IOUtils.copy(pdf.path, input, { noOverwrite: true });
+            const source = { ...pdf.source, doi: pdf.doi };
+            if (pdf.pageRange !== undefined) source.pdf_range = await exportPDFRange(pdf, input);
+            else await IOUtils.copy(pdf.path, input, { noOverwrite: true });
             await IOUtils.setPermissions(input, 0o600);
-            if (await IOUtils.computeHexDigest(input, "sha256") !== pdf.sha256) throw new Error();
+            const sha256 = await IOUtils.computeHexDigest(input, "sha256");
+            if (source.pdf_range ? !validPDFRange(source, sha256) : sha256 !== pdf.sha256) throw new Error();
             await checkedPDFParent(pdf, signal);
             const binding = PathUtils.join(job, "source.json");
-            const source = { ...pdf.source, doi: pdf.doi };
             if (pdf.suggestion) {
                 source.doi_origin = pdf.suggestion.origin;
                 if (!verifiedOrigin(source)) throw new Error();
@@ -461,7 +516,7 @@ async function exportPDFs(choices, folder, signal, batch = false, onProgress) {
             await IOUtils.writeUTF8(binding, JSON.stringify(source), { mode: "create" });
             await IOUtils.setPermissions(binding, 0o600);
             await checkedPDFParent(pdf, signal);
-            entries.push({ job: name, source, sha256: pdf.sha256 });
+            entries.push({ job: name, source, sha256 });
             onProgress?.(entries.length);
         }
         if (batch) {
@@ -494,9 +549,17 @@ async function readJobJSON(path, limit = 16384) {
     return IOUtils.readJSON(path);
 }
 
-function samePDFSource(a, b) {
-    return a && b && Object.keys(a).length === Object.keys(b).length
+function sameFields(a, b) {
+    return !!a && !!b && Object.keys(a).length === Object.keys(b).length
         && Object.keys(a).every(key => a[key] === b[key]);
+}
+
+function samePDFSource(a, b) {
+    if (!a || !b) return false;
+    const { pdf_range: rangeA, ...sourceA } = a;
+    const { pdf_range: rangeB, ...sourceB } = b;
+    return sameFields(sourceA, sourceB)
+        && (rangeA === rangeB || sameFields(rangeA, rangeB));
 }
 
 function pdfJobUUID(value) {
@@ -512,6 +575,7 @@ function validPDFBatch(data) {
         if (typeof entry?.job !== "string" || !entry.job.startsWith("scholar-")
             || !pdfJobUUID(entry.job.slice(8)) || typeof entry.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(entry.sha256)
             || source?.manager !== "zotero" || !Number.isSafeInteger(source.version) || source.version < 0
+            || !validPDFRange(source, entry.sha256)
             || ("paper_id" in source && !pdfJobUUID(source.paper_id))
             || ("doi" in source && (!source.doi || source.doi !== publicationDOI(source.doi)))
             || (("doi_origin" in source || "arxiv_doi" in source) && !verifiedOrigin(source))
@@ -570,7 +634,7 @@ async function latestBatchProgress(signal) {
 function matchesLivePDF(source, current, currentDOI) {
     if (!current || !Number.isSafeInteger(source.version) || source.version < 0) return false;
     // The notice and source.json must agree on paper_id. Zotero itself has no Scholar ID.
-    const { paper_id, doi, doi_origin, arxiv_doi, ...zotero } = source;
+    const { paper_id, doi, doi_origin, arxiv_doi, pdf_range, ...zotero } = source;
     if (paper_id !== undefined && !pdfJobUUID(paper_id)) return false;
     if ((doi_origin !== undefined || arxiv_doi !== undefined) && !verifiedOrigin(source)) return false;
     if (arxiv_doi !== undefined && arxiv_doi !== currentDOI) return false;
@@ -596,7 +660,8 @@ async function tagPDFJob(job, path, signal) {
     const notice = await readJobJSON(path);
     if (!notice || Object.keys(notice).length !== 2 || !/^[a-f0-9]{64}$/.test(notice.source_sha256)) return;
     const source = await readJobJSON(PathUtils.join(job, "source.json"));
-    if (source?.manager !== "zotero" || !samePDFSource(source, notice.source)) return;
+    if (source?.manager !== "zotero" || !validPDFRange(source, notice.source_sha256)
+        || !samePDFSource(source, notice.source)) return;
     const group = /^groups\/([1-9][0-9]*)$/.exec(source.library);
     const libraryID = group ? Zotero.Groups.getLibraryIDFromGroupID(Number(group[1]))
         : Zotero.Libraries.userLibraryID;
@@ -606,7 +671,8 @@ async function tagPDFJob(job, path, signal) {
     if (!isPaper(paper) || !attachment || !paper.isEditable() || paper.hasChanged()) return;
     const pdf = await localPDF(paper.id, attachment.id, source.library);
     if (!matchesLivePDF(source, pdf?.source, pdf?.doi)) return;
-    if (await IOUtils.computeHexDigest(pdf.path, "sha256") !== notice.source_sha256) return;
+    const original = source.pdf_range?.original_sha256 ?? notice.source_sha256;
+    if (await IOUtils.computeHexDigest(pdf.path, "sha256") !== original) return;
     const current = await localPDF(paper.id, attachment.id, source.library);
     if (signal?.aborted || current?.revision !== pdf.revision
         || !isPaper(paper) || !paper.isEditable() || paper.hasChanged()) return;
