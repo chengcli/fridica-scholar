@@ -54,7 +54,7 @@ pub fn publication_doi(raw: &str) -> Option<String> {
 
 // The input snapshot retains the arXiv revision. Only its stable base ID
 // participates in matching, including for papers identified by an arXiv DOI.
-fn normalize(input: &mut PaperInput) -> Result<Option<String>> {
+pub(super) fn normalize(input: &mut PaperInput) -> Result<Option<String>> {
     clean(&mut input.title, 32768, "title")?;
     if let Some(id) = &mut input.openalex_id {
         *id = super::openalex::id(id, 'W')?;
@@ -168,7 +168,7 @@ fn normalize(input: &mut PaperInput) -> Result<Option<String>> {
 
 // Unsynced Zotero edits can share a version. Only strictly newer UTC
 // timestamps can disambiguate different snapshots at the same version.
-fn require_newer(version: i64, old: &Value, incoming: i64, new: &Value) -> Result<()> {
+pub(super) fn require_newer(version: i64, old: &Value, incoming: i64, new: &Value) -> Result<()> {
     let modified = old["external"]["modified_at"]
         .as_str()
         .zip(new["external"]["modified_at"].as_str())
@@ -325,6 +325,9 @@ pub(super) async fn write(
             .await?;
     }
 
+    if let Some(doi) = input.doi.as_deref().filter(|v| v.starts_with(ARXIV_DOI)) {
+        super::catalogue::record_preprint(tx, id, doi).await?;
+    }
     let mut canonical = created;
     if let Some(e) = item {
         let previous: Option<(i64, Value, bool, i64)> = sqlx::query_as(

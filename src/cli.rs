@@ -15,7 +15,7 @@ mod health;
     after_help = "For discovery, set ADS_TOKEN or ALPHAXIV_TOKEN in the environment."
 )]
 enum Command {
-    /// Check the Scholar API using SCHOLAR_URL and SCHOLAR_TOKEN.
+    /// Check SCHOLAR_URL with SCHOLAR_LIBRARY_TOKEN or SCHOLAR_TOKEN.
     Health,
     /// Server only. Manage the PostgreSQL database configured by SCHOLAR_DATABASE_URL.
     #[cfg(feature = "server")]
@@ -23,7 +23,7 @@ enum Command {
         #[command(subcommand)]
         action: DbAction,
     },
-    /// Server only. Run the knowledge API with SCHOLAR_TOKEN and optional SCHOLAR_AGENT_TOKEN.
+    /// Run the knowledge API with SCHOLAR_TOKEN and optional SCHOLAR_ACCOUNTS.
     #[cfg(feature = "server")]
     Serve {
         /// Loopback only. Use an HTTPS reverse proxy or SSH tunnel for remote access.
@@ -140,6 +140,14 @@ async fn execute(command: Command) -> Result<String> {
                 None => access,
             };
             let db = database(skip_migrations).await?;
+            let access = match std::env::var_os("SCHOLAR_ACCOUNTS") {
+                Some(value) => {
+                    access
+                        .with_accounts(&db, value.to_str().context("invalid account config")?)
+                        .await?
+                }
+                None => access,
+            };
             let listener = tokio::net::TcpListener::bind(listen).await?;
             eprintln!("Scholar listening on http://{}", listener.local_addr()?);
             crate::knowledge::serve(listener, db, access).await?;

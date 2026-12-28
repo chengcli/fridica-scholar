@@ -80,29 +80,32 @@ const VECTORS: &str = r#"
     WHERE $13 OR u.kind <> 'style'
 "#;
 
-pub(super) async fn search(
-    State(db): State<Store>,
-    Extension(grant): Extension<Grant>,
-    Json(mut input): Json<Search>,
-) -> Result<Json<Value>> {
-    grant.reader()?;
-    let limit = input.prepare()?;
-    let f = input.filters;
-    if f.manager.as_ref().is_some_and(|x| x != &grant.manager)
-        || f.library.as_ref().is_some_and(|x| x != &grant.library)
-    {
-        return Err(Error::Forbidden);
-    }
-    let (scheme, identifier) = identifier(&input.query);
-    let profile = input.profile.as_ref().map(profile_id).transpose()?;
-    if let (Some(profile), Some(vector)) = (&input.profile, &input.vector) {
-        validate_vector(profile, vector)?;
-    }
-    let mut tx = grant.begin(&db).await?;
-    let vectors = input.vector.is_some() && vector_enabled(&mut tx).await?;
-    let vector_branch = if vectors { VECTORS } else { "" };
-    let sql = format!(
-        r#"
+// The personal route builds the candidate set from the authorized membership
+// and content views. Never rank a global result set and filter it afterwards.
+const PERSONAL: &str = r#"
+    WITH eligible AS (
+        SELECT r.id AS paper_id,r.title,r.doi,r.bibcode,r.arxiv_id,
+            to_tsvector('simple',concat_ws(' ',r.title,r.journal,r.doi,r.notes)) AS document
+        FROM scholar_library_filter($1,$2,$4,$5,$6,$7,$8,$9,$10) r
+    ), sources AS (
+        SELECT DISTINCT ON (e.paper_id) e.paper_id,s.parse_id,
+            NULL::text AS source_sha256,NULL::text AS parent_key,
+            NULL::text AS attachment_key,NULL::bigint AS version
+        FROM eligible e JOIN scholar_library_parses s ON s.item_id=e.paper_id
+        WHERE s.library_id=scholar_current_library()
+          AND (s.profile_id=$18 OR s.profile_id IS NULL)
+        ORDER BY e.paper_id,s.profile_id NULLS LAST
+    ), matched AS (
+        SELECT paper_id FROM eligible WHERE
+            ($11='doi' AND doi=$12) OR ($11='bibcode' AND bibcode=$12)
+            OR ($11='arxiv' AND (regexp_replace(arxiv_id,'v[0-9]+$','')=$12
+                OR doi='10.48550/arxiv.'||$12))
+    ), labels AS (
+        SELECT paper_id AS id,title,doi FROM eligible
+    )
+"#;
+
+const TEAM: &str = r#"
         WITH eligible AS (
             SELECT p.id AS paper_id, i.key AS parent_key,
                    coalesce(ix.document, to_tsvector('simple', concat_ws(' ',p.title,p.journal))) AS document
@@ -122,11 +125,80 @@ pub(super) async fn search(
             SELECT a.id AS parse_id, a.paper_id, a.parent_key, a.attachment_key, a.version, a.source_sha256
             FROM scholar_parses a JOIN eligible e USING (paper_id, parent_key)
             WHERE a.scope=$3 AND a.manager=$1 AND a.library=$2 AND a.status='current'
-        ), candidates AS (
+        ), matched AS (
+            SELECT e.paper_id FROM eligible e JOIN scholar_paper_ids i USING (paper_id)
+            WHERE i.scheme=$11 AND i.value=$12
+        ), labels AS (
+            SELECT p.id,p.title,d.value AS doi FROM scholar_papers p
+            LEFT JOIN scholar_paper_ids d ON d.paper_id=p.id AND d.scheme='doi'
+        )
+"#;
+
+pub(super) async fn library_search(
+    State(db): State<Store>,
+    Extension(principal): Extension<crate::knowledge::libraries::Principal>,
+    Json(input): Json<Search>,
+) -> Result<Json<Value>> {
+    let manager = input.filters.manager.clone();
+    let library = input.filters.library.clone();
+    rank(
+        principal.begin(&db).await?,
+        input,
+        manager,
+        library,
+        "catalogue",
+        true,
+    )
+    .await
+}
+
+pub(super) async fn search(
+    State(db): State<Store>,
+    Extension(grant): Extension<Grant>,
+    Json(input): Json<Search>,
+) -> Result<Json<Value>> {
+    grant.reader()?;
+    let f = &input.filters;
+    if f.manager.as_ref().is_some_and(|x| x != &grant.manager)
+        || f.library.as_ref().is_some_and(|x| x != &grant.library)
+    {
+        return Err(Error::Forbidden);
+    }
+    rank(
+        grant.begin(&db).await?,
+        input,
+        Some(grant.manager),
+        Some(grant.library),
+        &grant.scope,
+        false,
+    )
+    .await
+}
+
+async fn rank(
+    mut tx: Tx<'_>,
+    mut input: Search,
+    manager: Option<String>,
+    library: Option<String>,
+    scope: &str,
+    personal: bool,
+) -> Result<Json<Value>> {
+    let limit = input.prepare()?;
+    let f = input.filters;
+    let prefix = if personal { PERSONAL } else { TEAM };
+    let (scheme, identifier) = identifier(&input.query);
+    let profile = input.profile.as_ref().map(profile_id).transpose()?;
+    if let (Some(profile), Some(vector)) = (&input.profile, &input.vector) {
+        validate_vector(profile, vector)?;
+    }
+    let vectors = input.vector.is_some() && vector_enabled(&mut tx).await?;
+    let vector_branch = if vectors { VECTORS } else { "" };
+    let sql = format!(
+        r#"
+        {prefix}, candidates AS (
             SELECT e.paper_id, NULL::uuid AS parse_id, NULL::text AS unit_id,
                    'exact' AS channel, 1::float8 AS relevance
-            FROM eligible e JOIN scholar_paper_ids i USING (paper_id)
-            WHERE i.scheme=$11 AND i.value=$12
+            FROM matched e
             UNION ALL
             SELECT paper_id, NULL, NULL, 'lexical', ts_rank_cd(document, q)
             FROM eligible CROSS JOIN plainto_tsquery('simple',$16) AS terms(q) WHERE document @@ q
@@ -166,7 +238,7 @@ pub(super) async fn search(
               ON u.scope=$3 AND u.parse_id=r.parse_id AND u.unit_id=r.unit_id
         )
         SELECT coalesce(jsonb_agg(jsonb_build_object(
-                   'paper_id', h.paper_id, 'doi', d.value, 'title', p.title,
+                   'paper_id', h.paper_id, 'doi', p.doi, 'title', p.title,
                    'pinned', h.pinned, 'score', h.score,
                    'match_type', h.match_type,
                    'evidence', coalesce((
@@ -182,14 +254,13 @@ pub(super) async fn search(
                    ), '[]'::jsonb)
                ) ORDER BY h.pinned DESC, h.score DESC, h.paper_id), '[]'::jsonb) AS results,
                EXISTS (SELECT 1 FROM ranks WHERE channel IN ('article','style','evidence')) AS indexed
-        FROM shortlist h JOIN scholar_papers p ON p.id=h.paper_id
-        LEFT JOIN scholar_paper_ids d ON d.paper_id=h.paper_id AND d.scheme='doi'
+        FROM shortlist h JOIN labels p ON p.id=h.paper_id
         "#,
     );
     let mut statement = sqlx::query(&sql)
-        .bind(&grant.manager)
-        .bind(&grant.library)
-        .bind(&grant.scope)
+        .bind(manager)
+        .bind(library)
+        .bind(scope)
         .bind(f.year_from)
         .bind(f.year_to)
         .bind(f.author_ids)
@@ -204,8 +275,11 @@ pub(super) async fn search(
         .bind(f.offset)
         .bind(&input.query)
         .bind(input.rerank);
+    if vectors || personal {
+        statement = statement.bind(&profile);
+    }
     if vectors {
-        statement = statement.bind(&profile).bind(&input.vector);
+        statement = statement.bind(&input.vector);
     }
     let row = statement.fetch_one(&mut *tx).await?;
     tx.commit().await?;

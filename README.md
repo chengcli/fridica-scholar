@@ -32,6 +32,19 @@ use `fridica-scholar import --batch "$BATCH" --allow-provider`. The plugin adds
 `fridica-scholar semantic-search` for indexed papers and `fridica-scholar search`
 for literature discovery.
 
+## Private libraries
+
+With matching builds from this checkout, [configure personal accounts](docs/p5/accounts.md).
+Each user can connect Zotero and import [RIS files](docs/p5/accounts.md#save-and-organize-papers)
+from other reference managers. Set `SCHOLAR_URL` and `SCHOLAR_LIBRARY_TOKEN`
+on the workstation. Scholar saves personal notes, tags and sources separately
+from the [shared DOI, ORCID and journal catalogue](docs/p5/catalogue.md).
+Users with explicit permission can reuse an existing article index.
+
+```sh
+fridica-scholar import-ris references.ris --stream research
+```
+
 ## Install
 
 With Python 3.10 or newer, install the published package from

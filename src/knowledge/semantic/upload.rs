@@ -14,26 +14,26 @@ pub(super) struct Proposal {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Source {
-    manager: String,
-    library: String,
-    key: String,
-    attachment_key: String,
-    version: i64,
-    paper_id: Option<Uuid>,
-    doi: Option<String>,
+pub(super) struct Source {
+    pub(super) manager: String,
+    pub(super) library: String,
+    pub(super) key: String,
+    pub(super) attachment_key: String,
+    pub(super) version: i64,
+    pub(super) paper_id: Option<Uuid>,
+    pub(super) doi: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Receipt {
-    status: String,
-    page_count: i32,
-    manifest_sha256: String,
-    errors: Vec<String>,
+pub(super) struct Receipt {
+    pub(super) status: String,
+    pub(super) page_count: i32,
+    pub(super) manifest_sha256: String,
+    pub(super) errors: Vec<String>,
 }
 
-fn sha256(s: &str) -> bool {
+pub(super) fn sha256(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
@@ -41,6 +41,28 @@ fn sha256(s: &str) -> bool {
 
 fn result(id: Uuid, paper_id: Uuid, ready: bool) -> Json<Value> {
     Json(json!({"id":id,"paper_id":paper_id,"ready":ready}))
+}
+
+pub(super) fn validate_proposal(
+    source: &Source,
+    source_sha256: &str,
+    receipt: &Receipt,
+) -> Result<()> {
+    if source.version < 0
+        || [&source.attachment_key, &source.key]
+            .iter()
+            .any(|s| s.trim().is_empty() || s.len() > 512 || s.contains('\0'))
+        || receipt.status != "complete"
+        || !receipt.errors.is_empty()
+        || !(1..=1000).contains(&receipt.page_count)
+        || !sha256(&receipt.manifest_sha256)
+        || !sha256(source_sha256)
+    {
+        return Err(invalid(
+            "expected a complete article and valid attachment binding",
+        ));
+    }
+    Ok(())
 }
 
 pub(super) async fn reserve(
@@ -57,20 +79,7 @@ pub(super) async fn reserve(
     if source.manager != grant.manager || source.library != grant.library {
         return Err(Error::Forbidden);
     }
-    if source.version < 0
-        || [&source.attachment_key, &source.key]
-            .iter()
-            .any(|s| s.trim().is_empty() || s.len() > 512 || s.contains('\0'))
-        || receipt.status != "complete"
-        || !receipt.errors.is_empty()
-        || !(1..=1000).contains(&receipt.page_count)
-        || !sha256(&receipt.manifest_sha256)
-        || !sha256(&source_sha256)
-    {
-        return Err(invalid(
-            "expected a complete article and valid attachment binding",
-        ));
-    }
+    validate_proposal(&source, &source_sha256, &receipt)?;
     let mut tx = grant.begin(&db).await?;
     let (paper, doi): (Uuid, Option<String>) = sqlx::query_as(
         "SELECT i.paper_id, d.value FROM scholar_external_items i
@@ -177,21 +186,34 @@ pub(super) async fn part(
     Json(input): Json<Part>,
 ) -> Result<Json<Value>> {
     grant.require(Role::Curator)?;
+    let mut tx = grant.begin(&db).await?;
+    store_part(&mut tx, &grant.scope, id, page, part, input).await?;
+    tx.commit().await?;
+    Ok(Json(json!({"accepted":true})))
+}
+
+pub(super) async fn store_part(
+    tx: &mut Tx<'_>,
+    scope: &str,
+    id: Uuid,
+    page: i32,
+    part: i32,
+    input: Part,
+) -> Result<()> {
     let bytes = STANDARD
         .decode(input.data)
         .map_err(|_| invalid("invalid base64 part"))?;
     if !(1..=CHUNK).contains(&bytes.len()) || !(0..32).contains(&part) || page < 0 {
         return Err(invalid("invalid article part"));
     }
-    let mut tx = grant.begin(&db).await?;
     let count: i32 = sqlx::query_scalar(
         "SELECT (receipt->>'page_count')::int FROM scholar_parses
         WHERE scope=$1 AND id=$2 AND status='staging' AND created_at>now()-interval '24 hours'
         FOR UPDATE",
     )
-    .bind(&grant.scope)
+    .bind(scope)
     .bind(id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(conflict)?;
     if page > count {
@@ -202,12 +224,12 @@ pub(super) async fn part(
         VALUES ($1,$2,$3,$4,$5) ON CONFLICT (scope,parse_id,page,part)
         DO UPDATE SET data=p.data WHERE p.data=excluded.data",
     )
-    .bind(&grant.scope)
+    .bind(scope)
     .bind(id)
     .bind(page)
     .bind(part)
     .bind(bytes)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     if accepted.rows_affected() != 1 {
         return Err(conflict());
@@ -216,28 +238,22 @@ pub(super) async fn part(
         "SELECT sum(octet_length(data)) FROM scholar_parts
         WHERE scope=$1 AND parse_id=$2",
     )
-    .bind(&grant.scope)
+    .bind(scope)
     .bind(id)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
     if total > MAX_BYTES {
         return Err(invalid("article exceeds 512 MiB"));
     }
-    tx.commit().await?;
-    Ok(Json(json!({"accepted":true})))
+    Ok(())
 }
 
-pub(super) async fn artifact(
-    tx: &mut Tx<'_>,
-    grant: &Grant,
-    id: Uuid,
-    page: i32,
-) -> Result<Vec<u8>> {
+pub(super) async fn artifact(tx: &mut Tx<'_>, scope: &str, id: Uuid, page: i32) -> Result<Vec<u8>> {
     let parts: Vec<(i32, Vec<u8>)> = sqlx::query_as(
         "SELECT part,data FROM scholar_parts
         WHERE scope=$1 AND parse_id=$2 AND page=$3 ORDER BY part",
     )
-    .bind(&grant.scope)
+    .bind(scope)
     .bind(id)
     .bind(page)
     .fetch_all(&mut **tx)
@@ -255,6 +271,31 @@ pub(super) async fn artifact(
     Ok(data)
 }
 
+pub(super) static VALIDATOR: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+pub(super) async fn validate_and_project(
+    tx: &mut Tx<'_>,
+    scope: &str,
+    id: Uuid,
+    source: String,
+    receipt: Value,
+) -> Result<()> {
+    let raw = artifact(tx, scope, id, 0).await?;
+    let doc = tokio::task::spawn_blocking(move || article::manifest(&raw, &source, &receipt))
+        .await
+        .map_err(|_| invalid("manifest validation failed"))??;
+    for page in doc["pages"].as_array().unwrap() {
+        let n = page["number"].as_i64().unwrap() as i32;
+        let data = artifact(tx, scope, id, n).await?;
+        let geometry = json!({"raster":page["raster"],"width_pt":page["width_pt"],"height_pt":page["height_pt"]});
+        tokio::task::spawn_blocking(move || article::verify_png(&data, &geometry))
+            .await
+            .map_err(|_| invalid("page validation failed"))??;
+    }
+    article::project(tx, scope, id, &doc).await?;
+    Ok(())
+}
+
 pub(super) async fn finish(
     State(db): State<Store>,
     Extension(grant): Extension<Grant>,
@@ -262,7 +303,6 @@ pub(super) async fn finish(
 ) -> Result<Json<Value>> {
     grant.require(Role::Curator)?;
     // Bound concurrent manifest expansion and PNG decoding on the small API host.
-    static VALIDATOR: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
     let _permit = VALIDATOR.acquire().await.expect("semaphore never closed");
     let mut tx = grant.begin(&db).await?;
     let row = sqlx::query(
@@ -297,20 +337,7 @@ pub(super) async fn finish(
     {
         return Err(conflict());
     }
-    let raw = artifact(&mut tx, &grant, id, 0).await?;
-    let receipt: Value = row.get("receipt");
-    let doc = tokio::task::spawn_blocking(move || article::manifest(&raw, &source, &receipt))
-        .await
-        .map_err(|_| invalid("manifest validation failed"))??;
-    for page in doc["pages"].as_array().unwrap() {
-        let n = page["number"].as_i64().unwrap() as i32;
-        let data = artifact(&mut tx, &grant, id, n).await?;
-        let geometry = json!({"raster":page["raster"],"width_pt":page["width_pt"],"height_pt":page["height_pt"]});
-        tokio::task::spawn_blocking(move || article::verify_png(&data, &geometry))
-            .await
-            .map_err(|_| invalid("page validation failed"))??;
-    }
-    article::project(&mut tx, &grant, id, &doc).await?;
+    validate_and_project(&mut tx, &grant.scope, id, source, row.get("receipt")).await?;
     // Invalidate other drafts based on this predecessor. In particular, a
     // first draft must not become eligible again after a later deletion.
     sqlx::query(
@@ -383,7 +410,7 @@ pub(super) async fn read(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(Error::NotFound)?;
-    let data = artifact(&mut tx, &grant, id, page).await?;
+    let data = artifact(&mut tx, &grant.scope, id, page).await?;
     tx.commit().await?;
     Ok(Json(json!({"data":STANDARD.encode(data)})))
 }

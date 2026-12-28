@@ -1,7 +1,7 @@
 # P5 · Curate the PostgreSQL library
 
-P5 covers database curation. Curators verify papers, people and the
-relationships between them. PostgreSQL is the source of truth. Zotero
+P5 covers database curation. Curators verify papers, people, journals
+and the relationships between them. PostgreSQL is the source of truth. Zotero
 and external catalogues supply candidate records. Preserve each source's
 claims separately from the curator's decision and supporting evidence.
 
@@ -11,6 +11,12 @@ check a name against existing profiles. P5.3 will cover reversible
 corrections to profiles. The
 [research history view and analysis plan](../p6/README.md) use these records
 and have their own acceptance checks.
+
+[Private account setup](accounts.md) covers migrations 0006 through 0009,
+multiple reference managers, journal identifiers and authorized index
+reuse. The [architecture review](catalogue.md) explains why account,
+work, article and author UUIDs are independent. The curation operations
+below use the trusted curator workspace.
 
 ## Delivery order
 

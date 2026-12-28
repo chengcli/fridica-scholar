@@ -1,23 +1,25 @@
 # Fridica Scholar for Zotero
 
-Use a shared Scholar service to maintain author identities and find publications
-in a personal or group library. The plugin targets Zotero Desktop 8–10. It reads
-your selection and can select items in Zotero. After an approved PDF export,
-it adds the `Indexed` tag to the parent paper. Creators, collections, existing
-tags and original attachments stay intact.
+Connect a personal or group Zotero library to your private Scholar library.
+A trusted team can also use the plugin to maintain author identities. The
+plugin targets Zotero Desktop 8–10. It reads your selection and can select
+items in Zotero. After Scholar confirms indexing, the plugin adds the
+`Indexed` tag to the parent paper. Creators, collections, existing tags
+and original attachments stay intact.
 
 ## Install and connect
 
 1. Obtain the [shared service URL](../../docs/library.md#connect-a-workstation)
-   and a curator token. Connect to the private network or open the SSH tunnel.
+   and your personal Scholar token. Trusted team curators use their curator
+   token. Connect to the private network or open the SSH tunnel.
    PostgreSQL runs on the server.
 2. Download the XPI from [GitHub releases](https://github.com/chengcli/fridica-scholar/releases)
    or build it from the repository root with `python3 plugins/zotero/build.py`.
 3. In Zotero, open **Tools → Plugins**. In the gear menu, choose **Install Plugin
    From File…** and select `fridica-scholar-zotero.xpi`.
 4. Open **Tools → Scholar authors…**. Enter the private HTTPS base URL
-   without `/v1` (or the loopback URL for an SSH tunnel), paste the service's
-   `SCHOLAR_TOKEN` and choose **Connect**. Connecting reads the author list.
+   without `/v1` (or the loopback URL for an SSH tunnel), paste your token
+   and choose **Connect**. Connecting checks the service and reads the author list.
    Syncing items requires a separate action.
 
 The default URL is `http://127.0.0.1:8710`. Use HTTPS for a remote service.
@@ -29,6 +31,24 @@ Zotero requires an update URL. Its plugin manager checks the repository's
 [update manifest](updates.json) on the main branch via raw.githubusercontent.com.
 The initial manifest advertises no upgrades. The Scholar token is only used
 for Scholar API calls. Updates can be installed manually from a newer XPI.
+
+## Use a private Scholar library
+
+The **Private library** label confirms that the service recognized your
+personal account. Select items and choose **Sync selection** to save metadata.
+Saving the same DOI through another reference manager keeps one entry in
+your library and retains each manager's own keys, tags and collections.
+You can [browse papers](#browse-joint-publications) by verified authors in
+your library. Click **Refresh authors** after saving new articles. Author
+editing, discovery and trajectory controls are available to trusted teams.
+A delegated read-only account can browse and select papers.
+
+For PDF export, the plugin checks whether your library can already search
+each saved article. When the server confirms a matching index, the plugin
+rechecks the local file and Zotero item, adds **Indexed** where editable,
+and skips the PDF copy. A completely reused selection needs no companion
+run. If a Zotero group is shared, its members can see tags you add there.
+The tag alone never grants access to an article in Scholar.
 
 ## Link authors to papers
 
@@ -69,17 +89,21 @@ review the latest state before trying again.
    [metadata](#metadata-sent-to-scholar) once per parent with a checked PDF.
    You can skip **Sync selection**. The plugin checks that Scholar returned
    a paper UUID with the expected DOI, library and Zotero item key for each
-   parent. After all parents sync, the plugin creates
+   parent. After all parents sync, a private account checks index availability.
+   For each remaining PDF, including those waiting on work already in progress,
+   the plugin creates
    a private `fridica-scholar-jobs/scholar-<uuid>` folder inside your Zotero
-   profile for each PDF. It saves the copy as `input.pdf` and records the
+   profile. It saves the copy as `input.pdf` and records the
    canonical DOI, Scholar `paper_id`, Zotero identifiers and attachment
    versions in `source.json`.
    The panel shows each job path.
 4. Keep Zotero open and enable its local API for account and group libraries.
    Follow [companion setup](../../docs/p4/README.md#parse-and-upload).
-   Set `SCHOLAR_URL` and the library's **content curator** token in
-   `SCHOLAR_CONTENT_TOKEN` in the terminal. The plugin uses a separate
-   metadata token. Check that an [embedding worker](../../docs/p4/README.md#embed-every-page-locally)
+   Set `SCHOLAR_URL` and put the same personal token in `SCHOLAR_LIBRARY_TOKEN`
+   in the terminal. The companion checks again before parsing and can wait
+   for another authorized companion's work. Trusted teams leave
+   `SCHOLAR_LIBRARY_TOKEN` unset and use a separate **content curator**
+   token in `SCHOLAR_CONTENT_TOKEN`. Check that an [embedding worker](../../docs/p4/README.md#embed-every-page-locally)
    is available or run one after upload.
 5. With one pending job, run the command below only if the Codex provider
    may receive the article and Scholar may store the parse and page images.
@@ -130,8 +154,9 @@ Crossref for published articles or DataCite for arXiv papers. See the
 
 The list shows each suggested DOI and its source. The preview is read-only.
 Confirm **Sync and export checked PDFs** to save checked matches in Scholar.
-Zotero's DOI field stays unchanged. If Scholar already has a journal DOI for
-the same arXiv paper, the export uses that DOI and keeps the paper's UUID.
+Zotero's DOI field stays unchanged. Private libraries distinguish a preprint
+DOI from a journal DOI. In trusted team mode, if Scholar already has a journal
+DOI for the same arXiv paper, the export uses that DOI and keeps the paper's UUID.
 Ambiguous, conflicting or unavailable results are skipped. You can still
 use **Sync selection** for metadata-only papers.
 
@@ -176,10 +201,12 @@ Unavailable PDFs and inconclusive lookups can leave earlier warnings in place.
 2. Choose **Batch export “Astrophysics”…**. The plugin scans the papers
    directly in that collection, including rows outside the current search.
    [DOI lookup](#how-the-plugin-matches-pdfs) runs during the scan, including
-   for **Indexed** papers. These start unchecked. You can check one to process
-   it again. Other collections work the same way.
+   for **Indexed** papers. Private libraries preselect every match so the
+   server can check access regardless of a local tag. In trusted team mode,
+   **Indexed** papers start unchecked. You can check one to process it again.
 3. Review the matches and skipped papers, then confirm **Sync and export
-   checked PDFs**. Copy the **Batch path**. A multi-paper export from a
+   checked PDFs**. Copy the **Batch path** if there are any jobs left.
+   A multi-paper export from a
    row selection also produces a batch path.
 4. With the [companion configured](../../docs/p4/README.md#parse-and-upload),
    paste the path between the quotes below. The dry run checks the exported
@@ -298,7 +325,11 @@ labelled arXiv or bibcode values in Extra. For an arXiv DOI the plugin
 sends the stable DOI and keeps the revision in the arXiv ID. A confirmed
 PDF export includes any DOI found during the scan. Sync also sends author
 names, the item's key, version, UTC modification timestamp, collection
-keys and tag names. Scholar uses these names for local suggestions.
+keys and tag names. In personal mode, the plugin also sends ISSNs extracted
+from the ISSN field as unverified journal claims. The index check sends
+the manager, Zotero library, parent and attachment keys, attachment
+version, saved entry UUID and DOI. This check omits file paths, file hashes
+and PDF bytes.
 The plugin omits files, abstracts, notes, other creator roles, internal
 creator IDs and the rest of Extra.
 
@@ -321,6 +352,12 @@ python3 plugins/zotero/build.py
 ```
 
 For a desktop smoke test, use a disposable profile and a test Scholar database.
+Connect with a personal token and save two articles, one with an authorized
+index and one awaiting processing. Expect one local job, one **Indexed**
+tag and no author editing controls. Check that a different private account
+cannot see those private entries.
+
+For the trusted team workflow, disconnect and use a test curator token.
 Sync two papers with one shared tag, link both authors to the first paper and
 one author to the second. AND should find one paper and OR should find two.
 Check that the tag and year filters narrow the result, the selection opens in

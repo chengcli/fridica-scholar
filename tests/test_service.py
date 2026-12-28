@@ -40,7 +40,7 @@ class ServiceFixture(unittest.TestCase):
         self.addCleanup(subprocess.run, ["dropdb", "-w", name], check=True)
 
     @contextmanager
-    def server(self, grants=(), *, runtime_url=None):
+    def server(self, grants=(), *, runtime_url=None, accounts=()):
         env = dict(
             os.environ,
             SCHOLAR_DATABASE_URL=runtime_url or self.database,
@@ -49,6 +49,9 @@ class ServiceFixture(unittest.TestCase):
         )
         # Never send fixtures to an external service or consume a personal key.
         env.pop("SCHOLAR_OPENALEX_API_KEY", None)
+        env.pop("SCHOLAR_ACCOUNTS", None)
+        if accounts:
+            env["SCHOLAR_ACCOUNTS"] = json.dumps(accounts)
         env.pop("SCHOLAR_CONTENT_GRANTS", None)
         if grants:
             env["SCHOLAR_CONTENT_GRANTS"] = json.dumps(grants)

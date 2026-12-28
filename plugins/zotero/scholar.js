@@ -380,13 +380,15 @@ async function checkedPDFParent(pdf, signal) {
     return current.parent;
 }
 
-function bindPDFPaper(pdf, paper) {
+function bindPDFPaper(pdf, paper, personal = false) {
     const { manager, library, key } = pdf.source;
     const doi = publicationDOI(paper.doi);
     const arxiv = pdfArxiv(pdf.doi);
     // Scholar may already know the journal DOI for this exact preprint.
-    const published = !pdf.suggestion && arxiv && !pdfArxiv(doi) && pdfArxiv(paper.arxiv_id) === arxiv;
-    if (!pdfJobUUID(paper.id) || !pdf.doi || !doi || (doi !== pdf.doi && !published)
+    const published = !personal && !pdf.suggestion && arxiv && !pdfArxiv(doi)
+        && pdfArxiv(paper.arxiv_id) === arxiv;
+    if (!pdfJobUUID(paper.id) || (personal && !pdfJobUUID(paper.article_id))
+        || !pdf.doi || !doi || (doi !== pdf.doi && !published)
         || (published && pdf.printedDOIs.some(printed => printed !== doi))
         || (arxiv && paper.arxiv_id && pdfArxiv(paper.arxiv_id) !== arxiv)
         || (pdf.suggestion?.paper_id && pdf.suggestion.paper_id !== paper.id)
@@ -399,7 +401,39 @@ function bindPDFPaper(pdf, paper) {
         source.doi_origin = "library";
         source.arxiv_doi = pdf.doi;
     }
-    return { ...pdf, doi, source };
+    return { ...pdf, doi, source, articleID: paper.article_id };
+}
+
+// Check only the caller's saved item and its edition. Keep local paths, client
+// counters and hashes off the wire. The companion reserves work with the hash.
+async function planLibraryPDFs(request, choices, signal, onProgress) {
+    const pending = [], ready = [];
+    for (const pdf of choices) {
+        await checkedPDFParent(pdf, signal);
+        const { manager, library, key, attachment_key, version, paper_id } = pdf.source;
+        const source = { manager, library, key, attachment_key, version, paper_id, doi: pdf.doi };
+        const plan = await request("POST", "library/content/plan", { source });
+        if (!["parse", "wait", "embedding", "ready"].includes(plan?.status)
+            || plan.paper_id !== paper_id || plan.article_id !== pdf.articleID || plan.doi !== pdf.doi
+            || (plan.status === "ready" && (!pdfJobUUID(plan.parse_id)
+                || !/^[a-f0-9]{64}$/.test(plan.profile_id)))) {
+            throw new Error("Scholar did not confirm the processing plan for " + key + ".");
+        }
+        (plan.status === "ready" ? ready : pending).push(pdf);
+        onProgress?.(pending.length + ready.length);
+    }
+    let untagged = 0;
+    for (const pdf of ready) {
+        // The reused index attests to the edition. Recheck our own matched
+        // attachment and parent immediately before editing the Zotero item.
+        await checkedPDFParent(pdf, signal);
+        if (await IOUtils.computeHexDigest(pdf.path, "sha256") !== pdf.sha256) {
+            throw new Error("PDF changed. Review the latest Zotero items again.");
+        }
+        const parent = await checkedPDFParent(pdf, signal);
+        if (!await ensureIndexedTag(parent).catch(() => false)) untagged++;
+    }
+    return { pending, reused: ready.length, untagged };
 }
 
 async function exportPDFs(choices, folder, signal, batch = false, onProgress) {
@@ -549,6 +583,14 @@ function matchesLivePDF(source, current, currentDOI) {
     return samePDFSource(zotero, current);
 }
 
+async function ensureIndexedTag(paper) {
+    // addTag also changes the type of existing tags. Leave those untouched.
+    if (paper.getTags().some(t => t.tag === "Indexed")) return true;
+    if (!paper.isEditable() || paper.hasChanged()) return false;
+    paper.addTag("Indexed");
+    return await paper.saveTx() !== false;
+}
+
 async function tagPDFJob(job, path, signal) {
     if (Zotero.File.pathToFile(job).isSymlink()) return;
     const notice = await readJobJSON(path);
@@ -569,12 +611,7 @@ async function tagPDFJob(job, path, signal) {
     if (signal?.aborted || current?.revision !== pdf.revision
         || !isPaper(paper) || !paper.isEditable() || paper.hasChanged()) return;
 
-    // addTag also changes the type of existing tags. Leave those untouched.
-    if (!paper.getTags().some(t => t.tag === "Indexed")) {
-        paper.addTag("Indexed");
-        if (await paper.saveTx() === false) return;
-    }
-    await IOUtils.remove(path);
+    if (await ensureIndexedTag(paper)) await IOUtils.remove(path);
 }
 
 async function applyPDFTags(signal) {
@@ -594,7 +631,7 @@ async function applyPDFTags(signal) {
     }
 }
 
-function itemPayload(item) {
+function itemPayload(item, personal = false) {
     if (!isPaper(item)) throw new Error("Select regular, non-trashed Zotero items.");
     const title = item.getField("title", false, true).trim();
     if (!title) throw new Error("Add a title to Zotero item " + item.key + " before syncing.");
@@ -620,11 +657,17 @@ function itemPayload(item) {
         if (!arxiv || !/v\d+$/i.test(arxiv)) arxiv = identifier.arxiv;
     }
     const bibcode = /^(?:ads )?bibcode:[ \t]*(\S+)/im.exec(extra)?.[1];
+    // These are source claims only. Catalogue verification is separate.
+    const issns = personal ? [...new Set(Array.from(
+        (item.getField("ISSN") || "").matchAll(/\b(\d{4})-?(\d{3}[\dxX])\b/g),
+        match => match[1] + "-" + match[2].toUpperCase()
+    ))] : undefined;
     return {
         title,
         year: Number.isInteger(year) && year > 0 && year <= 9999 ? year : undefined,
         doi: identifier?.arxiv ? identifier.doi : rawDOI || undefined,
         journal: item.getField("publicationTitle") || undefined,
+        ...(personal && { issns }),
         bibcode,
         arxiv_id: arxiv,
         contributors: (item.getCreatorsJSON?.() ?? [])
@@ -646,9 +689,9 @@ function itemPayload(item) {
     };
 }
 
-async function syncSelection(request, items, confirmMembership, onSynced, choices) {
+async function syncSelection(request, items, confirmMembership, onSynced, choices, personal = false) {
     // Validate the entire selection before the first network write.
-    const payloads = items.map(itemPayload);
+    const payloads = items.map(item => itemPayload(item, personal));
     for (const [index, pdf] of (choices ?? []).entries()) {
         if (pdf.suggestion) payloads[index].doi = pdf.doi;
     }

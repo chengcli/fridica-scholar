@@ -74,7 +74,7 @@
   </div>
   <fieldset id="fs-controls">
     <div id="fs-login">
-      <p>Use your Scholar service token. It stays in memory until you disconnect or quit.</p>
+      <p>Use your personal Scholar token or the trusted team's curator token. It stays in memory until you disconnect or quit.</p>
       <div class="row">
         <input id="fs-server" class="grow" type="url" aria-label="Server" value="http://127.0.0.1:8710" />
         <input id="fs-token" class="grow" type="password" autocomplete="off" aria-label="Token" placeholder="Access token" />
@@ -156,7 +156,8 @@
             <button id="fs-unlink">Unlink</button>
           </div>
           <ul id="fs-papers" class="list"></ul>
-          <p>Sync sends metadata, author names, collection keys and tags to Scholar. Author links apply to every synced paper here.</p>
+          <p>Sync sends metadata, author names, collection keys and tags to Scholar.
+            <span id="fs-sync-hint">Author links apply to every synced paper here.</span></p>
         </section>
       </div>
       <section id="fs-research" aria-labelledby="fs-person">

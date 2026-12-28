@@ -2,9 +2,23 @@
 
 Scholar aims to answer three questions across machines and reference managers.
 Which papers did this researcher write? How did their work evolve? What
-evidence supports that interpretation? Scholar owns the records and their
-history so Zotero, Python and Fridica agents can share one library. Standalone
-literature search should continue to work without PostgreSQL, Docker or Fridica.
+evidence supports that interpretation? Scholar maintains the records and
+their history in PostgreSQL. Standalone literature search should continue
+to work without PostgreSQL, Docker or Fridica.
+
+## One catalogue and private user libraries
+
+This checkout supports [private accounts](p5/accounts.md), Zotero and RIS
+imports. Users can connect multiple sources to one personal library. One
+article UUID identifies each normalized DOI. Curators link editions to
+people and journals through verified ORCIDs and ISSN assignments. A server
+reservation coordinates parsing and index reuse for authorized readers.
+
+The [architecture review and migration plan](p5/catalogue.md) covers
+account isolation, P5 catalogue identities, P4 content reuse and a common
+connector API. Before production cutover, verify ownership of existing
+records, the selected worker profile, content grants and recovery on a
+restored copy. The first AWS deployment below assumes one trusted team.
 
 ## Included in v0.6.0
 
@@ -118,8 +132,9 @@ and backup recovery have passed their checks.
 The [database curation guide](p5/README.md) covers the records Scholar
 maintains and how to verify them. **P5.0 through P5.2 are available in this
 checkout.** [Compare candidate identities](p5/identity.md#compare-candidates-for-one-entry)
-for an individual name on a paper. The next task is P5.3, reversible
-corrections for mistaken merges and splits.
+for an individual name on a paper. P5.3 covers reversible corrections
+for mistaken merges and splits. The [catalogue identities](p5/catalogue.md#catalogue-identities)
+extend curation to DOI-bearing editions and journals.
 
 | Phase | Deliverable |
 | --- | --- |

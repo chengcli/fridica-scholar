@@ -1,5 +1,9 @@
 # Shared library
 
+For independent users, follow [private library setup](p5/accounts.md).
+The instructions below cover the trusted curator workspace. Never distribute
+its shared credentials to personal clients.
+
 Run one Scholar service for a trusted research team or a personal library.
 A paper has one Scholar UUID even when several reference managers or Zotero
 libraries contain copies. Author profiles and review history live in PostgreSQL.
@@ -46,6 +50,10 @@ and services for separate trust boundaries. The curator can write all records.
 An agent can only suggest a new authorship with evidence. Give agents only the
 agent token, for example via `Library(token=os.environ["SCHOLAR_AGENT_TOKEN"])`.
 For Fridica, install the [Scholar MCP server](agent.md) on the agent host.
+
+Filtering by a Zotero library selects papers. Each result still includes
+the keys, tags and collections from every linked library. Personal accounts use a
+[separate projection](p5/catalogue.md) scoped to their library.
 
 ## Start the service
 

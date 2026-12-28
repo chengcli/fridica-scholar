@@ -1,6 +1,6 @@
 """Discover literature and optionally connect to a shared Scholar library.
 
-Use Library with SCHOLAR_URL and SCHOLAR_TOKEN for saved records.
+Use Library with SCHOLAR_URL and SCHOLAR_LIBRARY_TOKEN for private records.
 Set ADS_TOKEN or ALPHAXIV_TOKEN for discovery. The discovery
 functions release the GIL during requests and raise RuntimeError on failure.
 """

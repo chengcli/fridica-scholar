@@ -116,10 +116,13 @@ def record_pdf_warning(job):
         raise
 
 
-def notify_indexed(job, source, sha256, *, parse_id):
+def notify_indexed(job, source, sha256, *, parse_id, reused=False):
     notice = {"source": source, "source_sha256": sha256}
     _write_json(job.parent / f"{job.name}.indexed.json", notice)
-    _write_json(job / "indexed.json", {"parse_id": parse_id, "source_sha256": sha256})
+    receipt = {"parse_id": parse_id, "source_sha256": sha256}
+    if reused:
+        receipt["reused"] = True
+    _write_json(job / "indexed.json", receipt)
 
 
 def _item(library, key):

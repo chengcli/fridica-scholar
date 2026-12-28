@@ -21,6 +21,7 @@ use uuid::Uuid;
 mod article;
 mod attributes;
 mod jobs;
+mod processing;
 mod search;
 mod upload;
 pub use article::validate_attributes;
@@ -67,6 +68,13 @@ pub(super) struct Grant {
     identity: String,
 }
 
+pub(super) fn reserved(grants: &Grants, token: &[u8]) -> bool {
+    let id = digest(token);
+    grants
+        .iter()
+        .any(|grant| bool::from(grant.identity.as_bytes().ct_eq(id.as_bytes())))
+}
+
 pub(super) fn grants(config: &str, reserved: impl Fn(&[u8]) -> bool) -> Result<Grants> {
     let entries: Vec<Credential> = serde_json::from_str(config)
         .map_err(|_| invalid("invalid SCHOLAR_CONTENT_GRANTS configuration"))?;
@@ -92,7 +100,14 @@ pub(super) fn grants(config: &str, reserved: impl Fn(&[u8]) -> bool) -> Result<G
                 "content grants require a library and distinct, strong bearer tokens",
             ));
         }
-        let scope = digest(format!("{manager}\0{library}").as_bytes());
+        let scope = if manager == "scholar" && library == "catalogue" {
+            if role != Role::Worker {
+                return Err(invalid("only a worker can process catalogue content"));
+            }
+            "catalogue".into()
+        } else {
+            digest(format!("{manager}\0{library}").as_bytes())
+        };
         grants.push(Grant {
             manager,
             library,
@@ -127,6 +142,12 @@ impl Grant {
             .bind(&self.scope)
             .execute(&mut *tx)
             .await?;
+        if self.scope == "catalogue" {
+            self.require(Role::Worker)?;
+            sqlx::query("SELECT set_config('scholar.content_worker','on',true)")
+                .execute(&mut *tx)
+                .await?;
+        }
         Ok(tx)
     }
 }
@@ -157,6 +178,29 @@ async fn authorize(State(grants): State<Grants>, mut req: Request, next: Next) -
         header::HeaderValue::from_static("no-store"),
     );
     response
+}
+
+pub(super) fn library_router() -> Router<Store> {
+    Router::new()
+        .route("/v1/library/content/plan", post(processing::plan))
+        .route("/v1/library/content/uploads", post(processing::reserve))
+        .route(
+            "/v1/library/content/uploads/{id}/{page}/{part}",
+            put(processing::part),
+        )
+        .route(
+            "/v1/library/content/uploads/{id}/finish",
+            post(processing::finish),
+        )
+        .route(
+            "/v1/library/content/articles/{id}/status",
+            get(processing::status),
+        )
+        .route(
+            "/v1/library/content/articles/{id}/{page}",
+            get(processing::read),
+        )
+        .route("/v1/library/content/search", post(search::library_search))
 }
 
 pub(super) fn router(db: Store, grants: Grants) -> Router {
