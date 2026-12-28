@@ -166,7 +166,7 @@ test("minor page differences and extra stored PDFs are advisory without reading 
     assert.deepEqual(hashed, ["/local/30", "/local/32"]);
 });
 
-function pdfPanel(count = 1, { collection = false, respond, resolve } = {}) {
+function pdfPanel(count = 1, { collection = false, respond, resolve, plan, readOnly = false, profiles = [] } = {}) {
     const fixture = pdfFixture(count);
     const { context, parents } = fixture;
     const makeNode = () => ({
@@ -176,16 +176,32 @@ function pdfPanel(count = 1, { collection = false, respond, resolve } = {}) {
     });
     context.DOMParser = class { parseFromString() { return {}; } };
     context.Zotero.Collections.getByLibrary = () => [];
-    const answers = [];
+    const answers = [], prompts = [];
     const posts = [];
+    const libraryID = plan && crypto.randomUUID();
+    const plans = [];
     const lookups = [];
     const requests = [];
     const papers = new Map();
     context.fetch = async (url, options) => {
         requests.push(url);
-        if (url === "https://scholar.test/v1/authors" && options.method === "GET") return Response.json([]);
+        if (options.method === "GET") {
+            if (url === "https://scholar.test/v1/health") return Response.json({ status: "ok", library_id: libraryID });
+            if (url === "https://scholar.test/v1/library/me" && plan) {
+                return Response.json({ library_id: libraryID, write: !readOnly });
+            }
+            if (url === "https://scholar.test/v1/authors") return Response.json(profiles);
+        }
         assert.equal(options.method, "POST");
         const body = JSON.parse(options.body);
+        if (url === "https://scholar.test/v1/library/content/plan" && plan) {
+            plans.push(body);
+            const paper = papers.get(body.source.doi);
+            return plan(body, {
+                paper_id: paper.id, doi: paper.doi, article_id: paper.article_id,
+                status: "ready", parse_id: crypto.randomUUID(), profile_id: "b".repeat(64),
+            });
+        }
         if (url === "https://scholar.test/v1/papers/resolve-doi") {
             assert.equal(options.headers.Authorization, "Bearer metadata");
             lookups.push(body);
@@ -198,12 +214,13 @@ function pdfPanel(count = 1, { collection = false, respond, resolve } = {}) {
         const key = doi || body.external.key;
         if (!papers.has(key)) papers.set(key, { id: crypto.randomUUID(), doi, external_items: [], authors: [] });
         const paper = papers.get(key);
+        if (plan && doi) paper.article_id ??= crypto.randomUUID();
         if (!paper.external_items.some(item => item.key === body.external.key)) paper.external_items.push(body.external);
         return respond ? respond(body, paper) : Response.json(paper);
     };
     vm.runInContext(source("bootstrap.js"), context);
     const window = {
-        AbortController, AbortSignal, confirm: () => answers.shift(),
+        AbortController, AbortSignal, confirm: text => { prompts.push(text); return answers.shift(); },
         ZoteroPane: {
             getSelectedLibraryID: () => 1,
             getSelectedItems: () => collection ? [] : parents,
@@ -238,8 +255,152 @@ function pdfPanel(count = 1, { collection = false, respond, resolve } = {}) {
         box.checked = false;
         box.onchange();
     }
-    return { ...fixture, fields, open, choose, uncheck, connect, answers, posts, lookups, requests, papers };
+    return { ...fixture, fields, open, choose, uncheck, connect, answers, prompts, posts, lookups, requests, papers, plans };
 }
+
+function trackIndexTag(parent, editable = true) {
+    const saved = [];
+    Object.assign(parent, {
+        isEditable: () => editable,
+        hasChanged: () => false,
+        addTag: tag => saved.push(tag),
+        saveTx: async () => saved.push("saved"),
+    });
+    return saved;
+}
+
+test("personal sessions scope author browsing and send only journal claims on metadata sync", async () => {
+    const p = pdfPanel(1, {
+        profiles: [{ id: crypto.randomUUID(), name: "A. Lee" }],
+        plan: () => assert.fail("metadata-only sync cannot start processing"),
+    });
+    const original = p.parent.getField;
+    p.parent.getField = key => key === "ISSN" ? "0028-0836, 2434561x, 00280836 (private note)" : original(key);
+    await p.connect();
+    assert.match(p.fields["#fs-endpoint"].textContent, /Private library/);
+    const box = p.fields["#fs-authors"].children[0].children[0];
+    box.checked = true;
+    box.onchange();
+    await p.fields["#fs-sync"].onclick();
+    for (const id of ["create", "edit", "link", "unlink", "review", "timeline", "scan", "discover"]) {
+        assert.equal(p.fields["#fs-" + id].hidden, true);
+        assert.equal(p.fields["#fs-" + id].disabled, true);
+    }
+    assert.equal(p.fields["#fs-research-actions"].hidden, true);
+    assert.equal(p.posts.length, 1);
+    assert.deepEqual(p.posts[0].issns, ["0028-0836", "2434-561X"]);
+    assert.equal(p.context.itemPayload(p.parent).issns, undefined);
+    assert.doesNotMatch(JSON.stringify(p.posts), /private note/i);
+    assert.deepEqual(p.plans, []);
+});
+
+test("a delegated private reader can browse but cannot sync or export", async () => {
+    const p = pdfPanel(1, { readOnly: true, plan: () => assert.fail() });
+    await p.connect();
+    assert.match(p.fields["#fs-endpoint"].textContent, /Read only/);
+    for (const id of ["sync", "choose-pdfs", "collection-pdfs", "export"]) {
+        assert.equal(p.fields["#fs-" + id].disabled, true);
+    }
+    assert.equal(p.fields["#fs-workspace"].hidden, false);
+    assert.deepEqual(p.posts, []);
+});
+
+test("private export reuses an authorized index without sending a digest or creating a job", async () => {
+    const p = pdfPanel(1, { plan: (_, ready) => Response.json(ready) });
+    const writes = trackIndexTag(p.parent);
+    p.first.clientVersion = 23;
+    await p.connect();
+    await p.choose();
+    p.answers.push(true);
+    await p.fields["#fs-export"].onclick();
+    assert.deepEqual(p.plans, [{ source: {
+        manager: "zotero", library: "users/25", key: p.parent.key, attachment_key: p.first.key,
+        version: 7, paper_id: p.papers.get("10.1234/x").id, doi: "10.1234/x",
+    } }]);
+    assert.deepEqual(writes, ["Indexed", "saved"]);
+    assert.deepEqual(p.calls, []);
+    assert.equal(p.fields["#fs-jobs"].hidden, true);
+    assert.equal(p.fields["#fs-batch-info"].hidden, true);
+    assert.match(p.fields["#fs-status"].textContent, /Reused.*No PDF jobs/);
+});
+
+test("private collection exports only pending work and checks local Indexed tags on the server", async () => {
+    const states = ["ready", "wait", "embedding", "parse"];
+    const p = pdfPanel(4, { collection: true, plan: (_, reply) => {
+        assert.equal(p.posts.length, 4);
+        return Response.json({ ...reply, status: states[p.plans.length - 1] });
+    } });
+    const writes = p.parents.map(parent => trackIndexTag(parent));
+    p.parents[1].getTags = () => [{ tag: "Indexed" }];
+    for (const [i, parent] of p.parents.entries()) {
+        const original = parent.getField;
+        parent.getField = key => key === "DOI" ? "10.1234/paper" + i : original(key);
+        p.pages.set(parent.getAttachments()[0], "DOI: 10.1234/paper" + i);
+    }
+    await p.connect();
+    await p.fields["#fs-collection-pdfs"].onclick();
+    p.answers.push(true);
+    await p.fields["#fs-export"].onclick();
+    assert.equal(p.plans.length, 4);
+    assert.deepEqual(writes, [["Indexed", "saved"], [], [], []]);
+    const batch = p.calls.find(([op, path]) => op === "writeUTF8" && path === p.fields["#fs-batch"].value);
+    assert.deepEqual(JSON.parse(batch[2]).jobs.map(job => job.source.key), ["PARENT01", "PARENT02", "PARENT03"]);
+    assert.deepEqual(p.calls.filter(([op]) => op === "copy").map(([, path]) => path),
+        ["/local/32", "/local/34", "/local/36"]);
+    assert.match(p.fields["#fs-status"].textContent, /Reused.*1 item.*exported 3/);
+});
+
+test("private index reuse rejects a different edition, item, digest or failed preflight", async () => {
+    for (const change of ["article_id", "paper_id", "doi", "status", "profile_id", "parse_id", "digest", "version", "error"]) {
+        const p = pdfPanel(1, { plan: (_, ready) => {
+            if (change === "error") return Response.json({}, { status: 403 });
+            if (change === "digest") p.digests.set("/local/30", "b".repeat(64));
+            else if (change === "version") p.first.version++;
+            else ready[change] = change === "parse_id" ? "bad" : crypto.randomUUID();
+            return Response.json(ready);
+        } });
+        const writes = trackIndexTag(p.parent);
+        await p.connect();
+        await p.choose();
+        p.answers.push(true);
+        await p.fields["#fs-export"].onclick();
+        assert.equal(p.fields["#fs-status"].className, "error", change);
+        assert.deepEqual(writes, []);
+        assert.deepEqual(p.calls, []);
+    }
+});
+
+test("private preprint sync needs a distinct article UUID and the selected DOI before planning", async () => {
+    for (const changed of [{ article_id: null }, { doi: "10.1234/journal" }]) {
+        const p = pdfPanel(1, {
+            plan: () => assert.fail("an unverified article cannot request a plan"),
+            respond: (_, paper) => Response.json({ ...paper, arxiv_id: "2501.12345", ...changed }),
+        });
+        const original = p.parent.getField;
+        p.parent.getField = key => ({ DOI: "10.48550/arXiv.2501.12345v2", extra: "" })[key] ?? original(key);
+        p.pages.set(30, "arXiv:2501.12345v2\nDOI: 10.1234/journal");
+        await p.connect();
+        await p.choose();
+        p.answers.push(true);
+        await p.fields["#fs-export"].onclick();
+        assert.equal(p.posts.length, 1);
+        assert.equal(p.fields["#fs-status"].className, "error");
+        assert.deepEqual(p.plans, []);
+        assert.deepEqual(p.calls, []);
+    }
+});
+
+test("private reuse leaves an uneditable Zotero parent alone and does not duplicate work", async () => {
+    const p = pdfPanel(1, { plan: (_, ready) => Response.json(ready) });
+    const writes = trackIndexTag(p.parent, false);
+    await p.connect();
+    await p.choose();
+    p.answers.push(true);
+    await p.fields["#fs-export"].onclick();
+    assert.deepEqual(writes, []);
+    assert.deepEqual(p.calls, []);
+    assert.match(p.fields["#fs-status"].textContent, /Could not save Indexed/);
+});
 
 test("an offline scan skips a missing DOI but manual metadata sync can still proceed", async () => {
     const { parent, choose, connect, fields, posts, reads, pages, calls } = pdfPanel();
@@ -1583,6 +1744,57 @@ test("profile creation keeps its UUID and edits preserve identity and require th
     ]);
 });
 
+test("namesakes sharing a UUID prefix stay distinguishable in the picker, papers, timeline and bulk edits", async () => {
+    const people = [1, 2].map(n => ({
+        id: "11111111-0000-4000-8000-00000000000" + n, name: "A. Lee", aliases: [],
+    }));
+    const host = { name: "N. Smith", id: crypto.randomUUID(), aliases: [],
+        orcid: "0000-0002-1825-0097", openalex_id: "A12345" };
+    const { context, fields, connect, prompts } = pdfPanel();
+    const requests = [];
+    context.fetch = async (url, options) => {
+        requests.push([options.method, url]);
+        if (url.endsWith("/health")) return Response.json({ status: "ok" });
+        if (url.endsWith("/authors")) return Response.json([host, ...people]);
+        if (url.endsWith("/papers")) return Response.json({
+            id: "paper", title: "Clouds", authors: people.map(p => ({ ...p, status: "confirmed" })),
+        });
+        if (url.endsWith("/trajectory")) return Response.json({
+            papers: [], affiliations: [], years: [],
+            collaborators: people.map(p => ({ ...p, count: 1, paper_ids: ["paper"] })),
+        });
+        throw new Error("Unexpected request");
+    };
+    await connect();
+    await fields["#fs-sync"].onclick();
+    const rows = fields["#fs-authors"].children;
+    const check = i => {
+        const box = rows[i].children[0];
+        box.checked = true;
+        box.onchange();
+    };
+    check(0);
+    for (const value of [host.id, host.orcid, host.openalex_id]) {
+        assert.ok(fields["#fs-person"].textContent.includes(value));
+    }
+    await fields["#fs-timeline"].onclick();
+    const collaborators = fields["#fs-detail"].children[1].children.slice(1);
+    for (const [i, person] of people.entries()) {
+        assert.ok(rows[i + 1].children[1].includes(person.id));
+        assert.ok(fields["#fs-papers"].children[0].textContent.includes(person.id));
+        assert.ok(collaborators[i].children[0].textContent.includes(person.id));
+        check(i + 1);
+    }
+    for (const action of ["link", "unlink"]) {
+        await fields["#fs-" + action].onclick();
+        const prompt = prompts.pop();
+        for (const value of [host.id, host.orcid, host.openalex_id, ...people.map(p => p.id)]) {
+            assert.ok(prompt.includes(value));
+        }
+    }
+    assert.equal(requests.length, 4); // Neither bulk change was accepted.
+});
+
 test("external discovery requires confirmation and transmits only the selected ID, provider and limit", async () => {
     const { discoverPapers } = plugin();
     const author = { name: "A. Lee", id: "a/b", orcid: "private" };
@@ -1594,6 +1806,8 @@ test("external discovery requires confirmation and transmits only the selected I
     await discoverPapers(request, author, "local");
     await discoverPapers(request, author, "openalex", text => {
         assert.match(text, /A\. Lee/);
+        assert.ok(text.includes(author.id));
+        assert.ok(text.includes(author.orcid));
         assert.match(text, /DOIs/);
         assert.match(text, /API quota/);
         return true;
@@ -1606,13 +1820,14 @@ test("external discovery requires confirmation and transmits only the selected I
 
 test("reviews bind the chosen author, paper and observed revision, cancel safely and preserve history", async () => {
     const { reviewSuggestion, updateLink } = plugin();
-    const author = { id: "A", name: "A. Lee" };
+    const author = { id: crypto.randomUUID(), name: "A. Lee",
+        openalex_id: "A12345", orcid: "0000-0002-1825-0097" };
     const item = { id: "W", title: "Clouds", authors: [{ id: "B", status: "confirmed" }] };
     const suggestion = { paper: item, revision: 3, evidence: "Byline match" };
     const calls = [];
     const request = async (...args) => {
         calls.push(wire(args));
-        return { id: "A", status: args[2].status, revision: 4 };
+        return { id: author.id, status: args[2].status, revision: 4 };
     };
     await assert.rejects(reviewSuggestion(request, author, suggestion, "suggested", () => true));
     await assert.rejects(reviewSuggestion(request, author, { ...suggestion, revision: 0 }, "confirmed", () => true));
@@ -1621,12 +1836,15 @@ test("reviews bind the chosen author, paper and observed revision, cancel safely
     for (const status of ["confirmed", "rejected"]) {
         const link = await reviewSuggestion(request, author, suggestion, status, text => {
             assert.match(text, /A\. Lee.*Clouds/);
+            assert.ok(text.includes(author.id));
+            assert.ok(text.includes(author.orcid));
+            assert.ok(text.includes(author.openalex_id));
             return true;
         });
         updateLink(item, link);
         assert.equal(item.authors.length, 2);
         assert.equal(item.authors[1].status, status);
-        assert.deepEqual(calls.pop(), ["PUT", "papers/W/authors/A", { status, expected_revision: 3 }]);
+        assert.deepEqual(calls.pop(), ["PUT", "papers/W/authors/" + author.id, { status, expected_revision: 3 }]);
     }
 });
 

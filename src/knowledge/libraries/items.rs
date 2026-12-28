@@ -1,0 +1,263 @@
+use super::*;
+
+pub(super) async fn lock(tx: &mut Tx, p: Principal) -> Result<()> {
+    sqlx::query("SELECT id FROM scholar_libraries WHERE id=$1 AND account_id=$2 FOR UPDATE")
+        .bind(p.library)
+        .bind(p.account)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(Error::Forbidden)?;
+    Ok(())
+}
+
+pub(super) async fn event(tx: &mut Tx, p: Principal, id: Uuid, action: &str) -> Result<()> {
+    sqlx::query("INSERT INTO scholar_library_events(library_id,item_id,action) VALUES ($1,$2,$3)")
+        .bind(p.library)
+        .bind(id)
+        .bind(action)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+pub(super) async fn record(tx: &mut Tx, id: Uuid) -> Result<Value> {
+    sqlx::query_scalar("SELECT to_jsonb(r) FROM scholar_library_records r WHERE id=$1")
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(Error::NotFound)
+}
+
+pub(super) async fn get_item(
+    State(db): State<Store>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>> {
+    record(&mut p.begin(&db).await?, id).await.map(Json)
+}
+
+pub(super) async fn query(
+    State(db): State<Store>,
+    Extension(p): Extension<Principal>,
+    Json(mut f): Json<Filter>,
+) -> Result<Json<Vec<Value>>> {
+    let limit = f.limit.unwrap_or(100);
+    if !(1..=500).contains(&limit)
+        || f.offset < 0
+        || f.author_ids.len() > 100
+        || f.year_from.zip(f.year_to).is_some_and(|(a, b)| a > b)
+    {
+        return Err(Error::Invalid("invalid query range or author count".into()));
+    }
+    f.author_ids.sort_unstable();
+    f.author_ids.dedup();
+    let mut tx = p.begin(&db).await?;
+    let rows = sqlx::query_scalar(
+        "SELECT to_jsonb(r) FROM scholar_library_filter($1,$2,$3,$4,$5,$6,$7,$8,$9) r
+        ORDER BY year DESC NULLS LAST,title,id LIMIT $10 OFFSET $11",
+    )
+    .bind(f.manager)
+    .bind(f.library)
+    .bind(f.year_from)
+    .bind(f.year_to)
+    .bind(f.author_ids)
+    .bind(matches!(f.mode, Match::All))
+    .bind(f.collection)
+    .bind(f.tag)
+    .bind(f.text)
+    .bind(limit)
+    .bind(f.offset)
+    .fetch_all(&mut *tx)
+    .await?;
+    Ok(Json(rows))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Edit {
+    expected_revision: i64,
+    notes: Option<String>,
+    tags: Option<Vec<String>>,
+    collections: Option<Vec<String>>,
+}
+
+pub(super) async fn update(
+    State(db): State<Store>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<Uuid>,
+    Json(mut e): Json<Edit>,
+) -> Result<Json<Value>> {
+    p.writable()?;
+    if e.notes
+        .as_ref()
+        .is_some_and(|n| n.len() > 262144 || n.contains('\0'))
+        || (e.notes.is_none() && e.tags.is_none() && e.collections.is_none())
+    {
+        return Err(Error::Invalid(
+            "expected library edits with notes up to 256 KiB".into(),
+        ));
+    }
+    for labels in [&mut e.tags, &mut e.collections].into_iter().flatten() {
+        for label in labels.iter_mut() {
+            ingest::clean(label, 2048, "label")?;
+        }
+        labels.sort_unstable();
+        labels.dedup();
+    }
+    let mut tx = p.begin(&db).await?;
+    lock(&mut tx, p).await?;
+    let result = sqlx::query(
+        "UPDATE scholar_library_items SET revision=revision+1,
+        notes=coalesce($4,notes), tags=coalesce($5,tags), collections=coalesce($6,collections)
+        WHERE library_id=$1 AND id=$2 AND revision=$3 AND removed_at IS NULL",
+    )
+    .bind(p.library)
+    .bind(id)
+    .bind(e.expected_revision)
+    .bind(e.notes)
+    .bind(e.tags)
+    .bind(e.collections)
+    .execute(&mut *tx)
+    .await?;
+    let item = record(&mut tx, id).await?;
+    if result.rows_affected() == 0 {
+        return Err(Error::Conflict("stale private revision".into()));
+    }
+    event(&mut tx, p, id, "edited").await?;
+    tx.commit().await?;
+    Ok(Json(item))
+}
+
+pub(super) async fn remove(
+    State(db): State<Store>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>> {
+    p.writable()?;
+    let mut tx = p.begin(&db).await?;
+    lock(&mut tx, p).await?;
+    sqlx::query(
+        "UPDATE scholar_library_items SET removed_at=now(),revision=revision+1
+        WHERE library_id=$1 AND id=$2 AND removed_at IS NULL RETURNING id",
+    )
+    .bind(p.library)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(Error::NotFound)?;
+    sqlx::query(
+        "UPDATE scholar_sources SET detached_at=now(),revision=revision+1
+        WHERE library_id=$1 AND item_id=$2 AND detached_at IS NULL",
+    )
+    .bind(p.library)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    event(&mut tx, p, id, "removed").await?;
+    tx.commit().await?;
+    Ok(Json(json!({"removed":true})))
+}
+
+pub(super) async fn detach(
+    State(db): State<Store>,
+    Extension(p): Extension<Principal>,
+    Path(source): Path<Uuid>,
+) -> Result<Json<Value>> {
+    p.writable()?;
+    let mut tx = p.begin(&db).await?;
+    lock(&mut tx, p).await?;
+    let id: Uuid = sqlx::query_scalar(
+        "UPDATE scholar_sources SET detached_at=now(),revision=revision+1
+        WHERE library_id=$1 AND id=$2 AND detached_at IS NULL RETURNING item_id",
+    )
+    .bind(p.library)
+    .bind(source)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(Error::NotFound)?;
+    sqlx::query(
+        "UPDATE scholar_library_items SET revision=revision+1 WHERE library_id=$1 AND id=$2",
+    )
+    .bind(p.library)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    event(&mut tx, p, id, "source.detached").await?;
+    tx.commit().await?;
+    Ok(Json(json!({"detached":true})))
+}
+
+pub(super) async fn inventory(
+    State(db): State<Store>,
+    Extension(p): Extension<Principal>,
+) -> Result<Json<Value>> {
+    let mut tx = p.begin(&db).await?;
+    let summary = sqlx::query_scalar(
+        "WITH r AS MATERIALIZED (SELECT * FROM scholar_library_records)
+        SELECT jsonb_build_object('papers',count(*),'with_doi',count(doi),'dated',count(year),
+        'with_byline',count(*) FILTER(WHERE jsonb_array_length(contributors)>0),
+        'with_topics',count(*) FILTER(WHERE jsonb_array_length(topics)>0),
+        'profiles',(SELECT count(DISTINCT a->>'id') FROM r,jsonb_array_elements(r.authors) a),
+        'confirmed_papers',count(*) FILTER(WHERE jsonb_array_length(authors)>0),
+        'citation_edges',(SELECT count(*) FROM scholar_article_citations c
+            JOIN r x ON x.article_id=c.citing JOIN r y ON y.article_id=c.cited),
+        'journals',count(DISTINCT journal_id),'next_steps','[]'::jsonb) FROM r",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    Ok(Json(summary))
+}
+
+pub(super) async fn authors(
+    State(db): State<Store>,
+    Extension(p): Extension<Principal>,
+) -> Result<Json<Vec<Value>>> {
+    let mut tx = p.begin(&db).await?;
+    let rows = sqlx::query_scalar(
+        "SELECT DISTINCT jsonb_build_object('id',a.id,'name',a.name,
+        'orcid',a.orcid,'aliases','[]'::jsonb,'revision',a.revision) AS person
+        FROM scholar_library_records r JOIN scholar_article_authors v ON v.article_id=r.article_id
+        JOIN scholar_authors a ON a.id=v.author_id AND a.orcid=v.verified_orcid ORDER BY person",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    Ok(Json(rows))
+}
+
+async fn related(db: Store, p: Principal, id: Uuid, statement: &str) -> Result<Json<Vec<Value>>> {
+    let mut tx = p.begin(&db).await?;
+    record(&mut tx, id).await?;
+    let rows = sqlx::query_scalar(statement)
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
+    Ok(Json(rows))
+}
+pub(super) async fn history(
+    State(db): State<Store>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Vec<Value>>> {
+    related(db,p,id,"SELECT jsonb_build_object('id',id,'entity_id',item_id,'action',action,'created_at',created_at)
+        FROM scholar_library_events WHERE library_id=scholar_current_library() AND item_id=$1 ORDER BY created_at,id").await
+}
+pub(super) async fn bylines(
+    State(db): State<Store>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Vec<Value>>> {
+    related(db,p,id,"SELECT jsonb_build_object('id',n.id,'paper_id',s.item_id,'source',n.source_id,
+           'position',n.position,'contributor',n.contributor,'author_id',NULL)
+        FROM scholar_sources s JOIN scholar_source_names n ON (n.library_id,n.source_id)=(s.library_id,s.id)
+        WHERE s.library_id=scholar_current_library() AND s.item_id=$1 AND s.detached_at IS NULL
+        AND n.retired_at IS NULL ORDER BY n.source_id,n.position").await
+}
+pub(super) async fn citations(
+    State(db): State<Store>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Vec<Value>>> {
+    related(db,p,id,"SELECT jsonb_build_object('citing',x.id,'cited',y.id)
+        FROM scholar_article_citations c JOIN scholar_library_records x ON x.article_id=c.citing
+        JOIN scholar_library_records y ON y.article_id=c.cited WHERE x.id=$1 OR y.id=$1 ORDER BY x.id,y.id").await
+}

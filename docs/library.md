@@ -1,5 +1,9 @@
 # Shared library
 
+For independent users, follow [private library setup](p5/accounts.md).
+The instructions below cover the trusted curator workspace. Never distribute
+its shared credentials to personal clients.
+
 Run one Scholar service for a trusted research team or a personal library.
 A paper has one Scholar UUID even when several reference managers or Zotero
 libraries contain copies. Author profiles and review history live in PostgreSQL.
@@ -47,6 +51,10 @@ An agent can only suggest a new authorship with evidence. Give agents only the
 agent token, for example via `Library(token=os.environ["SCHOLAR_AGENT_TOKEN"])`.
 For Fridica, install the [Scholar MCP server](agent.md) on the agent host.
 
+Filtering by a Zotero library selects papers. Each result still includes
+the keys, tags and collections from every linked library. Personal accounts use a
+[separate projection](p5/catalogue.md) scoped to their library.
+
 ## Start the service
 
 For the shared AWS deployment, follow the [Lightsail guide](lightsail.md).
@@ -66,6 +74,11 @@ request bodies out of logs.
 Use this example on a fresh test library. The example UUIDs make retries safe.
 For real profiles, use a stable UUID of your own or a verified ORCID. A new
 author without either gets a fresh identity on every creation.
+
+Every contributor in a source byline gets a separate entry UUID. The person
+UUID stays the same across papers and can carry a verified ORCID. To distinguish
+namesakes, [verify the person and position](p5/identity.md#verify-a-person-and-a-position).
+Confirming authorship alone leaves the source positions unassigned.
 
 ```python
 from fridica_scholar import Library
@@ -202,12 +215,17 @@ records, 409 for conflicts and 400 or 422 for invalid inputs.
 | Endpoint | Python method | Purpose |
 | --- | --- | --- |
 | GET /health | health() | Database readiness and index backlog |
+| GET /inventory | inventory() | [Count distinct papers, metadata coverage, profiles, confirmed works and citation edges](p5/README.md#check-library-coverage) |
+| GET /authors/{id}/evolution | evolution(author_id, …) | [Read confirmed works, topic sources and one hop of saved citations](p6/README.md#try-the-local-view) |
 | GET /authors | authors() | List profiles with aliases, ORCID and revision |
 | POST /authors | create_author(name, id=…, orcid=…, openalex_id=…, aliases=…) | Create or retry a profile |
 | PUT /authors/{id} | update_author(profile) | Replace profile fields with expected_revision |
 | POST /papers | import_paper(record) | Save selected metadata or sync a copy |
 | POST /papers/resolve-doi | HTTP only | Preview a missing DOI for a reference manager item as a curator |
 | GET /papers/{id} | paper(id) | Load all link states, copies and versions |
+| GET /papers/{id}/bylines | bylines(id) | Read ordered entries from every source, their UUIDs, revisions and verified person links |
+| GET /bylines/{id}/candidates | byline_candidates(entry_id) | [Compare saved profiles](p5/identity.md#compare-candidates-for-one-entry) for one active entry without changing decisions |
+| PUT /bylines/{id} | link_byline(id, author_id, expected_revision=…, evidence=…) | Assign a confirmed person to one entry or pass None to clear it (curator only) |
 | POST /papers/query | papers(**filters) | Query confirmed authors and metadata |
 | PUT /papers/{paper}/authors/{author} | set_authorship(paper, author, status, expected_revision=…, evidence=…) | Review or suggest a link |
 | GET /events/{id} | events(id) | Read paper or profile history |
@@ -215,6 +233,11 @@ records, 409 for conflicts and 400 or 422 for invalid inputs.
 | POST /papers/{id}/citations | add_citation(citing, cited, evidence=…) | Store a directed citation |
 | GET /authors/{id}/affiliations | affiliations(id) | Read a researcher's affiliations |
 | POST /authors/{id}/affiliations | add_affiliation(id, institution, start_year=…, evidence=…) | Record an institution and optional ROR, department, research_group and end_year |
+
+In a profile update, omitted ORCID and OpenAlex fields keep their values.
+An explicit JSON `null` clears an identifier unless this conflicts with a
+linked entry. The Python client expects the complete fetched profile.
+Use the paper UUID to inspect `byline.changed` decisions in its events.
 
 Citations and affiliations require evidence. Repeating identical facts is
 safe. A different fact for the same citation pair or author, institution and
@@ -252,7 +275,7 @@ and the matching `DATABASE_URL`. Install the freshly built wheel with the
 ```sh
 export SCHOLAR_TEST_DATABASE_URL="$DATABASE_URL"
 cargo build --locked --bin fridica-scholar
-cargo test --locked --lib --test knowledge --test relations --test discovery --test trajectory -- --ignored
+cargo test --locked --lib --test knowledge --test relations --test discovery --test trajectory --test evolution -- --ignored
 python3 scripts/test_backup.py
 python -m unittest discover -s tests -p test_service.py -v
 python -m unittest discover -s tests -p test_agent_service.py -v

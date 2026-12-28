@@ -114,6 +114,7 @@ function openPanel(window) {
         signal(path === "papers/resolve-doi" ? 165000 : undefined));
     let papers = [];
     let authors = [];
+    let labelsByID = new Map();
     let draft;
     let offset = 0;
     let localIDs = [];
@@ -169,6 +170,11 @@ function openPanel(window) {
         return selected.size === 1 ? authors.find(author => selected.has(author.id)) : null;
     }
 
+    function setAuthors(profiles) {
+        authors = profiles;
+        labelsByID = authorLabels(profiles);
+    }
+
     function showDetails(view = null) {
         field("detail").replaceChildren();
         field("detail").hidden = field("hide").hidden = !view;
@@ -178,15 +184,16 @@ function openPanel(window) {
     }
 
     function updateActions() {
-        field("link").disabled = field("unlink").disabled = !(papers.length && selected.size);
-        field("edit").disabled = selected.size !== 1;
+        const personal = !!session?.libraryID;
+        field("link").disabled = field("unlink").disabled = personal || !(papers.length && selected.size);
+        field("edit").disabled = personal || selected.size !== 1;
         field("results").hidden = true;
         field("other").disabled = !!(field("collection").value || field("tag").value.trim());
         if (field("other").disabled) field("other").checked = false;
         const author = checkedAuthor();
-        field("research-actions").hidden = !author;
+        field("research-actions").hidden = personal || !author;
         field("person").textContent = author
-            ? [author.name, author.orcid, author.openalex_id, author.id.slice(0, 8)].filter(Boolean).join(" · ")
+            ? authorIdentity(author)
             : "Check one author for suggestions and a timeline";
         showDetails();
     }
@@ -197,7 +204,7 @@ function openPanel(window) {
         list.replaceChildren();
         for (const author of authors) {
             const checked = selected.has(author.id);
-            const terms = [author.name, author.orcid, author.openalex_id, author.id, ...author.aliases];
+            const terms = [author.name, author.orcid, author.openalex_id, author.id, ...(author.aliases ?? [])];
             if (!checked && !terms.join(" ").toLowerCase().includes(search)) continue;
             const label = element("label", "");
             const checkbox = element("input", "");
@@ -208,8 +215,8 @@ function openPanel(window) {
                 else selected.delete(author.id);
                 updateActions();
             };
-            label.title = author.id;
-            label.append(checkbox, author.name + " · " + (author.orcid || author.openalex_id || author.id.slice(0, 8)));
+            label.title = authorIdentity(author);
+            label.append(checkbox, labelsByID.get(author.id).label);
             list.append(label);
         }
         if (!list.childElementCount) list.textContent = "No matching authors";
@@ -217,7 +224,8 @@ function openPanel(window) {
     }
 
     function labelFor(paper) {
-        const names = paper.authors.filter(a => a.status === "confirmed").map(a => a.name);
+        const names = paper.authors.filter(a => a.status === "confirmed")
+            .map(a => labelsByID.get(a.id)?.byline ?? authorIdentity(a));
         return [paper.title, paper.year, ...names].filter(Boolean).join(" · ");
     }
 
@@ -226,8 +234,8 @@ function openPanel(window) {
         field("papers").replaceChildren(...labels.map(title => element("li", title)));
         field("papers").hidden = !items.length;
         field("count").textContent = papers.length ? papers.length + " synced papers and their authors"
-            : items.length ? items.length + " selected items" : "Select regular items in Zotero to link authors.";
-        field("sync").disabled = !items.length;
+            : items.length ? items.length + " selected items" : "Select regular items in Zotero to sync.";
+        field("sync").disabled = !items.length || !!session?.readOnly;
         updateActions();
     }
 
@@ -237,7 +245,7 @@ function openPanel(window) {
             payload.title + " (" + payload.external.key + ")\n\n"
             + "Scholar has different collections or tags at the same Zotero version and time. "
             + "Replace Scholar's saved collections and tags with this Zotero copy?"
-        ), onSynced, choices);
+        ), onSynced, choices, !!session?.libraryID);
     }
 
     async function sync() {
@@ -253,7 +261,7 @@ function openPanel(window) {
     const selectedPDFs = new Set();
     let collectionBatch = false;
     function updateExportActions() {
-        field("export").disabled = !session || !selectedPDFs.size;
+        field("export").disabled = !session || session.readOnly || !selectedPDFs.size;
         field("export-local").hidden = !!session;
         field("export-local").disabled = !selectedPDFs.size;
     }
@@ -295,7 +303,8 @@ function openPanel(window) {
             const checkbox = element("input", "");
             checkbox.type = "checkbox";
             const indexed = pdf.parent.getTags().some(t => t.tag === "Indexed");
-            checkbox.checked = !(collectionBatch && indexed);
+            // A tag on another user's Zotero copy cannot confirm access here.
+            checkbox.checked = !(collectionBatch && indexed && !session?.libraryID);
             if (checkbox.checked) selectedPDFs.add(pdf);
             checkbox.onchange = () => {
                 if (checkbox.checked) selectedPDFs.add(pdf);
@@ -309,7 +318,8 @@ function openPanel(window) {
         field("pdf-export").hidden = false;
         const scope = collectionBatch ? collection.name : "Selection";
         return scope + " — " + choices.length + " matched, " + skippedCount + " skipped."
-            + (collectionBatch ? " Indexed papers start unchecked." : "")
+            + (session?.libraryID ? " Scholar checks access to each selected index after sync."
+                : collectionBatch ? " Indexed papers start unchecked." : "")
             + (scan.updated ? " Run fridica-scholar review to see the updated warnings." : "")
             + (scan.saved ? "" : " Some PDF review findings could not be saved.");
     }
@@ -317,12 +327,18 @@ function openPanel(window) {
     async function exportSelection(localOnly = false) {
         if (controller.signal.aborted || !selectedPDFs.size) return;
         if (!localOnly && !session) return "Connect to Scholar to sync parent papers before export.";
-        const choices = [...selectedPDFs];
+        let choices = [...selectedPDFs];
+        const personal = !localOnly && !!session?.libraryID;
+        const batch = collectionBatch || choices.length > 1;
+        let reuseSummary = "";
         const message = localOnly
             ? "Export local copies only? Parent metadata will not sync. Connect and use Sync selection before importing."
             : "Sync parent metadata for the checked PDFs to " + session.server
                 + ", including authors, identifiers, collections and tags?";
-        if (!window.confirm(message + "\n\nCopy " + choices.length + " PDF(s) and their Zotero keys "
+        const preview = personal
+            ? "Check for authorized indexes first. Scholar adds Indexed to matching items already ready. Copy up to "
+            : "Copy ";
+        if (!window.confirm(message + "\n\n" + preview + choices.length + " PDF(s) and their Zotero keys "
             + "to private jobs in this profile? The PDFs stay local until you run the companion. "
             + "Scholar adds Indexed after the database confirms embedding.")) return;
 
@@ -336,20 +352,32 @@ function openPanel(window) {
             try {
                 const progress = workProgress("Syncing metadata", parents.length);
                 await syncItems(parents, (count, paper) => {
-                    choices[count - 1] = bindPDFPaper(choices[count - 1], paper);
+                    choices[count - 1] = bindPDFPaper(choices[count - 1], paper, personal);
                     progress(count);
                 }, choices);
+                if (personal) {
+                    const { pending, reused, untagged } = await planLibraryPDFs(
+                        request, choices, controller.signal, workProgress("Checking indexes", choices.length)
+                    );
+                    choices = pending;
+                    if (reused) reuseSummary = "Reused the index for " + reused + " item(s). "
+                        + (untagged ? "Could not save Indexed on " + untagged + " item(s). " : "");
+                }
             }
             catch (error) {
                 throw new Error(error.message + " No PDF jobs created. Earlier metadata changes may have been saved.");
             }
         }
         if (controller.signal.aborted) return;
+        if (!choices.length) {
+            closeExport();
+            return reuseSummary + "No PDF jobs or companion run needed.";
+        }
         const folder = pdfJobsFolder();
         await IOUtils.makeDirectory(folder, { ignoreExisting: true, permissions: 0o700 });
         if (Zotero.File.pathToFile(folder).isSymlink()) throw new Error("Invalid Scholar jobs folder.");
         const { jobs, manifest } = await exportPDFs(choices, folder, controller.signal,
-            collectionBatch || choices.length > 1, workProgress("Exporting PDFs", choices.length));
+            batch, workProgress("Exporting PDFs", choices.length));
         closeExport();
         field("jobs").value = jobs.join("\n");
         field("jobs").hidden = false;
@@ -360,7 +388,7 @@ function openPanel(window) {
         }
         if (localOnly) return "Exported " + jobs.length + " local PDF job(s) without syncing metadata. "
             + "Connect and use Sync selection for the parent papers before importing.";
-        return "Synced " + parents.length + " parent item(s) and exported " + jobs.length
+        return reuseSummary + "Synced " + parents.length + " parent item(s) and exported " + jobs.length
             + " local PDF job(s). If you consent to sharing the PDF "
             + "with your Codex provider, run fridica-scholar import "
             + (manifest ? '--batch "<batch path>" ' : '"<job path>" ') + "--allow-provider.";
@@ -368,7 +396,10 @@ function openPanel(window) {
 
     async function editLinks(status) {
         const verb = status === "confirmed" ? "Link" : "Unlink";
-        if (!window.confirm(verb + " " + selected.size + " author(s) on " + papers.length + " paper(s)?")) return;
+        const people = authors.filter(author => selected.has(author.id));
+        if (people.length !== selected.size) throw new Error("Refresh authors before changing links.");
+        if (!window.confirm(verb + " " + people.length + " author(s) on " + papers.length + " paper(s)?\n\n"
+            + people.map(authorIdentity).join("\n"))) return;
         try {
             await changeLinks(request, papers, selected, status);
         }
@@ -487,7 +518,10 @@ function openPanel(window) {
             const titles = new Map(data.papers.map(paper => [paper.id, paper.title]));
             for (const person of data.collaborators) {
                 const row = element("details", "");
-                row.append(element("summary", person.name + " · " + person.id.slice(0, 8) + " · " + person.count));
+                const label = labelsByID.get(person.id)?.label ?? authorIdentity(person);
+                const heading = element("summary", label + " · " + person.count);
+                heading.title = authorIdentity(person);
+                row.append(heading);
                 for (const id of person.paper_ids) row.append(element("p", titles.get(id) || id));
                 list.append(row);
             }
@@ -561,28 +595,53 @@ function openPanel(window) {
     }
 
     function showSession() {
+        const personal = !!session?.libraryID;
+        const readOnly = !!session?.readOnly;
         field("doi-info").hidden = !session;
         field("login").hidden = !!session;
         field("session").hidden = !session;
-        field("endpoint").textContent = session?.server || "";
+        field("endpoint").textContent = personal
+            ? session.server + " · Private library" + (readOnly ? " · Read only" : "")
+            : session?.server || "";
         field("workspace").hidden = !session;
+        for (const id of ["create", "edit", "link", "unlink", "review", "timeline", "scan", "discover", "save"]) {
+            field(id).hidden = field(id).disabled = personal;
+        }
+        field("research").hidden = personal;
+        field("sync-hint").textContent = personal
+            ? "Your collection keys and tags are private. Confirmed authors come from the shared catalogue."
+            : "Author links apply to every synced paper here.";
+        field("sync").disabled = !items.length || readOnly;
+        field("choose-pdfs").disabled = field("collection-pdfs").disabled = readOnly;
         updateExportActions();
         renderAuthors();
     }
 
     async function refresh() {
-        authors = await request("GET", "authors");
+        setAuthors(await request("GET", "authors"));
         field("profile").hidden = true;
         for (const id of selected) {
             if (!authors.some(a => a.id === id)) selected.delete(id);
         }
         renderAuthors();
+        renderSelection();
     }
 
     button("connect", async () => {
         const client = connectScholar(field("server").value, field("token").value);
         field("token").value = "";
-        authors = await client.request("GET", "authors", undefined, signal());
+        const health = await client.request("GET", "health", undefined, signal());
+        if (health?.status !== "ok") throw new Error("Scholar is unavailable.");
+        if ("library_id" in health) {
+            const me = await client.request("GET", "library/me", undefined, signal());
+            if (!pdfJobUUID(health.library_id) || health.library_id !== me?.library_id
+                || typeof me.write !== "boolean") {
+                throw new Error("Scholar could not confirm your private library. Reconnect to continue.");
+            }
+            client.libraryID = me.library_id;
+            client.readOnly = !me.write;
+        }
+        setAuthors(await client.request("GET", "authors", undefined, signal()));
         if (controller.signal.aborted) return;
         session = client;
         showSession();
@@ -597,7 +656,7 @@ function openPanel(window) {
     function editProfile(author) {
         draft = author || { id: crypto.randomUUID() };
         field("profile").hidden = false;
-        field("profile-heading").textContent = author ? "Edit " + author.name : "Create author";
+        field("profile-heading").textContent = author ? "Edit " + authorIdentity(author) : "Create author";
         field("name").value = author?.name || "";
         field("orcid").value = author?.orcid || "";
         field("openalex").value = author?.openalex_id || "";
@@ -609,7 +668,7 @@ function openPanel(window) {
     button("save", async () => {
         const author = await saveAuthor(request, draft, field("name").value,
             field("orcid").value, field("aliases").value, field("openalex").value);
-        authors = [author, ...authors.filter(a => a.id !== author.id)];
+        setAuthors([author, ...authors.filter(a => a.id !== author.id)]);
         selected.add(author.id);
         field("profile").hidden = true;
         for (const paper of papers) {

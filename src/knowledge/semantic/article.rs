@@ -257,13 +257,13 @@ fn excerpts(text: &str, continued: bool) -> (&str, Option<&str>) {
     (&text[..head_end], Some(&text[tail_start..]))
 }
 
-async fn units(tx: &mut Tx<'_>, grant: &Grant, id: Uuid, rows: &[Value]) -> Result<()> {
+async fn units(tx: &mut Tx<'_>, scope: &str, id: Uuid, rows: &[Value]) -> Result<()> {
     sqlx::query(
         "INSERT INTO scholar_units (scope,parse_id,unit_id,kind,evidence,document)
         SELECT $1,$2,u.unit_id,u.kind,u.evidence,to_tsvector('simple',u.body)
         FROM jsonb_to_recordset($3) AS u(unit_id text, kind text, evidence jsonb, body text)",
     )
-    .bind(&grant.scope)
+    .bind(scope)
     .bind(id)
     .bind(sqlx::types::Json(rows))
     .execute(&mut **tx)
@@ -271,11 +271,11 @@ async fn units(tx: &mut Tx<'_>, grant: &Grant, id: Uuid, rows: &[Value]) -> Resu
     Ok(())
 }
 
-pub(super) async fn project(tx: &mut Tx<'_>, grant: &Grant, id: Uuid, doc: &Value) -> Result<()> {
+pub(super) async fn project(tx: &mut Tx<'_>, scope: &str, id: Uuid, doc: &Value) -> Result<()> {
     let paragraphs = super::super::paragraphs::paragraph_context(doc);
     units(
         tx,
-        grant,
+        scope,
         id,
         &[json!({"unit_id":"article","kind":"article","body":""})],
     )
@@ -327,7 +327,7 @@ pub(super) async fn project(tx: &mut Tx<'_>, grant: &Grant, id: Uuid, doc: &Valu
         evidence(&format!("style:{n}"), "style", None, style);
         evidence(&format!("page:{n}"), "page", None, String::new());
         for chunk in rows.chunks(128) {
-            units(tx, grant, id, chunk).await?;
+            units(tx, scope, id, chunk).await?;
         }
     }
     Ok(())

@@ -1,7 +1,7 @@
 //! Run with an isolated PostgreSQL server and a test role with CREATEDB.
 #![cfg(feature = "server")]
 
-use fridica_scholar::knowledge::{Decision, Error, Result, Status, Store};
+use fridica_scholar::knowledge::{BylineDecision, Decision, Error, Result, Status, Store};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -178,6 +178,78 @@ async fn reported_affiliations_are_attributed_per_byline_and_separate_from_histo
     assert_eq!(history.papers[0].reported_affiliations, ["Reported lab"]);
     assert!(history.papers[1].reported_affiliations.is_empty());
     assert!(history.collaborators.is_empty());
+    Ok(())
+}
+
+#[sqlx::test]
+#[ignore = "requires PostgreSQL"]
+async fn reviewed_positions_disambiguate_affiliations_without_elimination(
+    pool: PgPool,
+) -> Result<()> {
+    let store = Store::from_pool(pool);
+    let first = profile(&store, json!({"name":"A. Lee"})).await?;
+    let second = profile(
+        &store,
+        json!({"name":"A Lee","orcid":"0000-0002-1825-0097"}),
+    )
+    .await?;
+    let work = paper(
+        &store,
+        json!({
+            "title":"Shared", "doi":"10.1234/shared",
+            "contributors":[
+                {"name":"A. Lee","affiliations":["East"]},
+                {"name":"A. Lee","affiliations":["West"]}
+            ]
+        }),
+    )
+    .await?;
+    for author in [first, second] {
+        link(&store, work, author, Status::Confirmed).await?;
+    }
+    let entries = store.bylines(work).await?;
+    let decision = |id| BylineDecision {
+        author_id: Some(id),
+        expected_revision: 0,
+        evidence: "Verified position".into(),
+    };
+    store
+        .link_byline(entries[1].id, decision(first), "curator")
+        .await?;
+    assert_eq!(
+        store.trajectory(first).await?.papers[0].reported_affiliations,
+        ["West"]
+    );
+    assert!(store.trajectory(second).await?.papers[0]
+        .reported_affiliations
+        .is_empty());
+    store
+        .link_byline(entries[0].id, decision(second), "curator")
+        .await?;
+    assert_eq!(
+        store.trajectory(second).await?.papers[0].reported_affiliations,
+        ["East"]
+    );
+
+    // A different source has only one ambiguous byline. Its name alone
+    // cannot supply an affiliation to either confirmed namesake.
+    let mut copy = json!({
+        "title":"Shared","doi":"10.1234/shared",
+        "external":{"manager":"zotero","library":"local/test","key":"AB","version":1},
+        "contributors":[{"name":"A. Lee","affiliations":["North"]}]
+    });
+    assert_eq!(paper(&store, copy.clone()).await?, work);
+    assert_eq!(
+        store.trajectory(first).await?.papers[0].reported_affiliations,
+        ["West"]
+    );
+    copy["external"]["version"] = json!(2);
+    copy["contributors"][0]["orcid"] = json!("0000-0002-1825-0097");
+    assert_eq!(paper(&store, copy).await?, work);
+    assert_eq!(
+        store.trajectory(second).await?.papers[0].reported_affiliations,
+        ["East", "North"]
+    );
     Ok(())
 }
 

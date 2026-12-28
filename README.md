@@ -32,6 +32,19 @@ use `fridica-scholar import --batch "$BATCH" --allow-provider`. The plugin adds
 `fridica-scholar semantic-search` for indexed papers and `fridica-scholar search`
 for literature discovery.
 
+## Private libraries
+
+With matching builds from this checkout, [configure personal accounts](docs/p5/accounts.md).
+Each user can connect Zotero and import [RIS files](docs/p5/accounts.md#save-and-organize-papers)
+from other reference managers. Set `SCHOLAR_URL` and `SCHOLAR_LIBRARY_TOKEN`
+on the workstation. Scholar saves personal notes, tags and sources separately
+from the [shared DOI, ORCID and journal catalogue](docs/p5/catalogue.md).
+Users with explicit permission can reuse an existing article index.
+
+```sh
+fridica-scholar import-ris references.ris --stream research
+```
+
 ## Install
 
 With Python 3.10 or newer, install the published package from
@@ -161,6 +174,15 @@ Local matching runs without an external account. An optional **Search
 OpenAlex…** action retrieves recent works after confirmation. Read the
 [discovery guide](docs/discovery.md) for the Python workflow, ranking rules,
 OpenAlex configuration and upgrade instructions.
+
+With a matching service and client from this checkout, use `db.inventory()`
+to check coverage. The [P5 database curation guide](docs/p5/README.md)
+explains how to verify identities. Use `db.byline_candidates(entry_id)`
+to [compare authors who share a name](docs/p5/identity.md#compare-candidates-for-one-entry)
+without linking the paper.
+Use `db.evolution(author_id)` to follow saved citations. The
+[P6 history guide](docs/p6/README.md#try-the-local-view) shows how to
+distinguish the author's work from other papers in the graph.
 
 ## Rust and Fridica
 

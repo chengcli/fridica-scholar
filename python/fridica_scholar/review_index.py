@@ -112,7 +112,7 @@ class RepairIndex:
         if not _latest(self.folder, job, source) or not current():
             return False
         result = self.client.upload(
-            bundle, source, pdf=pdf, expected_sha256=digest, require_doi=True
+            bundle, source, pdf=pdf, expected_sha256=digest, require_doi=True, refresh=True
         )
         self.pending[job] = (str(UUID(str(result["id"]))), source)
         return True

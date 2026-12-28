@@ -26,10 +26,15 @@ pub(super) async fn check() -> Result<String> {
         "SCHOLAR_URL must use HTTPS or loopback HTTP without credentials, query or fragment"
     );
     url.set_path(&format!("{}/v1/health", url.path().trim_end_matches('/')));
-    let token = env::var("SCHOLAR_TOKEN").unwrap_or_default();
+    let token = env::var("SCHOLAR_LIBRARY_TOKEN")
+        .or_else(|error| match error {
+            env::VarError::NotPresent => env::var("SCHOLAR_TOKEN"),
+            _ => Err(error),
+        })
+        .unwrap_or_default();
     ensure!(
         !token.is_empty() && token.bytes().all(|c| c.is_ascii_graphic()),
-        "set SCHOLAR_TOKEN to a valid access token"
+        "set SCHOLAR_TOKEN or SCHOLAR_LIBRARY_TOKEN to a valid access token"
     );
 
     // Never print request URLs, redirect targets or arbitrary server responses.

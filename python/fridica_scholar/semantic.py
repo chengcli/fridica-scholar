@@ -41,6 +41,8 @@ from .library import Library, LibraryError
 
 COMMANDS = {
     "import": "Parse, upload and track a Zotero job or an exported batch",
+    "import-ris": "Save an RIS export to a private library with SCHOLAR_LIBRARY_TOKEN",
+    "import-pdf": "Offer a matched PDF from another reference manager to a private library",
     "review": "Rebuild the private Zotero review report or start an interactive local review",
     "check-zotero": "Check a local Zotero export without uploading",
     "parse": "Extract, repair and independently audit a local PDF with Codex or Claude Code CLI",
@@ -50,7 +52,7 @@ COMMANDS = {
     "cleanup": "Remove an indexed Zotero job's local parse and exported PDF copy",
     "delete": "Delete an article by parse UUID",
     "worker": "Poll for embedding work with SCHOLAR_WORKER_TOKEN",
-    "semantic-search": "Search indexed articles with SCHOLAR_CONTENT_TOKEN",
+    "semantic-search": "Search indexed articles with SCHOLAR_LIBRARY_TOKEN or a content token",
 }
 
 # Keep provider errors out of logs and allow retrieval when local inference fails.
@@ -114,6 +116,12 @@ def _source(value):
     return value
 
 
+def _portable(binding):
+    return {
+        k: v for k, v in binding.items() if k not in ("client_version", "doi_origin", "arxiv_doi")
+    }
+
+
 def _batches(vectors):
     # Library._request sends json.dumps with default separators and ASCII escaping.
     batch = []
@@ -150,6 +158,18 @@ def _managed_job(job):
     return job
 
 
+def _remove_export(pdf, revision):
+    if revision is not None:
+        current = pdf.lstat()
+        if (
+            not os.path.samestat(revision, current)
+            or current.st_nlink != 1
+            or current.st_mtime_ns != revision.st_mtime_ns
+        ):
+            raise ValueError("Exported PDF changed during cleanup")
+        pdf.unlink()
+
+
 def _cleanup_indexed(job, source, status):
     """Remove only the verified job outputs and the private PDF copy."""
     _managed_job(job)
@@ -180,15 +200,7 @@ def _cleanup_indexed(job, source, status):
     for directory in (bundle / "out/pages", bundle / "out", bundle):
         if directory.is_dir() and not any(directory.iterdir()):
             directory.rmdir()
-    if revision is not None:
-        current = pdf.lstat()
-        if (
-            not os.path.samestat(revision, current)
-            or current.st_nlink != 1
-            or current.st_mtime_ns != revision.st_mtime_ns
-        ):
-            raise ValueError("Exported PDF changed during cleanup")
-        pdf.unlink()
+    _remove_export(pdf, revision)
 
 
 def _model(value, loader, **options):
@@ -199,15 +211,106 @@ def _model(value, loader, **options):
 
 
 class SemanticLibrary(Library):
-    """Use a dedicated content or worker token. Never inherit SCHOLAR_TOKEN."""
+    """Use an account, dedicated content or worker token. Never inherit SCHOLAR_TOKEN."""
 
-    def __init__(self, url=None, token=None, *, worker=False, timeout=30):
-        name = "SCHOLAR_WORKER_TOKEN" if worker else "SCHOLAR_CONTENT_TOKEN"
+    def __init__(
+        self, url=None, token=None, *, worker=False, private=None, profile_id=None, timeout=30
+    ):
+        if private is None:
+            private = not worker and token is None and "SCHOLAR_LIBRARY_TOKEN" in os.environ
+        if worker and private:
+            raise ValueError("Workers require a separate credential")
+        self.private = private
+        self.profile_id = None
+        self._content = "content"
+        if private:
+            name = "SCHOLAR_LIBRARY_TOKEN"
+            self._content = "library/content"
+            self.profile_id = (
+                profile_id if profile_id is not None else os.getenv("SCHOLAR_EMBEDDING_PROFILE_ID")
+            )
+            if self.profile_id is not None and not re.fullmatch("[0-9a-f]{64}", self.profile_id):
+                raise ValueError("Invalid embedding profile ID")
+        else:
+            name = "SCHOLAR_WORKER_TOKEN" if worker else "SCHOLAR_CONTENT_TOKEN"
         if token is None:
             token = os.getenv(name)
         if not token or not all("!" <= ch <= "~" for ch in token):
             raise ValueError(f"Set {name} or supply an explicit token")
         super().__init__(url, token, timeout=timeout)
+
+    def plan(self, source, *, source_sha256=None, lease=None, refresh=False):
+        """Preview without a digest, reserve with a digest, renew with the same lease."""
+        if not self.private:
+            raise ValueError("Use a private library account to request a parse reservation")
+        binding = _portable(_source(source))
+        body = {"source": binding}
+        if source_sha256 is not None:
+            body["source_sha256"] = source_sha256
+        if lease is not None:
+            body["lease"] = str(UUID(lease))
+        if refresh:
+            body["refresh"] = True
+        if self.profile_id:
+            body["profile_id"] = self.profile_id
+        plan = self._request("POST", f"{self._content}/plan", body)
+        state = plan.get("status") if isinstance(plan, dict) else None
+        if (
+            state not in ("parse", "wait", "embedding", "ready")
+            or any(k in binding and plan.get(k) != binding[k] for k in ("paper_id", "doi"))
+            or (state == "ready" and not re.fullmatch("[0-9a-f]{64}", plan.get("profile_id") or ""))
+            or (state == "ready" and self.profile_id and plan.get("profile_id") != self.profile_id)
+            or (lease is not None and plan.get("lease") != lease)
+        ):
+            raise ValueError("Unexpected processing plan. Recheck the source and library.")
+        if state == "parse" and source_sha256:
+            UUID(str(plan.get("lease")))
+        if state in ("embedding", "ready"):
+            UUID(str(plan.get("parse_id")))
+        return plan
+
+    @contextmanager
+    def _renew_lease(self, source, digest, lease):
+        """Maintain the reservation while a local parser owns this PDF."""
+        stop = Event()
+
+        def renew():
+            while not stop.wait(30):
+                self.plan(source, source_sha256=digest, lease=lease)
+
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="lease") as executor:
+            future = executor.submit(renew)
+            try:
+                yield
+            finally:
+                stop.set()
+            future.result()
+
+    def import_pdf(self, pdf, bundle, source, *, allow_provider=False, refresh=False):
+        """Offer a manager-verified file. Return the processing state without waiting for a GPU.
+
+        The adapter supplies a saved source key, file revision, private entry ID and
+        canonical DOI. Explicit file paths stay local and remain under caller ownership.
+        """
+        source = _source(source)
+        if source["manager"] == "zotero":
+            raise ValueError("Use fridica-scholar import with the Zotero job")
+        if not {"paper_id", "doi"} <= source.keys():
+            raise ValueError("Supply the saved entry UUID and DOI with the matched file")
+        preview = self.plan(source, refresh=refresh)
+        if preview["status"] != "parse":
+            return preview
+        if not os.path.lexists(bundle) and not allow_provider:
+            raise ValueError("Authorize PDF processing with --allow-provider")
+        digest = hashlib.sha256(_read(Path(pdf), _MAX_BYTES)).hexdigest()
+        plan = self.plan(source, source_sha256=digest, refresh=refresh)
+        if plan["status"] != "parse":
+            return plan
+        if not os.path.lexists(bundle):
+            with self._renew_lease(source, digest, plan["lease"]):
+                parse_pdf(pdf, bundle, allow_provider=allow_provider, expected_sha256=digest)
+        self.upload(bundle, source, pdf=pdf, expected_sha256=digest, lease=plan["lease"])
+        return self.plan(source)
 
     def upload(
         self,
@@ -218,12 +321,15 @@ class SemanticLibrary(Library):
         check_zotero=None,
         expected_sha256=None,
         require_doi=False,
+        lease=None,
+        refresh=False,
     ) -> dict:
         """Check desktop revisions when present. Only send the portable source binding."""
         binding = _source(source)
         if check_zotero is None:
             check_zotero = (
-                ("client_version" in binding or require_doi)
+                binding["manager"] == "zotero"
+                and ("client_version" in binding or require_doi)
                 and not binding["library"].startswith("local/")
             )
         with tempfile.TemporaryDirectory(prefix="scholar-upload-") as tmp:
@@ -235,28 +341,38 @@ class SemanticLibrary(Library):
                 zotero.check_source(
                     binding, pdf, expected_sha256=doc["source_sha256"], require_doi=require_doi
                 )
-            portable = {
-                k: v
-                for k, v in binding.items()
-                if k not in ("client_version", "doi_origin", "arxiv_doi")
+            proposal = {
+                "source": _portable(binding),
+                "source_sha256": doc["source_sha256"],
+                "receipt": json.loads((root / "receipt.json").read_bytes()),
             }
-            upload = self._request(
-                "POST",
-                "content/uploads",
-                {
-                    "source": portable,
-                    "source_sha256": doc["source_sha256"],
-                    "receipt": json.loads((root / "receipt.json").read_bytes()),
-                },
-            )
+            if self.private:
+                plan = self.plan(
+                    binding, source_sha256=doc["source_sha256"], lease=lease, refresh=refresh
+                )
+                if plan["status"] in ("embedding", "ready"):
+                    return {
+                        "id": plan["parse_id"],
+                        "ready": True,
+                        "reused": True,
+                        "status": plan["status"],
+                    }
+                if plan["status"] != "parse":
+                    raise ValueError("Another companion is processing this article. Retry later.")
+                proposal["lease"] = lease = plan["lease"]
+            renewed_at = time.monotonic()
+            upload = self._request("POST", f"{self._content}/uploads", proposal)
             if upload["ready"]:
                 return upload
-            prefix = f"content/uploads/{UUID(upload['id'])}"
+            prefix = f"{self._content}/uploads/{UUID(upload['id'])}"
             chunk = 512 * 1024
             for page in range(doc["page_count"] + 1):
                 path = root / "out" / (f"pages/{page:04d}.png" if page else "document.json")
                 with path.open("rb") as stream:
                     for part, raw in enumerate(iter(lambda: stream.read(chunk), b"")):
+                        if lease and time.monotonic() - renewed_at > 30:
+                            self.plan(binding, source_sha256=doc["source_sha256"], lease=lease)
+                            renewed_at = time.monotonic()
                         self._request(
                             "PUT",
                             f"{prefix}/{page}/{part}",
@@ -265,6 +381,12 @@ class SemanticLibrary(Library):
                             },
                         )
             return self._request("POST", prefix + "/finish", {})
+
+    def _status(self, parse_id):
+        path = f"{self._content}/articles/{UUID(parse_id)}/status"
+        if self.profile_id:
+            path += "?profile_id=" + self.profile_id
+        return self._request("GET", path)
 
     def cleanup(self, job, parse_id: str, *, wait=0, cancel=None) -> dict:
         """Delete the local parse and exported copy only after confirmed indexing."""
@@ -275,7 +397,7 @@ class SemanticLibrary(Library):
         parse_id = str(UUID(parse_id))
         deadline = time.monotonic() + wait
         while True:
-            status = self._request("GET", f"content/articles/{parse_id}/status")
+            status = self._status(parse_id)
             if (
                 not isinstance(status, dict)
                 or status.get("parse_id") != parse_id
@@ -284,9 +406,11 @@ class SemanticLibrary(Library):
                     for key in ("manager", "library", "key", "attachment_key")
                 )
                 or type(status.get("embedding_ready")) is not bool
+                or (self.profile_id and status.get("profile_id") != self.profile_id)
                 or type(status.get("embedding_eligible", True)) is not bool
                 or ("paper_id" in source and status.get("paper_id") != source["paper_id"])
                 or ("doi" in source and status.get("doi") != source["doi"])
+                or (self.private and source["version"] != status.get("version"))
             ):
                 raise ValueError("Unexpected Scholar embedding status. Local bundle retained.")
             identity = {k: status[k] for k in ("parse_id", "paper_id", "doi") if k in status}
@@ -312,6 +436,8 @@ class SemanticLibrary(Library):
                 time.sleep(min(5, remaining))
 
     def delete(self, parse_id: str) -> dict:
+        if self.private:
+            raise ValueError("Use remove_paper with your private entry UUID to remove an article")
         return self._request("DELETE", f"content/articles/{UUID(parse_id)}")
 
     def _artifact(self, prefix, page):
@@ -345,7 +471,7 @@ class SemanticLibrary(Library):
             for region in paper["evidence"][:7]:
                 key = UUID(region["parse_id"]), region["page"]
                 if key != previous:
-                    png = self._artifact(f"content/articles/{key[0]}", key[1])
+                    png = self._artifact(f"{self._content}/articles/{key[0]}", key[1])
                     previous = key
                 image = (
                     crop_block(png, region, region)
@@ -420,7 +546,8 @@ class SemanticLibrary(Library):
                 vector = None
             else:
                 body.update(profile=profile, vector=vector)
-        response = self._request("POST", "search/semantic", body)
+        path = f"{self._content}/search" if self.private else "search/semantic"
+        response = self._request("POST", path, body)
         if "vector" not in body:
             response["fallback"] = "encoder_unavailable"
         response["reranked"] = False
@@ -494,12 +621,65 @@ def _check_parse_source(args, job, source, digest):
         raise ValueError(
             f"Use --allow-provider to permit {article.provider_label()} to process the PDF"
         )
+    _check_pdf(job, source, digest)
+
+
+def _check_pdf(job, source, digest):
     if not source["library"].startswith("local/"):
         with zotero.record_pdf_warning(_managed_job(job)):
             zotero.check_source(source, job / "input.pdf", expected_sha256=digest, require_doi=True)
 
 
-def _upload_bundle(client, job, source, digest):
+def _preflight(client, args, job, source, digest):
+    # Avoid occupying a server slot when the user has not authorized extraction.
+    _check_pdf(job, source, digest)
+    can_supply = args.allow_provider or os.path.lexists(job / "bundle")
+    plan = client.plan(source, source_sha256=digest if can_supply else None)
+    if plan["status"] == "parse" and not can_supply:
+        raise ValueError(
+            f"Use --allow-provider to permit {article.provider_label()} to process the PDF"
+        )
+    return plan
+
+
+def _follow(client, job, source, digest, plan, deadline, cancel):
+    """Wait for another companion or for the GPU without acquiring a new lease."""
+    while plan["status"] != "ready":
+        remaining = deadline - time.monotonic()
+        if plan["status"] == "parse" or remaining <= 0 or cancel.wait(min(5, remaining)):
+            return {"status": "pending", "local_parse_removed": False}
+        plan = client.plan(source)
+
+    parse_id = plan["parse_id"]
+    result = {
+        "status": "indexed",
+        "parse_id": parse_id,
+        "paper_id": plan["paper_id"],
+        "doi": plan["doi"],
+        "local_parse_removed": False,
+        "reused": True,
+    }
+    if source != _source(_managed_job(job) / "source.json"):
+        raise ValueError("Zotero job changed while waiting for the article")
+    pdf, bundle = job / "input.pdf", job / "bundle"
+    revision = pdf.lstat()
+    if hashlib.sha256(_read(pdf, _MAX_BYTES)).hexdigest() != digest:
+        raise ValueError("Exported PDF changed while waiting for the article")
+    if os.path.lexists(bundle):
+        # A previous upload might have finished just before the client stopped.
+        # Only its own receipt may authorize removing the bundle.
+        status = client._status(parse_id)
+        if all(
+            status.get(k) == source[k] for k in ("manager", "library", "key", "attachment_key")
+        ) and (status.get("source_sha256") == digest):
+            return client.cleanup(job, parse_id)
+    zotero.notify_indexed(job, source, digest, parse_id=parse_id, reused=True)
+    if not os.path.lexists(bundle):
+        _remove_export(pdf, revision)
+    return result
+
+
+def _upload_bundle(client, job, source, digest, lease=None):
     # A concurrent parse or an indexing wait can take minutes. Check the binding
     # again immediately before uploading, including when reusing a local bundle.
     _managed_job(job)
@@ -507,7 +687,12 @@ def _upload_bundle(client, job, source, digest):
         raise ValueError("Zotero job changed during parsing")
     with zotero.record_pdf_warning(job):
         result = client.upload(
-            job / "bundle", source, pdf=job / "input.pdf", expected_sha256=digest, require_doi=True
+            job / "bundle",
+            source,
+            pdf=job / "input.pdf",
+            expected_sha256=digest,
+            require_doi=True,
+            lease=lease,
         )
     print(f"Uploaded parse {result['id']}. Checking indexing status.", file=sys.stderr, flush=True)
     return result
@@ -520,15 +705,24 @@ def _upload_job(client, args, job):
     source = _source(job / "source.json")
     if source["manager"] != "zotero":
         raise ValueError("Expected a Zotero export")
+    digest, lease = None, None
+    if client.private:
+        digest = hashlib.sha256(_read(job / "input.pdf", _MAX_BYTES)).hexdigest()
+        plan = _preflight(client, args, job, source, digest)
+        if plan["status"] != "parse":
+            return _follow(client, job, source, digest, plan, time.monotonic() + args.wait, Event())
+        lease = plan["lease"]
     if not os.path.lexists(job / "bundle"):
-        _check_parse_source(args, job, source, None)
-        parse_pdf(
-            job / "input.pdf",
-            job / "bundle",
-            allow_provider=args.allow_provider,
-            expected_sha256=None,
-        )
-    return _upload_bundle(client, job, source, None)
+        if not client.private:
+            _check_parse_source(args, job, source, digest)
+        with client._renew_lease(source, digest, lease) if lease else nullcontext():
+            parse_pdf(
+                job / "input.pdf",
+                job / "bundle",
+                allow_provider=args.allow_provider,
+                expected_sha256=digest,
+            )
+    return _upload_bundle(client, job, source, digest, lease)
 
 
 def _indexed_receipt(job):
@@ -557,7 +751,11 @@ def _batch_item(args, job, entry):
     if saved:
         if saved["source_sha256"] != entry["sha256"]:
             raise ValueError("Invalid indexing receipt for this batch")
-        if args.dry_run or not (os.path.lexists(pdf) or os.path.lexists(bundle)):
+        if (
+            args.dry_run
+            or saved.get("reused")
+            or not (os.path.lexists(pdf) or os.path.lexists(bundle))
+        ):
             return {"status": "skipped", "parse_id": saved["parse_id"]}
         # Completion is recorded before any unlink. Resume only the verified cleanup.
         return {"status": "queued", "parse_id": saved["parse_id"]}
@@ -640,30 +838,43 @@ def _import_batch(args):
     rows = []
     parsing = {}
     pending = {}
+    followers = {}
     cancel = Event()
     halted = []
     streak = 0
 
-    def collect_indexed():
-        done, _ = wait(pending, return_when=FIRST_COMPLETED)
+    def collect_indexed(queue=pending):
+        done, _ = wait(queue, return_when=FIRST_COMPLETED)
         for future in done:
-            job, row = pending.pop(future)
+            job, row = queue.pop(future)
             with _batch_errors(row):
                 result = future.result()
-                row.update({k: result[k] for k in ("paper_id", "doi", "reason") if k in result})
+                row.update(
+                    {
+                        k: result[k]
+                        for k in ("paper_id", "parse_id", "doi", "reason", "reused")
+                        if k in result
+                    }
+                )
                 row["status"] = result.get(
                     "status", "indexed" if result["local_parse_removed"] else "pending"
                 )
             dashboard.result(job, row)
 
-    def submit_indexing(job, entry, row, doc=None):
+    def follow(job, entry, deadline):
+        if cancel.is_set():
+            return {"status": "pending", "local_parse_removed": False}
+        source = entry["source"]
+        return _follow(client, job, source, entry["sha256"], client.plan(source), deadline, cancel)
+
+    def submit_indexing(job, entry, row, doc=None, lease=None):
         if len(pending) == _INDEXING_SLOTS:
             if doc is not None:
                 dashboard.update(job, "parsed", doc)
             collect_indexed()
         if row["status"] != "queued":
             dashboard.update(job, "uploading", doc)
-            upload = _upload_bundle(client, job, entry["source"], entry["sha256"])
+            upload = _upload_bundle(client, job, entry["source"], entry["sha256"], lease)
             row.update(status="queued", parse_id=upload["id"])
         dashboard.update(job, "indexing")
         future = indexing.submit(
@@ -674,22 +885,27 @@ def _import_batch(args):
     def collect_parsed():
         # Retire completed indexing checks even while a long parse is running.
         while True:
-            done, _ = wait((*parsing, *pending), return_when=FIRST_COMPLETED)
+            done, _ = wait((*parsing, *pending, *followers), return_when=FIRST_COMPLETED)
+            if done & followers.keys():
+                collect_indexed(followers)
             if done & pending.keys():
                 collect_indexed()
             if done & parsing.keys():
                 break
         nonlocal streak
         for future in done & parsing.keys():
-            job, entry, row, stage, workspace = parsing.pop(future)
+            job, entry, row, stage, workspace, lease = parsing.pop(future)
             problem = future.exception()
             streak = streak + 1 if isinstance(problem, article.ProviderFailure) else 0
             with _batch_errors(row):
                 try:
                     doc = stage.publish(future.result())
+                    if lease and len(pending) == _INDEXING_SLOTS:
+                        dashboard.update(job, "parsed", doc)
+                        collect_indexed()
                 finally:
                     workspace.close()
-                submit_indexing(job, entry, row, doc)
+                submit_indexing(job, entry, row, doc, lease)
             if isinstance(problem, article.ProviderUnavailable):
                 halt(str(problem))
             elif streak == _OUTAGE_STREAK:
@@ -706,7 +922,8 @@ def _import_batch(args):
 
     # Parser threads run the agent CLI and check its JSON and PNG evidence. All PyMuPDF
     # inspection, publication and upload validation stay on the calling thread.
-    # On interruption both pools must exit before their workspaces disappear.
+    # A waiting subscriber can depend on another job in this batch. Keep
+    # the upload and parser pools free to finish that job.
     with (
         progress.track(args.batch, jobs, enabled=not args.dry_run) as dashboard,
         nullcontext() if args.dry_run else _refresh_review(args.batch.parent),
@@ -714,9 +931,12 @@ def _import_batch(args):
         ExitStack() as workspaces,
         ThreadPoolExecutor(max_workers=_PARSER_SLOTS, thread_name_prefix="parse") as parsers,
         ThreadPoolExecutor(max_workers=_INDEXING_SLOTS, thread_name_prefix="index") as indexing,
+        ThreadPoolExecutor(max_workers=_INDEXING_SLOTS, thread_name_prefix="follow") as tracking,
     ):
         try:
             for index, (job, entry) in enumerate(jobs.items(), 1):
+                if any(f.done() for f in followers):
+                    collect_indexed(followers)
                 if len(parsing) == _PARSER_SLOTS and not halted:
                     collect_parsed()
                 row = {"job": job.name, "key": entry["source"]["key"]}
@@ -727,9 +947,29 @@ def _import_batch(args):
                     if row["status"] == "parse" and halted:
                         # Saved parses still upload. Only new extractions wait for the next run.
                         raise article.ProviderUnavailable(halted[0])
+                    lease = None
+                    if client and client.private and row["status"] in ("parse", "upload"):
+                        if row["status"] == "upload" and len(pending) == _INDEXING_SLOTS:
+                            collect_indexed()
+                        plan = _preflight(client, args, job, entry["source"], entry["sha256"])
+                        if plan["status"] != "parse":
+                            dashboard.update(job, "indexing")
+                            row["status"] = "queued"
+                            future = tracking.submit(
+                                follow, job, entry, time.monotonic() + args.wait
+                            )
+                            followers[future] = job, row
+                            continue
+                        lease = plan["lease"]
+                    if client and client.private and row["status"] == "skipped":
+                        # An Indexed receipt alone cannot prove a current content grant.
+                        plan = client.plan(entry["source"])
+                        if plan["status"] != "ready":
+                            row.update(status="pending", reason="check_source_or_grant")
                     if row["status"] == "parse":
                         dashboard.update(job, "parsing")
-                        _check_parse_source(args, job, entry["source"], entry["sha256"])
+                        if not lease:
+                            _check_parse_source(args, job, entry["source"], entry["sha256"])
                         workspace = workspaces.enter_context(ExitStack())
                         stage = workspace.enter_context(
                             article._stage_pdf(
@@ -739,16 +979,22 @@ def _import_batch(args):
                                 expected_sha256=entry["sha256"],
                             )
                         )
+                        if lease:
+                            workspace.enter_context(
+                                client._renew_lease(entry["source"], entry["sha256"], lease)
+                            )
                         future = parsers.submit(
                             article._run_provider, stage.job, article._PARSE_TIMEOUT, cancel=cancel
                         )
-                        parsing[future] = job, entry, row, stage, workspace
+                        parsing[future] = job, entry, row, stage, workspace, lease
                     elif row["status"] in ("upload", "queued"):
-                        submit_indexing(job, entry, row)
+                        submit_indexing(job, entry, row, lease=lease)
                 if row.get("reason") != _UNAVAILABLE:
                     dashboard.result(job, row)
             while parsing:
                 collect_parsed()
+            while followers:
+                collect_indexed(followers)
             while pending:
                 collect_indexed()
         finally:
@@ -772,13 +1018,28 @@ def _import_batch(args):
 
 
 def _run(args):
+    if args.command == "import-pdf":
+        return SemanticLibrary(private=True).import_pdf(
+            args.pdf,
+            args.bundle,
+            args.source,
+            allow_provider=args.allow_provider,
+            refresh=args.refresh,
+        )
+    if args.command == "import-ris":
+        saved = Library().import_ris(
+            args.file, stream=args.stream, version=args.version, lookup_doi=not args.no_doi_lookup
+        )
+        return {"saved": len(saved), "entries": [row["id"] for row in saved]}
     if args.command == "review":
         if args.serve:
             from .review_app import serve
 
             return serve(
-                review.jobs_folder(args.folder), _review_job,
-                allow_provider=args.allow_provider, auto_retry=args.auto_retry,
+                review.jobs_folder(args.folder),
+                _review_job,
+                allow_provider=args.allow_provider,
+                auto_retry=args.auto_retry,
                 index_repairs=args.index_repairs,
             )
         if args.prune:
@@ -808,7 +1069,8 @@ def _run(args):
         job = _managed_job(args.job or zotero.pending_job())
         with _refresh_review(job.parent):
             result = _upload_job(client, args, job)
-            result.update(client.cleanup(job, result["id"], wait=args.wait))
+            if "id" in result:
+                result.update(client.cleanup(job, result["id"], wait=args.wait))
             return result
     if args.command == "upload":
         if args.cleanup_after_embedding:
@@ -825,6 +1087,19 @@ def _run(args):
                 args.bundle, args.source, pdf=args.pdf, check_zotero=args.check_zotero
             )
             if args.cleanup_after_embedding:
+                if result.get("reused"):
+                    source = _source(args.source)
+                    digest = hashlib.sha256(_read(args.pdf, _MAX_BYTES)).hexdigest()
+                    completion = _follow(
+                        client,
+                        job,
+                        source,
+                        digest,
+                        client.plan(source),
+                        time.monotonic() + 900,
+                        Event(),
+                    )
+                    return {**result, **completion}
                 print(
                     f"Uploaded parse {result['id']}. Waiting for embedding completion.",
                     file=sys.stderr,
@@ -878,22 +1153,41 @@ def main(argv=None) -> int:
         "--serve", action="store_true", help="Start a private interactive review on this computer"
     )
     sub["review"].add_argument(
-        "--auto-retry", action="store_true",
+        "--auto-retry",
+        action="store_true",
         help="Run automatic recovery for pending PDFs with --serve --allow-provider",
     )
     sub["review"].add_argument(
-        "--index-repairs", type=Path, metavar="BATCH", action="append",
+        "--index-repairs",
+        type=Path,
+        metavar="BATCH",
+        action="append",
         help="With --serve, upload complete repairs matching this Zotero batch and check "
         "embedding status. Repeat the option to name several batches",
     )
     sub["review"].add_argument(
-        "--prune", action="store_true",
+        "--prune",
+        action="store_true",
         help="Remove review copies that a newer parse of the same PDF has replaced",
     )
     sub["review"].add_argument(
         "--dry-run", action="store_true", help="With --prune, report what would be removed"
     )
     ingest = sub["import"]
+    ris = sub["import-ris"]
+    ris.add_argument("file", type=Path)
+    ris.add_argument("--stream", required=True, help="Stable name for this series of exports")
+    ris.add_argument("--version", type=int, default=1, help="Increase when the export changes")
+    ris.add_argument(
+        "--no-doi-lookup",
+        action="store_true",
+        help="Skip external citation lookups for missing DOIs",
+    )
+    matched = sub["import-pdf"]
+    matched.add_argument("pdf", type=Path)
+    matched.add_argument("bundle", type=Path, help="Local directory for the extraction")
+    matched.add_argument("--source", type=Path, required=True, help="Matched source JSON")
+    matched.add_argument("--refresh", action="store_true", help="Request a replacement parse")
     target = ingest.add_mutually_exclusive_group()
     target.add_argument("job", type=Path, nargs="?", help="Defaults to the only pending Zotero job")
     target.add_argument(
@@ -919,7 +1213,7 @@ def main(argv=None) -> int:
         action="store_true",
         help="Retry directly from section screenshots, then audit the whole article",
     )
-    for command in (sub["parse"], sub["repair"], ingest, sub["review"]):
+    for command in (sub["parse"], sub["repair"], ingest, matched, sub["review"]):
         command.add_argument(
             "--allow-provider",
             action="store_true",

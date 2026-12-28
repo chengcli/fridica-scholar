@@ -1,11 +1,11 @@
 //! All routes, including health and history, require a bearer credential.
 use super::{
-    Affiliation, AffiliationInput, Author, AuthorInput, AuthorUpdate, Citation, CitationInput,
-    Decision, Discovery, DiscoveryReport, Error, Filter, Link, Paper, PaperInput, Result, Status,
-    Store,
+    Affiliation, AffiliationInput, Author, AuthorInput, AuthorUpdate, BylineDecision, BylineEntry,
+    Citation, CitationInput, Decision, Discovery, DiscoveryReport, Error, EvolutionFilter, Filter,
+    Link, Paper, PaperInput, Result, Status, Store,
 };
 use axum::{
-    extract::{DefaultBodyLimit, Extension, Path, Request, State},
+    extract::{DefaultBodyLimit, Extension, Path, Query, Request, State},
     http::{header, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -45,6 +45,7 @@ pub struct Access {
     curator: Arc<str>,
     agent: Option<Arc<str>>,
     grants: super::semantic::Grants,
+    accounts: super::libraries::Accounts,
 }
 
 impl Access {
@@ -63,12 +64,24 @@ impl Access {
             curator: curator.into(),
             agent: agent.map(Into::into),
             grants: Default::default(),
+            accounts: Default::default(),
         })
+    }
+
+    /// Provision one stable personal library per configured account.
+    pub async fn with_accounts(mut self, db: &Store, config: &str) -> Result<Self> {
+        self.accounts = super::libraries::provision(db, config, |token| {
+            self.identify(token).is_some() || super::semantic::reserved(&self.grants, token)
+        })
+        .await?;
+        Ok(self)
     }
 
     /// Enable separate, library-scoped bearer credentials for article routes.
     pub fn with_content_grants(mut self, config: &str) -> Result<Self> {
-        self.grants = super::semantic::grants(config, |token| self.identify(token).is_some())?;
+        self.grants = super::semantic::grants(config, |token| {
+            self.identify(token).is_some() || self.accounts.identify(token).is_some()
+        })?;
         Ok(self)
     }
 
@@ -201,6 +214,18 @@ async fn discover(
     db.discover(author, request).await.map(Json)
 }
 
+async fn link_byline(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Path(entry): Path<Uuid>,
+    Json(decision): Json<BylineDecision>,
+) -> Result<Json<BylineEntry>> {
+    role.curator()?;
+    db.link_byline(entry, decision, role.actor())
+        .await
+        .map(Json)
+}
+
 async fn decide(
     State(db): State<Store>,
     Extension(role): Extension<Role>,
@@ -217,10 +242,29 @@ async fn decide(
 
 pub fn router(db: Store, access: Access) -> Router {
     let content = super::semantic::router(db.clone(), access.grants.clone());
-    Router::new()
+    let accounts = access.accounts.clone();
+    let personal = super::libraries::router(db.clone());
+    let trusted = Router::new()
+        .route(
+            "/v1/catalogue/articles",
+            post(
+                |State(db): State<Store>,
+                 Extension(role): Extension<Role>,
+                 Json(input): Json<super::ArticleInput>| async move {
+                    role.curator()?;
+                    db.curate_article(input, role.actor()).await.map(Json)
+                },
+            ),
+        )
+        .route("/v1/catalogue/lookup", post(super::libraries::lookup))
+        .route("/v1/catalogue/query", post(super::libraries::browse))
         .route(
             "/v1/health",
             get(|State(db): State<Store>| async move { db.health().await.map(Json) }),
+        )
+        .route(
+            "/v1/inventory",
+            get(|State(db): State<Store>| async move { db.inventory().await.map(Json) }),
         )
         .route(
             "/v1/authors",
@@ -240,6 +284,16 @@ pub fn router(db: Store, access: Access) -> Router {
             get(|State(db): State<Store>, Path(id): Path<Uuid>| async move {
                 db.trajectory(id).await.map(Json)
             }),
+        )
+        .route(
+            "/v1/authors/{id}/evolution",
+            get(
+                |State(db): State<Store>,
+                 Path(id): Path<Uuid>,
+                 Query(filter): Query<EvolutionFilter>| async move {
+                    db.evolution(id, filter).await.map(Json)
+                },
+            ),
         )
         .route(
             "/v1/authors/{id}/affiliations",
@@ -271,6 +325,19 @@ pub fn router(db: Store, access: Access) -> Router {
         )
         .route("/v1/papers/{paper}/authors/{author}", put(decide))
         .route(
+            "/v1/papers/{id}/bylines",
+            get(|State(db): State<Store>, Path(id): Path<Uuid>| async move {
+                db.bylines(id).await.map(Json)
+            }),
+        )
+        .route("/v1/bylines/{id}", put(link_byline))
+        .route(
+            "/v1/bylines/{id}/candidates",
+            get(|State(db): State<Store>, Path(id): Path<Uuid>| async move {
+                db.byline_candidates(id).await.map(Json)
+            }),
+        )
+        .route(
             "/v1/events/{id}",
             get(|State(db): State<Store>, Path(id): Path<Uuid>| async move {
                 db.history(id).await.map(Json)
@@ -279,7 +346,8 @@ pub fn router(db: Store, access: Access) -> Router {
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(middleware::from_fn_with_state(access, authenticate))
         .with_state(db)
-        .merge(content)
+        .merge(content);
+    super::libraries::dispatch(accounts, personal, trusted)
 }
 
 /// Run the authenticated API and a crash-safe metadata indexing worker.

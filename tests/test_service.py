@@ -40,7 +40,7 @@ class ServiceFixture(unittest.TestCase):
         self.addCleanup(subprocess.run, ["dropdb", "-w", name], check=True)
 
     @contextmanager
-    def server(self, grants=(), *, runtime_url=None):
+    def server(self, grants=(), *, runtime_url=None, accounts=()):
         env = dict(
             os.environ,
             SCHOLAR_DATABASE_URL=runtime_url or self.database,
@@ -49,6 +49,9 @@ class ServiceFixture(unittest.TestCase):
         )
         # Never send fixtures to an external service or consume a personal key.
         env.pop("SCHOLAR_OPENALEX_API_KEY", None)
+        env.pop("SCHOLAR_ACCOUNTS", None)
+        if accounts:
+            env["SCHOLAR_ACCOUNTS"] = json.dumps(accounts)
         env.pop("SCHOLAR_CONTENT_GRANTS", None)
         if grants:
             env["SCHOLAR_CONTENT_GRANTS"] = json.dumps(grants)
@@ -138,6 +141,329 @@ class ServiceFixture(unittest.TestCase):
 
 
 class ServiceTests(ServiceFixture):
+    def test_byline_candidates_explain_namesakes_without_assigning_them(self):
+        with self.server() as url:
+            db = scholar.Library(url, self.curator)
+            agent = scholar.Library(url, self.agent)
+            match = db.create_author("A. Lee", orcid="0000-0002-1825-0097")
+            other = db.create_author("A. Lee", orcid="0000-0002-1694-233X")
+            work = {"doi": "10.1234/winds", "title": "Winds"}
+            paper = db.import_paper(dict(work, authors=["A. Lee"]))["id"]
+            (original,) = db.bylines(paper)
+            with self.rejected(401):
+                scholar.Library(url, secrets.token_hex(24)).byline_candidates(original["id"])
+            with self.rejected(404):
+                agent.byline_candidates(str(uuid.uuid4()))
+            tied = agent.byline_candidates(original["id"])
+            self.assertEqual(tied["outcome"], "unresolved")
+            self.assertTrue(tied["reason"])
+            self.assertEqual(
+                {c["author"]["id"] for c in tied["candidates"]}, {match["id"], other["id"]}
+            )
+
+            # An identifier added at the source replaces the old entry.
+            contributor = {"name": "A. Lee", "orcid": match["orcid"]}
+            db.import_paper(dict(work, contributors=[contributor]))
+            with self.rejected(404):
+                agent.byline_candidates(original["id"])
+            (current,) = db.bylines(paper)
+            authors = {a["id"]: a for a in db.paper(paper)["authors"]}
+            events, suggestions = db.events(paper), db.suggestions(match["id"])
+            report = agent.byline_candidates(current["id"])
+            self.assertEqual(db.byline_candidates(current["id"]), report)
+            self.assertEqual(report["entry"], current)
+            self.assertEqual(report["outcome"], "review")
+            self.assertEqual(report["review_author_id"], match["id"])
+            first, second = report["candidates"]
+            self.assertEqual(first["author"], match)
+            self.assertEqual(first["status"], authors[match["id"]]["status"])
+            self.assertTrue(first["evidence"])
+            self.assertFalse(first["conflicts"])
+            self.assertEqual(second["author"], other)
+            self.assertTrue(second["conflicts"])
+            self.assertEqual(db.bylines(paper), [current])
+            self.assertEqual({a["id"]: a for a in db.paper(paper)["authors"]}, authors)
+            self.assertEqual(db.events(paper), events)
+            self.assertEqual(db.suggestions(match["id"]), suggestions)
+
+            revision = first["authorship_revision"]
+            self.assertEqual(revision, authors[match["id"]]["revision"])
+            db.set_authorship(paper, match["id"], "rejected", expected_revision=revision)
+            rejected = db.byline_candidates(current["id"])
+            self.assertEqual(rejected["outcome"], "unresolved")
+            self.assertIsNone(rejected["review_author_id"])
+            db.set_authorship(paper, match["id"], "confirmed", expected_revision=revision + 1)
+            linked = db.link_byline(
+                current["id"], match["id"], expected_revision=0, evidence="Checked publisher ORCID"
+            )
+            reviewed = agent.byline_candidates(current["id"])
+            self.assertEqual(reviewed["outcome"], "linked")
+            self.assertIsNone(reviewed["review_author_id"])
+            self.assertEqual(reviewed["entry"], linked)
+            db.link_byline(
+                linked["id"], None, expected_revision=linked["revision"], evidence="Correction"
+            )
+            cleared = agent.byline_candidates(current["id"])
+            self.assertEqual(cleared["outcome"], "unresolved")
+            self.assertIsNone(cleared["review_author_id"])
+
+    def test_byline_positions_require_explicit_confirmed_profiles(self):
+        with self.server() as url:
+            db = scholar.Library(url, self.curator)
+            agent = scholar.Library(url, self.agent)
+            bad = scholar.Library(url, secrets.token_hex(24))
+            first = db.create_author("A. Lee", orcid="0000-0002-1825-0097")
+            second = db.create_author("A. Lee", orcid="0000-0002-1694-233X")
+            paper = db.import_paper(
+                {
+                    "title": "Jets",
+                    "doi": "10.1234/jets",
+                    "contributors": [
+                        {"name": "A. Lee"},
+                        {"name": "A. Lee", "orcid": second["orcid"]},
+                    ],
+                }
+            )["id"]
+            with self.rejected(401):
+                bad.bylines(paper)
+            left, right = agent.bylines(paper)
+            ids = {first["id"], second["id"], left["id"], right["id"], paper}
+            self.assertEqual(len({uuid.UUID(value) for value in ids}), 5)
+            for position, entry in enumerate([left, right], start=1):
+                self.assertEqual(entry["position"], position)
+                self.assertEqual(entry["paper_id"], paper)
+                self.assertEqual(entry["source"], "Import")
+                self.assertEqual(entry["contributor"]["name"], "A. Lee")
+                self.assertEqual(entry["revision"], 0)
+                self.assertIsNone(entry["author_id"])
+                self.assertIsNone(entry["author_orcid"])
+
+            decision = {"expected_revision": 0, "evidence": "Verified first position"}
+            with self.rejected(401):
+                bad.link_byline(left["id"], first["id"], **decision)
+            with self.rejected(403):
+                agent.link_byline(left["id"], first["id"], **decision)
+            with self.rejected(409):
+                db.link_byline(left["id"], first["id"], **decision)
+            for author in (first, second):
+                revisions = {a["id"]: a["revision"] for a in db.paper(paper)["authors"]}
+                db.set_authorship(
+                    paper,
+                    author["id"],
+                    "confirmed",
+                    expected_revision=revisions.get(author["id"], 0),
+                )
+            self.assertEqual(db.bylines(paper), [left, right])
+            with self.rejected(409):
+                db.link_byline(right["id"], first["id"], **decision)
+            # The second person's identifier elsewhere rules out the plain slot.
+            with self.rejected(409):
+                db.link_byline(left["id"], second["id"], **decision)
+            linked = db.link_byline(left["id"], first["id"], **decision)
+            self.assertEqual(db.link_byline(left["id"], first["id"], **decision), linked)
+            self.assertEqual(linked["author_id"], first["id"])
+            self.assertEqual(linked["author_orcid"], first["orcid"])
+            self.assertEqual(linked["contributor"], left["contributor"])
+            self.assertEqual(linked["revision"], 1)
+            self.assertEqual(linked["evidence"], decision["evidence"])
+            other = db.link_byline(
+                right["id"], second["id"], expected_revision=0, evidence="ORCID on paper"
+            )
+            self.assertEqual(other["author_id"], second["id"])
+            self.assertEqual(other["author_orcid"], second["orcid"])
+            with self.rejected(409):
+                db.update_author(dict(second, orcid=None))
+            updated = db.update_author(dict(first, aliases=["Alice Lee"]))
+            self.assertEqual(updated["id"], first["id"])
+            self.assertEqual(updated["orcid"], first["orcid"])
+
+        with self.server() as url:
+            db = scholar.Library(url, self.curator)
+            self.assertEqual(db.bylines(paper), [linked, other])
+            with self.rejected(409):
+                db.link_byline(left["id"], None, expected_revision=0, evidence="Stale edit")
+            cleared = db.link_byline(
+                left["id"], None, expected_revision=linked["revision"], evidence="Correction"
+            )
+            self.assertIsNone(cleared["author_id"])
+            self.assertIsNone(cleared["author_orcid"])
+            self.assertEqual(cleared["revision"], 2)
+            self.assertEqual(db.bylines(paper), [cleared, other])
+            self.assertEqual([p["id"] for p in db.trajectory(first["id"])["papers"]], [paper])
+            rev = next(a["revision"] for a in db.paper(paper)["authors"] if a["id"] == second["id"])
+            db.set_authorship(paper, second["id"], "unlinked", expected_revision=rev)
+            db.set_authorship(paper, second["id"], "confirmed", expected_revision=rev + 1)
+            revoked = db.bylines(paper)[1]
+            self.assertIsNone(revoked["author_id"])
+            self.assertEqual(revoked["revision"], other["revision"] + 1)
+
+    def test_identical_names_do_not_inherit_a_position_after_removal(self):
+        with self.server() as url:
+            db = scholar.Library(url, self.curator)
+            p = {"doi": "10.1000/pair", "title": "Names", "authors": ["J. Smith", "J. Smith"]}
+            paper = db.import_paper(p)["id"]
+            author = db.create_author("J. Smith")["id"]
+            db.set_authorship(paper, author, "confirmed", expected_revision=0)
+            left, right = db.bylines(paper)
+            db.link_byline(left["id"], author, expected_revision=0, evidence="Checked first")
+            with self.rejected(409):
+                db.link_byline(right["id"], author, expected_revision=0, evidence="Same person")
+            db.import_paper(dict(p, authors=["J. Smith"]))
+            (survivor,) = db.bylines(paper)
+            self.assertNotIn(survivor["id"], [left["id"], right["id"]])
+            self.assertIsNone(survivor["author_id"])
+            with self.rejected(409):
+                db.link_byline(left["id"], author, expected_revision=1, evidence="Stale")
+
+    def test_author_identity_requires_distinct_uuid_and_explicit_orcid_clear(self):
+        with self.server() as url:
+            db = scholar.Library(url, self.curator)
+            paper = db.import_paper({"title": "Jets", "doi": "10.1234/jets"})["id"]
+            with self.rejected(409):
+                db.create_author("Other person", id=paper)
+            with self.rejected(400):
+                db.create_author("Other person", id=str(uuid.UUID(int=0)))
+            self.assertEqual(db.authors(), [])
+            author = db.create_author("A. Lee", orcid="0000-0002-1825-0097")
+            with self.assertRaises(KeyError):
+                db.update_author({key: value for key, value in author.items() if key != "orcid"})
+            self.assertEqual(db.authors(), [author])
+            edited = db._request(
+                "PUT", "authors/" + author["id"], {"expected_revision": 1, "name": "Alex Lee"}
+            )
+            self.assertEqual(edited["orcid"], author["orcid"])
+            cleared = db.update_author(dict(edited, orcid=None))
+            self.assertEqual(cleared["id"], author["id"])
+            self.assertIsNone(cleared["orcid"])
+
+    def test_local_evolution_uses_confirmed_papers_and_saved_citations(self):
+        with self.server() as url:
+            db = scholar.Library(url, self.curator)
+            reader = scholar.Library(url, self.agent)
+            empty = reader.inventory()
+            self.assertEqual(empty["papers"], 0)
+            self.assertTrue(empty["next_steps"])
+
+            author = db.create_author("Mira Chen")["id"]
+            self.assertTrue(reader.evolution(author)["next_steps"])
+            byline = {"authors": ["Mira Chen"]}
+            first = db.import_paper(
+                dict(byline, title="Jet dynamics", year=2008, doi="10.1234/first")
+            )["id"]
+            db.set_authorship(
+                first, author, "confirmed", expected_revision=0, evidence="Verified seed"
+            )
+            second = db.import_paper(
+                dict(
+                    byline, title="Simulations", year=2014, doi="10.1234/next", topics=["Wind & β"]
+                )
+            )["id"]
+            namesake = db.import_paper(
+                dict(byline, title="Unrelated work", year=2016, doi="10.1234/namesake")
+            )["id"]
+            db.discover(author, provider="local")
+            pending = {s["paper"]["id"]: s["revision"] for s in db.suggestions(author)}
+            self.assertIn(namesake, pending)
+            db.set_authorship(
+                second, author, "confirmed", expected_revision=pending[second], evidence="Byline"
+            )
+            outside = db.import_paper({"title": "Comment", "arxiv_id": "2501.12345"})["id"]
+            reference = db.add_citation(second, first, evidence="Reference 2")
+            incoming = db.add_citation(outside, second, evidence="Reference 1")
+            inventory = reader.inventory()
+            self.assertEqual(inventory, db.inventory())
+            self.assertEqual(inventory["papers"], 4)
+            self.assertEqual(inventory["dated"], 3)
+            self.assertEqual(inventory["with_doi"], 3)
+            self.assertEqual(inventory["with_byline"], 3)
+            self.assertEqual(inventory["with_topics"], 1)
+            self.assertEqual(inventory["profiles"], 1)
+            self.assertEqual(inventory["confirmed_papers"], 2)
+            self.assertEqual(inventory["citation_edges"], 2)
+
+            view = reader.evolution(author)
+            self.assertEqual([p["id"] for p in view["papers"]], [first, second])
+            self.assertEqual([y["year"] for y in view["years"]], [2008, 2014])
+            self.assertEqual(view["years"][1]["new_topics"], ["Wind & β"])
+            self.assertEqual(
+                view["papers"][1]["topic_sources"], [{"source": "Import", "topic": "Wind & β"}]
+            )
+            self.assertEqual(view["coverage"]["scan_coverage"], "unknown")
+            self.assertEqual(view["coverage"]["with_references"], 1)
+            self.assertEqual([p["id"] for p in view["context"]], [outside])
+            self.assertCountEqual(view["citations"], [reference, incoming])
+            self.assertFalse(view["truncated"])
+
+            subset = reader.evolution(author, topic="wind & β", year_from=2014)
+            self.assertEqual([p["id"] for p in subset["papers"]], [second])
+            self.assertCountEqual([p["id"] for p in subset["context"]], [first, outside])
+            self.assertEqual(subset["coverage"]["selected"], 1)
+            self.assertEqual(subset["coverage"]["confirmed"], 2)
+            self.assertEqual(
+                reader.evolution(author, seed_ids=[first], year_from=2014)["papers"], []
+            )
+            self.assertEqual(reader.evolution(author, seed_ids=[first])["citations"], [reference])
+            seeded = reader.evolution(author, seed_ids=[second, namesake, first, second])
+            self.assertEqual(seeded["papers"], view["papers"])
+            self.assertEqual(seeded["selection"]["seed_ids"], sorted([first, second, namesake]))
+            self.assertEqual(seeded["coverage"], view["coverage"])
+
+            page = reader.evolution(author, limit=1, citation_limit=1)
+            self.assertTrue(page["truncated"])
+            self.assertEqual(page["coverage"], view["coverage"])
+            more = reader.evolution(
+                author,
+                limit=1,
+                citation_limit=1,
+                offset=page["next_offset"],
+                citation_offset=page["next_citation_offset"],
+            )
+            self.assertEqual(page["papers"] + more["papers"], view["papers"])
+            self.assertEqual(page["citations"] + more["citations"], view["citations"])
+            self.assertIsNone(more["next_offset"])
+            self.assertIsNone(more["next_citation_offset"])
+
+        with self.server() as url:
+            reader = scholar.Library(url, self.agent)
+            self.assertEqual(reader.evolution(author), view)
+            self.assertEqual(reader.inventory(), inventory)
+            self.assertEqual([s["paper"]["id"] for s in reader.suggestions(author)], [namesake])
+
+    def test_evolution_authentication_and_filter_errors(self):
+        with self.server() as url:
+            db = scholar.Library(url, self.curator)
+            bad = scholar.Library(url, secrets.token_hex(24))
+            author = db.create_author("Mira Chen")["id"]
+            with self.rejected(401):
+                bad.inventory()
+            with self.rejected(401):
+                bad.evolution(author)
+            with self.rejected(404):
+                db.evolution(str(uuid.uuid4()))
+            for filters in (
+                {"limit": 101},
+                {"citation_limit": 201},
+                {"offset": -1},
+                {"citation_offset": -1},
+                {"limit": 0},
+                {"topic": "  "},
+                {"year_from": 0},
+                {"year_to": 10000},
+                {"year_from": 2018, "year_to": 2017},
+            ):
+                with self.subTest(filters=filters), self.rejected(400):
+                    db.evolution(author, **filters)
+            # Invalid selectors must also fail for clients that bypass the Python checks.
+            for query in (
+                "seed_ids=",
+                "seed_ids=bad",
+                f"seed_ids={uuid.uuid4()}&topic=jets",
+                "topic=first&topic=second",
+                "topci=mistyped",
+            ):
+                with self.subTest(query=query), self.rejected(400):
+                    db._request("GET", f"authors/{author}/evolution?{query}")
+
     def test_reference_manager_can_omit_a_doi_held_by_scholar(self):
         item = {
             "title": "Library paper",

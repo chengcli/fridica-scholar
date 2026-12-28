@@ -2,9 +2,23 @@
 
 Scholar aims to answer three questions across machines and reference managers.
 Which papers did this researcher write? How did their work evolve? What
-evidence supports that interpretation? Scholar owns the records and their
-history so Zotero, Python and Fridica agents can share one library. Standalone
-literature search should continue to work without PostgreSQL, Docker or Fridica.
+evidence supports that interpretation? Scholar maintains the records and
+their history in PostgreSQL. Standalone literature search should continue
+to work without PostgreSQL, Docker or Fridica.
+
+## One catalogue and private user libraries
+
+This checkout supports [private accounts](p5/accounts.md), Zotero and RIS
+imports. Users can connect multiple sources to one personal library. One
+article UUID identifies each normalized DOI. Curators link editions to
+people and journals through verified ORCIDs and ISSN assignments. A server
+reservation coordinates parsing and index reuse for authorized readers.
+
+The [architecture review and migration plan](p5/catalogue.md) covers
+account isolation, P5 catalogue identities, P4 content reuse and a common
+connector API. Before production cutover, verify ownership of existing
+records, the selected worker profile, content grants and recovery on a
+restored copy. The first AWS deployment below assumes one trusted team.
 
 ## Included in v0.6.0
 
@@ -79,7 +93,7 @@ representative library remain open. The original v0.6.0 release predates P4.
 
 This checkout adds [automatic DOI lookup](library.md#automatic-doi-lookup)
 to connected Zotero scans. Scholar checks saved records first, then uses
-Codex web research and independent Crossref or DataCite verification for
+Codex or Claude Code research and independent Crossref or DataCite verification for
 eligible citations. A confirmed export saves the DOI in PostgreSQL.
 
 The parser now records [attribute-level uncertainty](p4/contract.md#attribute-evidence)
@@ -89,7 +103,7 @@ and verify that image-only figures remain retrievable.
 
 The [review companion](p4/README.md#review-partial-parses) escalates a
 paper only after recovery and audit leave unresolved issues. A reviewer
-can request a retry and [enable indexing for one batch](p4/README.md#index-repairs-from-one-batch).
+can request a retry and [index repairs from selected batches](p4/README.md#index-repairs-from-selected-batches).
 The companion keeps the original partial for comparison.
 
 PDF parsing can run on [Codex or Claude Code](p4/README.md#choose-the-provider)
@@ -113,19 +127,41 @@ Start the pilot with authorized synthetic and openly licensed material.
 Enable private papers only after content grants, cancellation, deletion
 and backup recovery have passed their checks.
 
-### P5 · Trace how a research direction evolved
+### P5 · Curate the PostgreSQL library
 
-**Planned.** Start with [one verified author history](p5/README.md) in the
-existing PostgreSQL library. Measure coverage, confirm a seed paper and
-trace a saved citation across two publication years. Keep the current
-trajectory available while adding a separate view for interpretations.
+The [database curation guide](p5/README.md) covers the records Scholar
+maintains and how to verify them. **P5.0 through P5.2 are available in this
+checkout.** [Compare candidate identities](p5/identity.md#compare-candidates-for-one-entry)
+for an individual name on a paper. P5.3 covers reversible corrections
+for mistaken merges and splits. The [catalogue identities](p5/catalogue.md#catalogue-identities)
+extend curation to DOI-bearing editions and journals.
 
 | Phase | Deliverable |
 | --- | --- |
-| P5.0–1 · Establish the history | Audit coverage and show a reproducible timeline with directed citations using the existing schema. |
-| P5.2 · Fill gaps | Resume bounded searches for older works and references. Explain missing papers and preserve review decisions. |
-| P5.3 · Explain changes | Propose foundations, branches and convergence. Save the evidence, limitations and curator decisions in PostgreSQL. |
-| P5.4–5 · Inspect and deploy | Link to authorized P4 evidence, expose the view in Python, Zotero and MCP, and verify migration and recovery. |
+| P5.0 · Inventory | Measure coverage of papers, metadata, profiles, confirmed authorships and citations. |
+| P5.1 · Stable identities | Assign a UUID to each name in each source’s author list. Link verified entries to a person UUID and pair it with a verified ORCID when available. |
+| P5.2 · Resolve namesakes | Compare saved evidence, surface conflicting identifiers and keep ambiguous matches provisional. |
+| P5.3 · Correct mistakes | Support reversible merges and splits with an audit history and stable UUIDs. |
+| P5.4 · Verify database integrity | Check paper identifiers, source records, affiliations, authorship decisions and citations after sync, migration and restore. |
+
+**Acceptance test.** Two authors with the same name keep distinct identities.
+Correct a mistaken assignment and restore the database. Verify each UUID,
+ORCID, unresolved entry, citation and decision against its source. An
+unresolved name is a valid outcome.
+
+### P6 · Trace how a research direction evolved
+
+The [research history guide](p6/README.md) describes how Scholar uses
+curated records. **P6.0 already works in this checkout.** The remaining
+analysis and client work follows the P5 curation milestones.
+
+| Phase | Deliverable |
+| --- | --- |
+| P6.0 · Local history | Read confirmed papers, dates, source topics, saved citations and adjacent works through Rust, HTTP and Python. |
+| P6.1 · Expand coverage | Resume bounded searches for older works and missing references. Keep provider observations separate from verified records. |
+| P6.2 · Interpret changes | Propose foundations, branches and convergence. Store supporting evidence, limitations and review decisions. |
+| P6.3 · Inspect evidence | Retrieve authorized P4 passages, figures, equations and tables on demand. |
+| P6.4 · Clients and rollout | Add Zotero navigation and read-only MCP tools. Verify that saved analyses survive recovery. |
 
 **Acceptance test.** For a curated author history, follow each narrative
 claim back to its supporting papers, identify a deliberately omitted

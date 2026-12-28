@@ -11,10 +11,15 @@ Run the following upgrade on the host that owns the database. For the
 [Lightsail deployment](lightsail.md), manage the service through systemd.
 [Back up the database](library.md#backup-and-restore), stop the previous service,
 install the new wheel and run `fridica-scholar db migrate` with the existing
-`SCHOLAR_DATABASE_URL`. Restart `fridica-scholar serve` with your usual tokens.
-Install the new [Zotero plugin](../plugins/zotero/README.md) and sync selected
-papers again. This supplies author names missing from version 0.4 snapshots.
-Existing UUIDs, manual decisions and history remain in place.
+`SCHOLAR_DATABASE_URL`. If the API runs under a separate database role,
+[grant access to the new tables](p4/storage.md#separate-the-runtime-from-the-owner)
+before restarting `fridica-scholar serve` with your usual tokens.
+
+Existing UUIDs, manual decisions and history remain in place. Migration 0005
+assigns a UUID to every saved byline entry, including duplicate names.
+No resync is needed for existing bylines. To supply author names missing
+from version 0.4 snapshots, install the new [Zotero plugin](../plugins/zotero/README.md)
+and sync those papers again.
 
 Omitting `contributors` or `topics` preserves that source's previous observation.
 An explicit empty list clears the field. A legacy item can acquire a byline
@@ -85,6 +90,9 @@ Collaborator counts use confirmed profiles and link back to the joint paper
 UUIDs. An institution listed on a paper appears under `reported_affiliations`.
 Documented affiliation dates and their evidence are listed separately under
 `affiliations`. Scholar never infers a job title or employment dates from a byline.
+When namesakes make a position ambiguous, Scholar withholds that affiliation.
+Use the [byline review workflow](p5/identity.md) to check each position and
+pair a verified ORCID with the person's UUID.
 
 ## How Scholar ranks suggestions
 
@@ -145,6 +153,11 @@ curator token. Agents can submit evidence through the existing authorship API.
 | POST /v1/authors/{id}/discover | db.discover(id, provider="local") | Recalculate eligible matches or explicitly query OpenAlex |
 | GET /v1/authors/{id}/suggestions | db.suggestions(id) | Pending papers, evidence, source, rank and review revision |
 | GET /v1/authors/{id}/trajectory | db.trajectory(id) | Confirmed papers, years, topics, collaborators and affiliations |
+| GET /v1/papers/{id}/bylines | db.bylines(id) | Ordered contributor entries by source, with person UUID and ORCID where linked |
+| GET /v1/bylines/{id}/candidates | db.byline_candidates(entry_id) | [Rank people for one position](p5/identity.md#compare-candidates-for-one-entry) and inspect evidence and conflicts |
+| PUT /v1/bylines/{id} | db.link_byline(...) | Link or clear one position with evidence and the displayed revision |
+| GET /v1/inventory | db.inventory() | [Library coverage and suggested next steps](p5/README.md#check-library-coverage) |
+| GET /v1/authors/{id}/evolution | db.evolution(id) | [Filter confirmed publications and inspect saved citation evidence](p6/README.md#try-the-local-view) |
 | PUT /v1/papers/{paper}/authors/{author} | db.set_authorship(...) | Apply a decision at the displayed revision |
 
 The discovery report counts eligible papers scanned, newly created or updated

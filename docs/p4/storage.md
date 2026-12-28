@@ -1,5 +1,9 @@
 # PostgreSQL and access to article content
 
+For independent accounts, use the [private library guide](../p5/accounts.md)
+with a catalogue worker. The attachment routes below apply to the trusted
+team workspace. Both modes use the same restricted PostgreSQL service.
+
 The [P4 pilot](README.md) uses the same private Scholar API as the shared
 library. The original PDF remains on the workstation. Accepted text, math,
 tables, figure descriptions, layout, rendered pages and embeddings are
@@ -75,12 +79,27 @@ sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d scholar <<'SQL'
 GRANT USAGE ON SCHEMA public TO scholar_api;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO scholar_api;
 REVOKE INSERT, UPDATE, DELETE ON _sqlx_migrations FROM scholar_api;
+REVOKE UPDATE, DELETE ON scholar_entity_ids FROM scholar_api;
+REVOKE DELETE ON scholar_byline_entries FROM scholar_api;
+REVOKE INSERT, UPDATE, DELETE ON scholar_content_grants FROM scholar_api;
+REVOKE ALL ON scholar_legacy_ownership FROM scholar_api;
+REVOKE UPDATE, DELETE ON scholar_accounts FROM scholar_api;
+REVOKE DELETE ON scholar_libraries FROM scholar_api;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO scholar_api;
 SQL
 ```
 
-These grants assume a database dedicated to Scholar. On upgrades apply
-migrations as the owner, then grant the required access on new objects.
+These grants assume a dedicated Scholar database. Reapply the full block
+after running the current migrations as owner, including for an existing
+installation. When upgrading from 0004 also verify the trigger permissions
+from [migration 0005](../../migrations/0005_byline_identity.sql).
+
+```sql
+GRANT SELECT, INSERT ON scholar_entity_ids TO scholar_api;
+GRANT SELECT, INSERT, UPDATE ON scholar_byline_entries TO scholar_api;
+GRANT EXECUTE ON FUNCTION scholar_byline_matches(scholar_byline_entries, text, text) TO scholar_api;
+```
+
 Use a systemd drop-in for `fridica-scholar.service` to select the runtime
 account. The service manager reads the protected environment file. Leave
 the backup unit under the original account.

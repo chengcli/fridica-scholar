@@ -62,14 +62,23 @@ pub(super) async fn claim(
     // Check the current paper so a later DOI makes an existing parse eligible.
     // Serialize with retirement and other claims. Each new attempt replaces
     // the previous lease and discards its uncommitted generation atomically.
-    let row: Option<(Uuid, String)> = sqlx::query_as(
+    let row: Option<(Uuid, String)> = sqlx::query_as(if grant.scope == "catalogue" {
+        "SELECT p.id,p.receipt->>'manifest_sha256' FROM scholar_parses p
+         WHERE p.scope=$1 AND p.status='current' AND EXISTS (
+           SELECT FROM scholar_library_scopes i
+           WHERE i.article_id=p.article_id AND i.reuse_scope::text=p.attachment_key)
+         AND NOT EXISTS (
+           SELECT FROM scholar_generations g WHERE g.scope=p.scope AND g.parse_id=p.id
+           AND g.profile_id=$2 AND (g.ready OR g.expires_at>clock_timestamp()))
+         ORDER BY p.created_at,p.id LIMIT 1 FOR UPDATE OF p SKIP LOCKED"
+    } else {
         "SELECT p.id, p.receipt->>'manifest_sha256' FROM scholar_parses p
          JOIN scholar_paper_ids d ON d.paper_id=p.paper_id AND d.scheme='doi'
          WHERE p.scope=$1 AND p.status='current' AND NOT EXISTS (
            SELECT FROM scholar_generations g WHERE g.scope=p.scope AND g.parse_id=p.id
            AND g.profile_id=$2 AND (g.ready OR g.expires_at>clock_timestamp()))
-         ORDER BY p.created_at,p.id LIMIT 1 FOR UPDATE OF p SKIP LOCKED FOR SHARE OF d SKIP LOCKED",
-    )
+         ORDER BY p.created_at,p.id LIMIT 1 FOR UPDATE OF p SKIP LOCKED FOR SHARE OF d SKIP LOCKED"
+    })
     .bind(&grant.scope)
     .bind(&profile)
     .fetch_optional(&mut *tx)
@@ -119,13 +128,22 @@ struct Job {
 
 async fn lock(tx: &mut Tx<'_>, grant: &Grant, lease: Uuid) -> Result<Job> {
     grant.require(Role::Worker)?;
-    let row = sqlx::query(
+    let row = sqlx::query(if grant.scope == "catalogue" {
+        "SELECT g.parse_id,p.article_id AS paper_id,a.doi,g.profile_id,g.profile
+        FROM scholar_parses p JOIN scholar_articles a ON a.id=p.article_id
+        JOIN scholar_generations g ON p.scope=g.scope AND p.id=g.parse_id
+        WHERE g.scope=$1 AND g.lease=$2 AND g.worker=$3 AND p.status='current'
+        AND NOT g.ready AND g.expires_at>clock_timestamp() AND EXISTS (
+          SELECT FROM scholar_library_scopes i
+          WHERE i.article_id=p.article_id AND i.reuse_scope::text=p.attachment_key)
+        FOR SHARE OF p,a FOR UPDATE OF g"
+    } else {
         "SELECT g.parse_id,p.paper_id,d.value AS doi,g.profile_id,g.profile FROM scholar_parses p
         JOIN scholar_paper_ids d ON d.paper_id=p.paper_id AND d.scheme='doi'
         JOIN scholar_generations g ON p.scope=g.scope AND p.id=g.parse_id
         WHERE g.scope=$1 AND g.lease=$2 AND g.worker=$3 AND p.status='current'
-        AND NOT g.ready AND g.expires_at>clock_timestamp() FOR SHARE OF p,d FOR UPDATE OF g",
-    )
+        AND NOT g.ready AND g.expires_at>clock_timestamp() FOR SHARE OF p,d FOR UPDATE OF g"
+    })
     .bind(&grant.scope)
     .bind(lease)
     .bind(&grant.identity)
@@ -156,7 +174,7 @@ pub(super) async fn read(
 ) -> Result<Json<Value>> {
     let mut tx = grant.begin(&db).await?;
     let job = lock(&mut tx, &grant, lease).await?;
-    let data = upload::artifact(&mut tx, &grant, job.id, page).await?;
+    let data = upload::artifact(&mut tx, &grant.scope, job.id, page).await?;
     tx.commit().await?;
     Ok(Json(json!({"data":STANDARD.encode(data)})))
 }
