@@ -206,12 +206,27 @@ function nothingLeft() {
     return pages.length > 0 && pages.every(([page, blocks]) => ignored.has(page) || dropped(page) >= blocks);
 }
 
+// Blocker keys the reviewer has not settled yet: not ignored, and not given a
+// readable correction. These are what hold "Accept and next" back.
+function openBlockers() {
+    const sent = corrections();
+    return paper.blockers.filter(key => !ignored.has(key) && !ignored.has(key.split("b")[0])
+        && (!(key in sent) || unread(sent[key])));
+}
+
+// Where the reader starts on a paper: the first region that still blocks
+// acceptance, so the ignore and correct controls are in reach right away.
+function firstOpen() {
+    const open = new Set(openBlockers());
+    const index = paper.flags.findIndex(flag => open.has(flag.block));
+    return index < 0 ? 0 : index;
+}
+
 function updateAction() {
     const scan = paper.reimport || !paper.pdf || !paper.flags[0]?.page;
     const sent = corrections();
     const empty = nothingLeft();
-    const open = paper.blockers.filter(key => !ignored.has(key) && !ignored.has(key.split("b")[0])
-        && (!(key in sent) || unread(sent[key])));
+    const open = openBlockers();
     el("accept").disabled = !paper.acceptable || open.length > 0 || empty;
     el("acceptHint").textContent = scan ? "Unavailable for a PDF that needs a new scan or export."
         : !paper.acceptable ? "Unavailable while content is missing or unreadable in the extraction. Request a retry or replace the PDF."
@@ -313,7 +328,7 @@ function select(id, place = 0) {
     ignored = new Set(paper.ignore);
     edits = new Map(Object.entries(paper.edit || {}));
     listRegions();
-    showRegion(0);
+    showRegion(firstOpen());
     decisions();
 }
 
