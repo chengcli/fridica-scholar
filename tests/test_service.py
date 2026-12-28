@@ -138,6 +138,72 @@ class ServiceFixture(unittest.TestCase):
 
 
 class ServiceTests(ServiceFixture):
+    def test_byline_candidates_explain_namesakes_without_assigning_them(self):
+        with self.server() as url:
+            db = scholar.Library(url, self.curator)
+            agent = scholar.Library(url, self.agent)
+            match = db.create_author("A. Lee", orcid="0000-0002-1825-0097")
+            other = db.create_author("A. Lee", orcid="0000-0002-1694-233X")
+            work = {"doi": "10.1234/winds", "title": "Winds"}
+            paper = db.import_paper(dict(work, authors=["A. Lee"]))["id"]
+            (original,) = db.bylines(paper)
+            with self.rejected(401):
+                scholar.Library(url, secrets.token_hex(24)).byline_candidates(original["id"])
+            with self.rejected(404):
+                agent.byline_candidates(str(uuid.uuid4()))
+            tied = agent.byline_candidates(original["id"])
+            self.assertEqual(tied["outcome"], "unresolved")
+            self.assertTrue(tied["reason"])
+            self.assertEqual(
+                {c["author"]["id"] for c in tied["candidates"]}, {match["id"], other["id"]}
+            )
+
+            # An identifier added at the source replaces the old entry.
+            contributor = {"name": "A. Lee", "orcid": match["orcid"]}
+            db.import_paper(dict(work, contributors=[contributor]))
+            with self.rejected(404):
+                agent.byline_candidates(original["id"])
+            (current,) = db.bylines(paper)
+            authors = {a["id"]: a for a in db.paper(paper)["authors"]}
+            events, suggestions = db.events(paper), db.suggestions(match["id"])
+            report = agent.byline_candidates(current["id"])
+            self.assertEqual(db.byline_candidates(current["id"]), report)
+            self.assertEqual(report["entry"], current)
+            self.assertEqual(report["outcome"], "review")
+            self.assertEqual(report["review_author_id"], match["id"])
+            first, second = report["candidates"]
+            self.assertEqual(first["author"], match)
+            self.assertEqual(first["status"], authors[match["id"]]["status"])
+            self.assertTrue(first["evidence"])
+            self.assertFalse(first["conflicts"])
+            self.assertEqual(second["author"], other)
+            self.assertTrue(second["conflicts"])
+            self.assertEqual(db.bylines(paper), [current])
+            self.assertEqual({a["id"]: a for a in db.paper(paper)["authors"]}, authors)
+            self.assertEqual(db.events(paper), events)
+            self.assertEqual(db.suggestions(match["id"]), suggestions)
+
+            revision = first["authorship_revision"]
+            self.assertEqual(revision, authors[match["id"]]["revision"])
+            db.set_authorship(paper, match["id"], "rejected", expected_revision=revision)
+            rejected = db.byline_candidates(current["id"])
+            self.assertEqual(rejected["outcome"], "unresolved")
+            self.assertIsNone(rejected["review_author_id"])
+            db.set_authorship(paper, match["id"], "confirmed", expected_revision=revision + 1)
+            linked = db.link_byline(
+                current["id"], match["id"], expected_revision=0, evidence="Checked publisher ORCID"
+            )
+            reviewed = agent.byline_candidates(current["id"])
+            self.assertEqual(reviewed["outcome"], "linked")
+            self.assertIsNone(reviewed["review_author_id"])
+            self.assertEqual(reviewed["entry"], linked)
+            db.link_byline(
+                linked["id"], None, expected_revision=linked["revision"], evidence="Correction"
+            )
+            cleared = agent.byline_candidates(current["id"])
+            self.assertEqual(cleared["outcome"], "unresolved")
+            self.assertIsNone(cleared["review_author_id"])
+
     def test_byline_positions_require_explicit_confirmed_profiles(self):
         with self.server() as url:
             db = scholar.Library(url, self.curator)

@@ -210,6 +210,14 @@ class Library:
         """List each source's byline entries, one-based positions and reviewed profile links."""
         return self._request("GET", f"papers/{UUID(paper_id)}/bylines")
 
+    def byline_candidates(self, entry_id: str) -> dict:
+        """Compare saved profiles for one byline entry without changing any links.
+
+        The "review" outcome calls for curator verification. Only "linked"
+        means an assignment is already on record.
+        """
+        return self._request("GET", f"bylines/{UUID(entry_id)}/candidates")
+
     def link_byline(
         self,
         entry_id: str,

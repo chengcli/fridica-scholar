@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 mod authors;
 mod bylines;
+mod candidates;
 mod crossref;
 mod discovery;
 mod doi_agent;
@@ -24,6 +25,7 @@ mod relations;
 mod semantic;
 pub use authors::{Author, AuthorInput, AuthorUpdate, Decision, Link, Status};
 pub use bylines::{BylineDecision, BylineEntry};
+pub use candidates::{BylineCandidate, BylineComparison, BylineOutcome};
 pub use http::{router, serve, Access};
 pub use ingest::publication_doi;
 pub use relations::{Affiliation, AffiliationInput, Citation, CitationInput};

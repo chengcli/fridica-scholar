@@ -116,9 +116,10 @@ and backup recovery have passed their checks.
 ### P5 · Curate the PostgreSQL library
 
 The [database curation guide](p5/README.md) covers the records Scholar
-maintains and how to verify them. **P5.0 and P5.1 are available in this
-checkout.** The next task is P5.2, comparing candidate identities for each
-unresolved name in an author list. See the [namesake plan](p5/identity.md#namesake-plan).
+maintains and how to verify them. **P5.0 through P5.2 are available in this
+checkout.** [Compare candidate identities](p5/identity.md#compare-candidates-for-one-entry)
+for an individual name on a paper. The next task is P5.3, reversible
+corrections for mistaken merges and splits.
 
 | Phase | Deliverable |
 | --- | --- |

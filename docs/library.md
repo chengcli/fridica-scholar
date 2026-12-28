@@ -216,6 +216,7 @@ records, 409 for conflicts and 400 or 422 for invalid inputs.
 | POST /papers/resolve-doi | HTTP only | Preview a missing DOI for a reference manager item as a curator |
 | GET /papers/{id} | paper(id) | Load all link states, copies and versions |
 | GET /papers/{id}/bylines | bylines(id) | Read ordered entries from every source, their UUIDs, revisions and verified person links |
+| GET /bylines/{id}/candidates | byline_candidates(entry_id) | [Compare saved profiles](p5/identity.md#compare-candidates-for-one-entry) for one active entry without changing decisions |
 | PUT /bylines/{id} | link_byline(id, author_id, expected_revision=…, evidence=…) | Assign a confirmed person to one entry or pass None to clear it (curator only) |
 | POST /papers/query | papers(**filters) | Query confirmed authors and metadata |
 | PUT /papers/{paper}/authors/{author} | set_authorship(paper, author, status, expected_revision=…, evidence=…) | Review or suggest a link |

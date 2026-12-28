@@ -56,7 +56,7 @@ pub(super) fn name_key(s: &str) -> String {
         .to_lowercase()
 }
 
-fn same_name(author: &Author, c: &Contributor) -> bool {
+pub(super) fn same_name(author: &Author, c: &Contributor) -> bool {
     let key = name_key(&c.name);
     !key.is_empty()
         && std::iter::once(&author.name)

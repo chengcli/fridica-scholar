@@ -164,7 +164,9 @@ OpenAlex configuration and upgrade instructions.
 
 With a matching service and client from this checkout, use `db.inventory()`
 to check coverage. The [P5 database curation guide](docs/p5/README.md)
-explains how to verify identities and distinguish authors who share a name.
+explains how to verify identities. Use `db.byline_candidates(entry_id)`
+to [compare authors who share a name](docs/p5/identity.md#compare-candidates-for-one-entry)
+without linking the paper.
 Use `db.evolution(author_id)` to follow saved citations. The
 [P6 history guide](docs/p6/README.md#try-the-local-view) shows how to
 distinguish the author's work from other papers in the graph.

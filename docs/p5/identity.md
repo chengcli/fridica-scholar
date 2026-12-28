@@ -32,6 +32,77 @@ fresh entries even if one still occupies the same position. This prevents a
 remaining A. Lee from inheriting a removed namesake's assignment. Read the
 current entries again after a correction.
 
+## Compare candidates for one entry
+
+Use `db.byline_candidates(entry_id)` to compare saved profiles for a
+specific name on a paper. Either metadata role can make this read. It uses
+one PostgreSQL snapshot and makes no provider requests. It leaves profiles,
+suggestions, assignments and events unchanged. This works on schema 0005
+with a server and Python client that include P5.2.
+
+The example uses a paper UUID from `db.papers()`. Select the position and
+source before interpreting an author match.
+
+```python
+from fridica_scholar import Library
+
+db = Library()
+paper_id = input("Paper UUID > ").strip()
+for entry in db.bylines(paper_id):
+    print(entry["source"], entry["position"], entry["contributor"]["name"], entry["id"])
+
+report = db.byline_candidates(input("Entry UUID > ").strip())
+print(report["outcome"], report["reason"], report["review_author_id"])
+for candidate in report["candidates"]:
+    author = candidate["author"]
+    print(author["name"], author["id"], author["orcid"], candidate["status"])
+    print(candidate["evidence"], candidate["conflicts"])
+```
+
+| Outcome | How to use the result |
+| --- | --- |
+| `linked` | The existing assignment is in `entry.author_id`. Inspect new conflicts before making corrections. |
+| `review` | `review_author_id` identifies one person to verify. Only a curator can confirm authorship and link the position. |
+| `unresolved` | Keep the entry provisional. The reason explains missing evidence, competing profiles, conflicting identifiers or a cleared assignment. An empty candidate list means there is no matching profile in this library. |
+
+Only `review` returns a non-null `review_author_id`. Never choose the first
+row of an unresolved result. The final UUID sort gives tied names a stable
+display order. A stale or unknown entry UUID returns HTTP 404. Refresh the
+paper's bylines to check for a source correction.
+
+### How evidence affects the result
+
+Scholar considers the linked person and profiles matching a stored ORCID,
+OpenAlex author ID, name or explicit alias. The [name rules](../discovery.md#how-scholar-ranks-suggestions)
+handle periods and family-first comma forms. Initials need an explicit
+match. No new profile is created for an unknown name.
+
+The score is for ordering within this comparison. It has no probability
+interpretation. Each kind of evidence counts at most once.
+
+| Evidence | Points | Verification |
+| --- | ---: | --- |
+| ORCID or OpenAlex author ID | 100 per identifier | The source and profile store the same value. |
+| Name or alias | 10 | The normalized name matches. |
+| Confirmed coauthor | 25 | The same person UUID is confirmed on the target and another paper confirmed for the candidate. Competing candidates are excluded as peers. |
+| Institution | 20 | The source institution matches a documented affiliation in the paper's publication year, including the start and end years. Undated papers get no credit. |
+| Shared topic | 10 | A topic from this source also occurs on another confirmed paper by the candidate. |
+
+An existing link takes precedence. An explicitly cleared position stays
+unresolved. Otherwise a unique leader needs a matching identifier or at
+least two of the last three evidence types. A tie stays unresolved.
+For example, two researchers may have the same name and collaborator.
+An affiliation matching only one of them in the publication year can
+distinguish the pair. If both were there that year, the tie remains.
+
+Conflicting profiles appear after compatible ones. A missing or different
+profile identifier for a source claim, a rejected or unlinked authorship,
+or another position with that profile or identifier blocks a recommendation
+for that person. Duplicate matching positions need distinguishing identifiers.
+A different source can flag a contradictory identity for its sole matching
+name, even if that person appears in another position. The comparison never
+assigns people by elimination.
+
 ## Verify a person and a position
 
 Use a [connected Python client](../library.md#connect-a-workstation).
@@ -116,10 +187,11 @@ does not establish employment dates.
 
 ## Namesake plan
 
-The [P5 curation plan](README.md#delivery-order) includes inventory and
-verified identities. [P2](../discovery.md#how-scholar-ranks-suggestions)
-already ranks paper suggestions. The next step is to explain competing
-identities for each source entry.
+[P2](../discovery.md#how-scholar-ranks-suggestions) ranks papers for one
+profile. [P5.2](README.md#delivery-order) compares profiles for one entry.
+The [synthetic regression cases](../../tests/discovery.rs) count correct
+first choices, false recommendations and unresolved entries separately.
+Reversible profile merges and splits are planned for P5.3.
 
 | Phase | Change | Acceptance check |
 | --- | --- | --- |

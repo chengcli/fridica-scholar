@@ -73,6 +73,16 @@ class ScholarTests(unittest.TestCase):
             with self.subTest(token=token), self.assertRaises(ValueError):
                 scholar.Library("http://127.0.0.1", token)
 
+    def test_byline_candidates_uses_a_validated_entry_uuid(self):
+        db = scholar.Library("http://127.0.0.1", "test")
+        entry = uuid4()
+        with patch.object(db, "_request") as request:
+            with self.assertRaises(ValueError):
+                db.byline_candidates("bad-id")
+            request.assert_not_called()
+            self.assertIs(db.byline_candidates(entry.hex), request.return_value)
+            request.assert_called_once_with("GET", f"bylines/{entry}/candidates")
+
     def test_evolution_encodes_filters_without_widening_a_selection(self):
         db = scholar.Library("http://127.0.0.1", "test")
         author, first, second = (str(uuid4()) for _ in range(3))

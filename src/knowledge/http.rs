@@ -304,6 +304,12 @@ pub fn router(db: Store, access: Access) -> Router {
         )
         .route("/v1/bylines/{id}", put(link_byline))
         .route(
+            "/v1/bylines/{id}/candidates",
+            get(|State(db): State<Store>, Path(id): Path<Uuid>| async move {
+                db.byline_candidates(id).await.map(Json)
+            }),
+        )
+        .route(
             "/v1/events/{id}",
             get(|State(db): State<Store>, Path(id): Path<Uuid>| async move {
                 db.history(id).await.map(Json)

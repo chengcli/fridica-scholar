@@ -154,6 +154,7 @@ curator token. Agents can submit evidence through the existing authorship API.
 | GET /v1/authors/{id}/suggestions | db.suggestions(id) | Pending papers, evidence, source, rank and review revision |
 | GET /v1/authors/{id}/trajectory | db.trajectory(id) | Confirmed papers, years, topics, collaborators and affiliations |
 | GET /v1/papers/{id}/bylines | db.bylines(id) | Ordered contributor entries by source, with person UUID and ORCID where linked |
+| GET /v1/bylines/{id}/candidates | db.byline_candidates(entry_id) | [Rank people for one position](p5/identity.md#compare-candidates-for-one-entry) and inspect evidence and conflicts |
 | PUT /v1/bylines/{id} | db.link_byline(...) | Link or clear one position with evidence and the displayed revision |
 | GET /v1/inventory | db.inventory() | [Library coverage and suggested next steps](p5/README.md#check-library-coverage) |
 | GET /v1/authors/{id}/evolution | db.evolution(id) | [Filter confirmed publications and inspect saved citation evidence](p6/README.md#try-the-local-view) |

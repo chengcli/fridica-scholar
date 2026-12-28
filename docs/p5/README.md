@@ -5,7 +5,10 @@ relationships between them. PostgreSQL is the source of truth. Zotero
 and external catalogues supply candidate records. Preserve each source's
 claims separately from the curator's decision and supporting evidence.
 
-**P5.0 and P5.1 are available in this checkout.** P5.2 is next. The
+**P5.0 through P5.2 are available in this checkout.** Use the
+[candidate comparison](identity.md#compare-candidates-for-one-entry) to
+check a name against existing profiles. P5.3 will cover reversible
+corrections to profiles. The
 [research history view and analysis plan](../p6/README.md) use these records
 and have their own acceptance checks.
 
@@ -59,7 +62,8 @@ COMMIT;
 1. **Identify the paper.** Match normalized publication identifiers and
    [source mappings](../library.md#metadata-and-sync). Keep conflicting
    identifiers separate until reviewed. Preserve the paper UUID on reimport.
-2. **Verify the person.** Select a profile and confirm a known paper through
+2. **Verify the person.** Compare profiles with `db.byline_candidates(entry_id)`.
+   Verify the identity and confirm a known paper through
    [local discovery](../discovery.md#try-local-discovery). Check each
    [source position](identity.md#verify-a-person-and-a-position) separately.
    Keep a source's ORCID claim alongside the reviewed profile identifier.
