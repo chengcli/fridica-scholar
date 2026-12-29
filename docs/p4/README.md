@@ -171,17 +171,25 @@ assessment and sometimes a second audit. All use the same provider permission.
    Reading order, continuation links, table structure and page images stay
    fixed. Missing renders, page-only failures and incorrect reading order
    require review or a fresh extraction.
-5. [Assess uncertainty](../../python/fridica_scholar/p4/understand.md)
+5. [Restore short prose gaps](../../python/fridica_scholar/p4/restore-prose.md)
+   where direct reading failed. The model checks the surrounding paragraphs,
+   visible word fragments, screenshots and repeated phrasing. It can supply
+   only the missing letters and spaces in a paragraph or abstract with one
+   to four `[unreadable]` markers. Each insertion needs an evidence note.
+   Scholar marks the exact inserted spans as inferred. Ambiguous gaps,
+   references, equations and changes to visible text stay out of this pass.
+6. [Assess uncertainty](../../python/fridica_scholar/p4/understand.md)
    when a figure or equation is still unclear. Inspect high resolution
    and native pixels, then check the surrounding paper for evidence.
    Record each detail as observed, contextual, inferred or unknown with
    its own sources and reason. The agent can assess up to eight regions
    per call and 64 per article per run. Unassessed issues stay flagged.
-6. [Audit independently](../../python/fridica_scholar/p4/audit-pdf.md)
+7. [Audit independently](../../python/fridica_scholar/p4/audit-pdf.md)
    even if the first pass was clean. A fresh agent compares the candidate
    with the PDF and page images and checks each proposed repair. Scholar
    requires matching file hashes, coverage of every page and edit, an
-   explicit pass and no unresolved issues. A disputed page reverts to
+   explicit pass and no unresolved issues. The auditor must independently
+   reach the same reading for every proposed prose insertion. A disputed page reverts to
    its earlier transcription with the auditor's findings added. A missing
    or invalid audit discards proposed edits and leaves a temporary tool
    flag on page one. Recheck the source before relying on scientific
@@ -261,8 +269,9 @@ fridica-scholar review --serve --allow-provider --auto-retry
 
 Scholar checks the live Zotero attachment before starting an automatic
 recovery cycle. Each source and PDF digest gets at most two, and the second
-runs only when the first ended without a result. A temporary Zotero outage
-defers that check. Explicit requests take priority over the next automatic job.
+runs only when the first ended without a result. An open paper that used
+both attempts before prose restoration was available gets one more automatic
+attempt if it has eligible gaps. A temporary Zotero outage defers that check. Explicit requests take priority over the next automatic job.
 
 When the provider reports a usage limit or a lost sign-in, the session
 pauses recovery, shows the provider's message below the list and asks again
@@ -380,7 +389,7 @@ hash. For a standalone PDF, supply its path, a partial bundle path and a
 new output path in the same order.
 
 If text and visual recovery have already run, add `--sections-only` to
-`repair` to go straight to screenshots, uncertainty assessment where needed
+`repair` to go straight to screenshots, prose restoration or uncertainty assessment where needed
 and another whole-paper audit.
 The CLI removes temporary screenshots when that pass finishes.
 

@@ -6,7 +6,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import article, layers, review_retry
+from . import article, layers, prose, review_retry
 
 FORMAT = "scholar.review-decision/1"
 
@@ -107,6 +107,7 @@ class Case:
     evidence: dict = field(default_factory=dict)
     manifest: str = ""
     pdf_hash: str = ""
+    retry_prose: bool = False
 
     @classmethod
     def create(cls, job, source, metadata, zotero_link, revision, *, pdf_hash=""):
@@ -284,6 +285,10 @@ def article_case(job, source, doc, metadata, link, manifest, *, repaired=False):
     ):
         # Nothing automatic is left to run. A paper must not wait where nobody sees it.
         _present(item, doc, manifest, "Automatic recovery did not finish. Check the source below.")
+        # Preserve the manual controls in a session without automatic recovery.
+        case.retry_prose = bool(layers._recovery_targets(doc, prose.PROMPT)) and (
+            review_retry.tries(path, prose=True) < review_retry.TRIES
+        )
     return case
 
 

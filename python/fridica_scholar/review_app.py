@@ -77,8 +77,12 @@ def _attempt(folder, case):
     return review_retry.attempt(folder, case.source, case.pdf_hash)
 
 
+def _used(folder, case):
+    return review_retry.tries(_attempt(folder, case), prose=case.retry_prose)
+
+
 def _spent(folder, case):
-    return review_retry.tries(_attempt(folder, case)) >= review_retry.TRIES
+    return _used(folder, case) >= review_retry.TRIES
 
 
 # After an outage, wait this long before asking the agent again. Doubles up to an hour.
@@ -144,6 +148,13 @@ class App:
             item.update(group="agent", reason="Waiting for the local recovery worker.")
         elif case.key in self.deferred and not _spent(self.folder, case):
             item.update(group="agent", reason="Waiting to verify the current PDF with Zotero.")
+        elif (
+            self.auto
+            and case.retry_prose
+            and item["decision"] == "open"
+            and not _spent(self.folder, case)
+        ):
+            item.update(group="agent", reason="Waiting for contextual prose recovery.")
         elif (
             item["group"] == "agent"
             and item["decision"] == "open"
@@ -278,11 +289,13 @@ class App:
             return
         best = None
         for case in self.cases.values():
-            if case.item["group"] != "agent" or not _allowed(case, "retry"):
+            if (case.item["group"] != "agent" and not case.retry_prose) or not _allowed(
+                case, "retry"
+            ):
                 continue
             if case.key in self.failed or self.deferred.get(case.key, 0) > time.monotonic():
                 continue
-            used = review_retry.tries(_attempt(self.folder, case))
+            used = _used(self.folder, case)
             if used >= review_retry.TRIES or (best and best[0] <= used):
                 continue
             decision = review_cases.state(self.folder, case)
@@ -319,11 +332,17 @@ class App:
                 return None
             path = _attempt(self.folder, case)
             with progress._lock(self.folder):
-                used = review_retry.tries(path)
+                used = _used(self.folder, case)
                 if used >= review_retry.TRIES:
                     return None
-                claim = {"id": case.key, "manifest": case.manifest}
-                zotero._write_json(path, {**claim, "tries": used + 1})
+                previous = article._read(path, 65536) if used else None
+                claim = {
+                    "id": case.key,
+                    "manifest": case.manifest,
+                    "tries": used + 1,
+                    "prose": True,
+                }
+                zotero._write_json(path, claim)
         binding = (case.job, case.source, case.pdf_hash, case.manifest)
         # The decision version checked by current() binds these regions to this request.
         saved = {} if automatic else review_cases.record(self.folder, case.key)
@@ -343,10 +362,11 @@ class App:
                 if automatic:
                     # An outage says nothing about this paper. Give the attempt back.
                     with progress._lock(self.folder):
-                        if used:
-                            zotero._write_json(path, {**claim, "tries": used})
-                        else:
-                            path.unlink(missing_ok=True)
+                        if json.loads(article._read(path, 65536)) == claim:
+                            if previous is not None:
+                                zotero.write_private(path, previous)
+                            else:
+                                path.unlink(missing_ok=True)
                 raise
             with self.lock:
                 self.outage, self.backoff = None, _PAUSE

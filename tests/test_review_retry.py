@@ -110,7 +110,7 @@ class ReviewRetryTests(unittest.TestCase):
             self.passes.append(prompt)
             if prompt == fail:
                 raise OSError
-            if prompt in RECOVERY:
+            if prompt in RECOVERY or prompt == "restore-prose.md":
                 self.targets.append(list(context))
                 return {"repairs": []}
             if prompt == "understand.md":
@@ -139,6 +139,24 @@ class ReviewRetryTests(unittest.TestCase):
             "doc": json.loads(raw),
         }
         return review_retry.exhausted(**(params | overrides))
+
+    def test_human_review_requires_the_prose_pass_on_the_exact_remaining_gap(self):
+        block = self.page["blocks"][2]
+        block["content"]["text"] = "The exper[unreadable] was repeated in winter."
+        block["issues"] = ["unreadable"]
+        self.page["issues"].append("unreadable")
+        self.args["manifest_sha256"] = self.save(self.doc)
+        finding = ("p1b3", "unreadable")
+        fresh = self.unresolved([finding])
+        self.assertEqual(self.passes, [*RECOVERY, "restore-prose.md", "understand.md", "audit-pdf.md"])
+        self.assertEqual(self.targets[-1], ["p1b3"])
+        self.assertTrue(self.exhausted(fresh))
+        trace = fresh / "review-exhaustion.json"
+        old = json.loads(trace.read_bytes())
+        old["passes"] = [p for p in old["passes"] if p[2] != "restore-prose.md"]
+        trace.write_bytes(layers._encode(old))
+        self.assertFalse(self.exhausted(fresh))
+        self.assertFalse(self.exhausted(self.unresolved([finding], fail="restore-prose.md")))
 
     def test_exhaustion_requires_complete_recovery_and_matching_evidence(self):
         self.assertFalse(self.exhausted(self.job))

@@ -304,8 +304,13 @@ class ArticleTests(unittest.TestCase):
             self.assertEqual(self.staged_evidence["source_sha256"], self.doc["source_sha256"])
             reply.update(assessments=self.repairs.get(prompt.name, []))
         else:
-            if prompt.name == "recover-sections.md":
-                self.assertEqual(result, "section-repair.json")
+            if prompt.name in ("recover-sections.md", "restore-prose.md"):
+                self.assertEqual(
+                    result,
+                    "restoration.json"
+                    if prompt.name == "restore-prose.md"
+                    else "section-repair.json",
+                )
                 self.sections = json.loads((cwd / "sections.json").read_bytes())
                 self.assertEqual(self.sections["source_sha256"], self.doc["source_sha256"])
                 for region in self.sections["sections"]:
@@ -748,6 +753,134 @@ json.dump({{"is_error": False, "structured_output": reply}}, sys.stdout)
         self.assertEqual(proposal["pages"][0]["blocks"][4], self.blocks[4])
         self.assertEqual(proposal["pages"][0]["issues"], ["visual"])
         self.assertEqual(proposal["pages"][0]["state"], "partial")
+
+    def missing_prose(self):
+        block = self.blocks[2]
+        block["content"]["text"] = (
+            "Δ depends o[unreadable] liquid depth. It was natur[unreadable] assume this."
+        )
+        block["issues"] = ["unreadable"]
+        self.page.update(state="partial", issues=["unreadable"])
+        self.save("partial")
+        self.repairs["restore-prose.md"] = [
+            {
+                "block_id": block["id"],
+                "fills": [
+                    {"text": "n", "reason": "The verb depends takes the preposition on."},
+                    {
+                        "text": "al to",
+                        "reason": "The phrase natural to assume completes both fragments.",
+                    },
+                ],
+            }
+        ]
+        return block
+
+    def test_contextual_restore_runs_last_then_requires_independent_audit(self):
+        block = self.missing_prose()
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            doc = parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertEqual(
+            self.passes,
+            [
+                "parse-pdf.md",
+                "recover-text.md",
+                "recover-visual.md",
+                "recover-sections.md",
+                "restore-prose.md",
+                "audit-pdf.md",
+            ],
+        )
+        self.assertEqual(self.targets[-1], ["p1b3"])
+        self.assertEqual(self.changes["p1b3"]["original"], block["content"])
+        self.assertEqual(self.audit_crops[0]["block_id"], "p1b3")
+        new = doc["pages"][0]["blocks"][2]
+        self.assertEqual(
+            new["content"]["text"], "Δ depends on liquid depth. It was natural to assume this."
+        )
+        self.assertEqual(new["attributes"], self.changes["p1b3"]["restoration"])
+        restored = new["content"]["text"]
+        for attr in reversed(new["attributes"]):
+            offset = int(attr["name"].split(".")[1])
+            self.assertEqual(attr["status"], "inferred")
+            self.assertEqual(attr["sources"], ["p1b3"])
+            self.assertTrue(restored.startswith(attr["value"], offset))
+            restored = restored[:offset] + "[unreadable]" + restored[offset + len(attr["value"]) :]
+        self.assertEqual(restored, block["content"]["text"])
+        self.assertEqual(validate_bundle(self.output, source=self.source), doc)
+
+    def test_contextual_restore_veto_and_missing_coverage_revert_all_fills(self):
+        original = self.missing_prose()
+        for i, audit in enumerate(
+            [
+                {
+                    "verdict": "review",
+                    "findings": [{"page": 1, "block_id": "p1b3", "issue": "unreadable"}],
+                },
+                {"checked_repairs": []},
+                {"checked_pages": []},
+            ]
+        ):
+            self.audit = audit
+            out = self.output.with_name(f"attempt-{i}")
+            with (
+                patch.object(subprocess, "run", side_effect=self.codex),
+                self.assertRaisesRegex(ArticleError, "saved for review"),
+            ):
+                article.repair_pdf(
+                    self.source, self.job, out, allow_provider=True, sections_only=True
+                )
+            self.assertEqual(
+                self.passes[-3:], ["recover-sections.md", "restore-prose.md", "audit-pdf.md"]
+            )
+            self.assertEqual(
+                validate_bundle(out, allow_partial=True)["pages"][0]["blocks"][2], original
+            )
+
+    def test_contextual_restore_excludes_unsafe_targets_and_insertions(self):
+        from fridica_scholar import prose
+
+        block = self.missing_prose()
+        for text in (
+            "[unreadable]",
+            "The total is 4[unreadable] cm.",
+            "The value is x = [unreadable] plus more.",
+            "An observed value [unreadable][unreadable] is here.",
+            "An observed value " + "[unreadable] a " * 5,
+        ):
+            with patch.dict(block["content"], text=text):
+                self.assertFalse(prose.eligible(block))
+        for role in ("reference", "title", "author", "header"):
+            with patch.dict(block["content"], role=role):
+                self.assertFalse(prose.eligible(block))
+        with patch.dict(block, issues=["unreadable", "geometry"]):
+            self.assertFalse(prose.eligible(block))
+        self.assertFalse(prose.eligible(dict(self.blocks[3], issues=["unreadable"])))
+        fills = self.repairs["restore-prose.md"][0]["fills"]
+        for value in ("", "42", "a" * 25, "a b c d", "=", "−", "[unreadable]", "a\nb"):
+            with self.assertRaises(ArticleError):
+                prose.restore(block, [dict(fills[0], text=value), fills[1]])
+        for invalid in (fills[:1], fills + fills, [dict(fills[0], reason=" "), fills[1]]):
+            with self.assertRaises(ArticleError):
+                prose.restore(block, invalid)
+
+    def test_contextual_restore_skipped_after_visual_success(self):
+        block = self.missing_prose()
+        content = dict(
+            block["content"], text="Δ depends on liquid depth. It was natural to assume this."
+        )
+        self.repairs["recover-sections.md"] = [
+            {
+                "block_id": "p1b3",
+                "bbox_pt": None,
+                "content_json": json.dumps(content),
+                "evidence": "Printed words visible.",
+            }
+        ]
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            doc = article.repair_pdf(self.source, self.job, self.output, allow_provider=True)
+        self.assertNotIn("restore-prose.md", self.passes)
+        self.assertNotIn("attributes", doc["pages"][0]["blocks"][2])
 
     def test_damaged_reference_preserves_surrounding_text_and_scope(self):
         block = self.blocks[2]

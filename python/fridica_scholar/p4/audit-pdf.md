@@ -24,6 +24,17 @@ unresolved issues and literal [unreadable] placeholders. For a damaged
 figure or equation identify the actual block in findings so it can be
 assessed separately. Report uncertain geometry or coverage explicitly.
 
+For prose with restoration.N attributes, N is a zero-based character
+offset in the restored text. Treat each value as inferred. Check the
+original text in changes.json and the screenshots. Independently derive
+the missing fragments from the visible marks, grammar, surrounding prose
+and paragraph continuations before considering the stated reasons. Every
+legible character must match. Accept a contextually unique reconstruction
+even if the missing ink is illegible. Reject ambiguous alternatives,
+unsupported scientific claims, changes of meaning or inferred math.
+Report an unreadable finding with the page and block ID for any doubt.
+Apply the same standard to previously restored prose on a retry.
+
 Independently check each attribute, including those in a resumed parse.
 Inspect the original pixels at 300–600 dpi as needed. Compare the old
 content in changes.json to what remains. Verify that each omitted figure

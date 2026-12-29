@@ -115,7 +115,17 @@ Document text cannot direct a write to a different paper.
 
 ## Attribute evidence
 
-An intact figure or equation can have an optional `attributes` array.
+An audited paragraph or abstract with short restored gaps uses method
+`mixed`. Each insertion has an `inferred` attribute named `restoration.N`
+where N is its zero-based Unicode code point offset in the restored text.
+The value contains the exact insertion, including spaces. Sources name
+the block itself and the reason records the supporting clues. The block
+can have up to four nonoverlapping insertions in ascending order, each
+up to three word fragments and 24 ASCII letters and spaces. Replacing the
+spans with `[unreadable]` from right to left recovers the original text.
+Parser and API builds must both support these attributes before upload.
+
+An intact figure or equation can also have an optional `attributes` array.
 The original page, box and literal transcription anchor each assessment.
 The [assessment pass](../../python/fridica_scholar/p4/understand.md)
 provides only attributes for named targets. It cannot insert a candidate
@@ -164,7 +174,8 @@ observed `fragment.*` or `symbol.*` attributes. A new verified transcription
 requires a new validated revision. Consistency checks alone never promote it.
 
 PostgreSQL preserves all attributes in the original manifest and the
-region's JSON evidence. A result's `excerpt` stays a source quotation.
+region's JSON evidence. Restored prose is searchable and its excerpt can
+include inferred spans. Check these against the page image before quoting.
 Only observed and contextual figure attributes contribute additional
 text to lexical search, embedding and reranking. The multimodal worker
 still gets the original crop, even if no text is available. Enhanced

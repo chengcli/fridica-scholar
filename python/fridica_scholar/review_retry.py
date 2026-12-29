@@ -77,12 +77,17 @@ def retire(job):
     return True
 
 
-def tries(path):
+def tries(path, *, prose=False):
     """Automatic attempts already used. A record from before the count stands for one."""
     if not os.path.lexists(path):
         return 0
     try:
-        used = json.loads(article._read(path, 65536)).get("tries", 1)
+        record = json.loads(article._read(path, 65536))
+        used = record.get("tries", 1)
+        # Give an old, spent PDF one opportunity to try the new pass. The
+        # claim records the capability before work starts, even on a crash.
+        if prose and type(used) is int and used == TRIES and "prose" not in record:
+            return TRIES - 1
         return used if type(used) is int and 0 < used < TRIES else TRIES
     except (OSError, ValueError, AttributeError, RecursionError):
         # An unreadable record must not reopen the chain.
@@ -92,7 +97,7 @@ def tries(path):
 def _required(doc):
     required = layers.RecoveryTrace()
     for prompt in layers._RECOVERY:
-        targets = layers._targets(doc, screenshots=prompt == layers._SECTIONS)
+        targets = layers._recovery_targets(doc, prompt)
         required.select(doc, prompt, targets)
     required.select(doc, layers._UNDERSTAND, uncertainty.targets(doc))
     return required.attempts
@@ -231,6 +236,8 @@ def _corrected(doc, edit):
                     # An equation keeps both representations consistent: whatever the
                     # reviewer read is the plain text and the LaTeX of the region.
                     block["content"]["latex"] = text
+                else:
+                    block.pop("attributes", None)  # Supersede any inferred prose.
             block["method"] = "manual"
             resolved = not layers._has_placeholder(block["content"])
             if resolved:

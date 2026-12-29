@@ -48,10 +48,10 @@ class ReviewAppTests(unittest.TestCase):
         self.doc = article.validate_bundle(EXAMPLE, source=pdf, destination=self.bundle)
         self.flag("visual")
 
-    def flag(self, issue):
+    def flag(self, issue, index=4):
         page = self.doc["pages"][0]
         page.update(state="partial", issues=[issue])
-        page["blocks"][4]["issues"] = [issue]
+        page["blocks"][index]["issues"] = [issue]
         raw = json.dumps(self.doc).encode()
         (self.bundle / "out/document.json").write_bytes(raw)
         receipt = {
@@ -226,6 +226,69 @@ class ReviewAppTests(unittest.TestCase):
         self.assertTrue(stuck["ignorable"])
         self.assertIsNone(self.app._next())
         self.assertIn("Human review (1)", (self.folder / "review.html").read_text())
+
+    def test_passing_prose_audit_clears_human_review_without_approval(self):
+        blocks = self.doc["pages"][0]["blocks"]
+        blocks[4]["issues"] = []
+        blocks[2]["content"]["text"] = "The exper[unreadable] was repeated in winter."
+        self.flag("unreadable", index=2)
+        item = self.load()
+        case = self.app.cases[item["id"]]
+        review_app._attempt(self.folder, case).write_text(json.dumps({"tries": 2}))
+        self.assertEqual(self.load()["group"], "human")
+        self.load(allow_provider=True, auto_retry=True)
+        fill = {"text": "iment", "reason": "Repeated noun in the preceding sentence."}
+        replies = [{"repairs": []}] * 3 + [
+            {"repairs": [{"block_id": "p1b3", "fills": [fill]}]},
+            {
+                "source_sha256": self.doc["source_sha256"],
+                "checked_pages": [1],
+                "checked_repairs": ["p1b3"],
+                "verdict": "pass",
+                "findings": [],
+            },
+        ]
+        with (
+            patch.object(zotero, "check_source"),
+            patch.object(layers, "_pass", side_effect=replies),
+        ):
+            fresh = self.app._recover(*self.app._next())
+        doc = article.validate_bundle(fresh / "bundle", source=fresh / "input.pdf")
+        self.assertEqual(doc["pages"][0]["blocks"][2]["attributes"][0]["status"], "inferred")
+        self.assertNotIn(review_retry.ACCEPTED, doc["producer"]["tools"])
+        repaired = self.load(allow_provider=True, auto_retry=True)
+        self.assertEqual(repaired["group"], "accepted")
+        self.assertTrue(repaired["readonly"])
+        self.assertIsNone(self.app._next())
+        self.assertIn("Human review (0)", (self.folder / "review.html").read_text())
+
+    def test_previous_attempt_limit_opens_once_for_new_prose_pass(self):
+        block = self.doc["pages"][0]["blocks"][2]
+        block["content"]["text"] = "The exper[unreadable] was repeated in winter."
+        block["issues"] = ["unreadable"]
+        self.flag("unreadable")
+        item = self.load()
+        case = self.app.cases[item["id"]]
+        path = review_app._attempt(self.folder, case)
+        old = {"id": case.key, "manifest": case.manifest, "tries": 2}
+        path.write_text(json.dumps(old))
+        self.assertEqual(self.load()["group"], "human")
+        self.assertIsNone(self.app._next())
+        for outage in (True, False):
+            self.assertEqual(self.load(allow_provider=True, auto_retry=True)["group"], "agent")
+            task = self.app._next()
+            self.assertEqual(task[0].key, case.key)
+            failure = article.ProviderUnavailable("offline") if outage else ValueError("invalid")
+            with (
+                patch.object(zotero, "check_source"),
+                patch.object(review_retry, "run", side_effect=failure),
+                self.assertRaises(type(failure)),
+            ):
+                self.app._recover(*task)
+            if outage:
+                self.assertEqual(json.loads(path.read_bytes()), old)
+        self.assertEqual(self.load(allow_provider=True, auto_retry=True)["group"], "human")
+        self.assertIsNone(self.app._next())
 
     def test_provider_outage_pauses_recovery_without_spending_the_attempt(self):
         outage = article.ProviderUnavailable("Claude is unavailable: You've hit your limit")

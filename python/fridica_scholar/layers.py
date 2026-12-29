@@ -7,7 +7,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import article, uncertainty
+from . import article, prose, uncertainty
 from .article import (
     _MAX_BYTES,
     _MAX_FILE,
@@ -21,7 +21,7 @@ _RECOVERABLE = {"unreadable", "math", "table", "visual"}
 _SECTIONS = "recover-sections.md"
 _UNDERSTAND = "understand.md"
 _MAX_ASSESSMENTS = 64
-_RECOVERY = ("recover-text.md", "recover-visual.md", _SECTIONS)
+_RECOVERY = ("recover-text.md", "recover-visual.md", _SECTIONS, prose.PROMPT)
 _DAMAGED = "[damaged reference]"
 _FAILURES = (ValueError, OSError, OverflowError, RecursionError)
 _PENDING = "fridica-scholar/audit-pending"
@@ -68,6 +68,8 @@ def _pass(job, doc, data, prompt, context, timeout, cancel):
     result = "audit" if audit else "repair"
     if prompt == _SECTIONS:
         result = "section-repair"
+    elif prompt == prose.PROMPT:
+        result = "restoration"
     elif prompt == _UNDERSTAND:
         result = "understanding"
     with tempfile.TemporaryDirectory(prefix="scholar-layer-") as tmp:
@@ -89,14 +91,14 @@ def _pass(job, doc, data, prompt, context, timeout, cancel):
         stage("changes.json" if audit else "targets.json", _encode(context))
         for name in (prompt, "document.schema.json", result + ".schema.json"):
             stage(name, _resource(name))
-        crops = context if prompt in (_SECTIONS, _UNDERSTAND) else []
+        crops = context if prompt in (_SECTIONS, _UNDERSTAND, prose.PROMPT) else []
         if audit:
             # A displaced box can point at an entirely different line. Give
             # the auditor a fresh render at each proposed location.
             crops = [
                 ident
                 for ident, change in context.items()
-                if "geometry" in change.get("original_issues", [])
+                if "geometry" in change.get("original_issues", []) or "restoration" in change
             ]
         if crops:
             from . import sections
@@ -124,6 +126,17 @@ def _pass(job, doc, data, prompt, context, timeout, cancel):
             "Layer checked a different manifest",
         )
         return report
+
+
+def _recovery_targets(doc, prompt):
+    if prompt == prose.PROMPT:
+        return [
+            block["id"]
+            for page in doc["pages"]
+            for block in page["blocks"]
+            if prose.eligible(block)
+        ]
+    return _targets(doc, screenshots=prompt == _SECTIONS)
 
 
 def _targets(doc, *, screenshots=False):
@@ -252,7 +265,7 @@ def _reference_exception(block, content):
     )
 
 
-def _propose(doc, repairs, targets, *, screenshots=False):
+def _propose(doc, repairs, targets, *, screenshots=False, restore=False):
     """Accept only complete content replacements for explicitly flagged blocks."""
     proposed = deepcopy(doc)
     changes = {}
@@ -270,6 +283,11 @@ def _propose(doc, repairs, targets, *, screenshots=False):
                 continue
             edit = edits[ident]
             old = block["content"]
+            if restore:
+                content, attributes = prose.restore(block, edit["fills"])
+                changes[ident] = {"original": old, "restoration": attributes}
+                block.update(content=content, attributes=attributes, issues=[], method="mixed")
+                continue
             content = json.loads(edit["content_json"], object_pairs_hook=article._object)
             _require(
                 isinstance(content, dict)
@@ -310,6 +328,8 @@ def _propose(doc, repairs, targets, *, screenshots=False):
     data = _encode(proposed)
     _require(len(data) <= _MAX_FILE, "Repair exceeds manifest size limit")
     _document(data, "document")
+    if restore:
+        article._attributes(proposed, data)
     for page in proposed["pages"]:
         article._blocks(page, previous)
         for block in page["blocks"]:
@@ -413,10 +433,9 @@ def process(job, timeout, cancel, *, resume, sections_only=False, assess_only=Fa
         data = _encode(doc)
     baseline = deepcopy(doc)
     changes = {}
-    prompts = (_SECTIONS,) if sections_only else _RECOVERY
+    prompts = (_SECTIONS, prose.PROMPT) if sections_only else _RECOVERY
     for prompt in () if assess_only else prompts:
-        screenshots = prompt == _SECTIONS
-        targets = _targets(doc, screenshots=screenshots)
+        targets = _recovery_targets(doc, prompt)
         if trace is not None:
             targets = trace.select(doc, prompt, targets)
         if not targets:
@@ -424,7 +443,13 @@ def process(job, timeout, cancel, *, resume, sections_only=False, assess_only=Fa
         try:
             reply = _pass(job, doc, data, prompt, targets, timeout, cancel)
             if reply["repairs"]:
-                doc, data, new = _propose(doc, reply["repairs"], targets, screenshots=screenshots)
+                doc, data, new = _propose(
+                    doc,
+                    reply["repairs"],
+                    targets,
+                    screenshots=prompt == _SECTIONS,
+                    restore=prompt == prose.PROMPT,
+                )
                 changes.update(new)
                 if trace is not None and len(new) != len(reply["repairs"]):
                     trace.failed = True
