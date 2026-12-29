@@ -282,6 +282,27 @@ class ReviewAppTests(unittest.TestCase):
         self.assertEqual(self.load(allow_provider=True, auto_retry=True)["group"], "human")
         self.assertIsNone(self.app._next())
 
+    def test_dense_cover_gets_one_retry_after_the_old_margin_pass(self):
+        blocks = self.doc["pages"][0]["blocks"]
+        blocks[4]["issues"] = []
+        blocks[0]["bbox_pt"] = [410, 6, 448, 50]
+        blocks[0]["content"]["text"] = "Editorial board\n" * 24
+        self.flag("visual", index=0)
+        item = self.load()
+        path = review_app._attempt(self.folder, self.app.cases[item["id"]])
+        path.write_text(json.dumps({"tries": 2, "prose": True, "margin": True}))
+        self.assertEqual(self.load(allow_provider=True, auto_retry=True)["group"], "agent")
+        task = self.app._next()
+        self.assertEqual(task[0].new_passes, ("cover",))
+        with (
+            patch.object(zotero, "check_source"),
+            patch.object(layers, "_pass", side_effect=self.unresolved),
+        ):
+            self.app._recover(*task)
+        self.assertTrue(json.loads(path.read_bytes())["cover"])
+        self.assertEqual(self.load(allow_provider=True, auto_retry=True)["group"], "human")
+        self.assertIsNone(self.app._next())
+
     def test_previous_attempt_limit_opens_once_for_new_prose_pass(self):
         block = self.doc["pages"][0]["blocks"][2]
         block["content"]["text"] = "The exper[unreadable] was repeated in winter."

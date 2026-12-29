@@ -342,6 +342,7 @@ class App:
                     "tries": used + 1,
                     "prose": True,
                     "margin": True,
+                    "cover": True,
                 }
                 zotero._write_json(path, claim)
         binding = (case.job, case.source, case.pdf_hash, case.manifest)

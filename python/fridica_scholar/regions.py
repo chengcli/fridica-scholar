@@ -6,6 +6,7 @@ from .article import _require
 
 PROMPT = "classify-margin.md"
 OMITTED = "fridica-scholar/audited-publisher-exclusion"
+_SHORT_TEXT = 160
 
 
 def linked(doc):
@@ -26,7 +27,7 @@ def _margin_text(block, page):
     left, top, right, bottom = block["bbox_pt"]
     height = page["height_pt"]
     size = len(content["text"])
-    if size <= 160:
+    if size <= _SHORT_TEXT:
         return bottom <= height * 0.22 or top >= height * 0.85
 
     # A miniature journal cover can contain an entire editorial board.
@@ -61,6 +62,18 @@ def targets(doc):
             ):
                 selected.append(block["id"])
     return selected[:64]
+
+
+def retry_key(doc):
+    """Prior margin checks did not examine dense cover thumbnails."""
+    candidates = set(targets(doc))
+    if not candidates:
+        return None
+    for page in doc["pages"]:
+        for block in page["blocks"]:
+            if block["id"] in candidates and len(block["content"]["text"]) > _SHORT_TEXT:
+                return "cover"
+    return "margin"
 
 
 def proposed(reply, candidates):

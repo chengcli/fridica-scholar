@@ -286,11 +286,9 @@ def article_case(job, source, doc, metadata, link, manifest, *, repaired=False):
         # Nothing automatic is left to run. A paper must not wait where nobody sees it.
         _present(item, doc, manifest, "Automatic recovery did not finish. Check the source below.")
         # Preserve the manual controls in a session without automatic recovery.
-        available = tuple(
-            name
-            for name, prompt in (("prose", prose.PROMPT), ("margin", regions.PROMPT))
-            if layers._recovery_targets(doc, prompt)
-        )
+        available = ("prose",) if layers._recovery_targets(doc, prose.PROMPT) else ()
+        if margin := regions.retry_key(doc):
+            available += (margin,)
         if review_retry.tries(path, new_passes=available) < review_retry.TRIES:
             case.new_passes = available
     return case
