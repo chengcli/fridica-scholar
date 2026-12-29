@@ -629,6 +629,9 @@ def process(
             continue
         try:
             if prompt == regions.PROMPT:
+                # Send corroborated banner panels straight to the whole-page auditor.
+                changes.update(regions.masthead(doc, targets))
+                targets = [i for i in targets if i not in changes]
                 for start in range(0, len(targets), 8):
                     batch = targets[start : start + 8]
                     reply = _pass(job, doc, data, prompt, batch, timeout, cancel)

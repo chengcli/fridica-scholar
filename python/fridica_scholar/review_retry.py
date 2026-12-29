@@ -96,6 +96,8 @@ def tries(path, *, new_passes=()):
 
 def recheck_key(doc):
     """Give older cases one attempt with the applicable targeted checks."""
+    if regions.masthead(doc, regions.targets(doc)):
+        return "masthead"
     if layers._recovery_targets(doc, prose.PROOFREAD):
         return "proofread"
     for page in doc["pages"]:

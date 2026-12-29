@@ -16,6 +16,7 @@ from uuid import uuid4
 from fridica_scholar import (
     article,
     layers,
+    regions,
     review,
     review_app,
     review_cases,
@@ -53,6 +54,9 @@ class ReviewAppTests(unittest.TestCase):
         page.update(state="partial", issues=[issue])
         if index is not None:
             page["blocks"][index]["issues"] = [issue]
+        self.save_partial()
+
+    def save_partial(self):
         raw = json.dumps(self.doc).encode()
         (self.bundle / "out/document.json").write_bytes(raw)
         receipt = {
@@ -416,6 +420,91 @@ class ReviewAppTests(unittest.TestCase):
             self.app._recover(*task)
         self.assertTrue(json.loads(path.read_bytes())["margin"])
         self.assertEqual(self.load(allow_provider=True, auto_retry=True)["group"], "human")
+        self.assertIsNone(self.app._next())
+
+    def journal_banner(self):
+        blocks = self.doc["pages"][0]["blocks"]
+        blocks[4]["issues"] = []
+        header = blocks.pop(0)
+        for index, (box, text, issues) in enumerate([
+            ([25, 8, 75, 45], "EXAMPLE", ["visual"]),
+            ([200, 14, 300, 25], "Clouds", []),
+            ([110, 34, 390, 44], "journal homepage: www.example.com/locate/clouds", []),
+            ([410, 6, 465, 45], "CLOUDS\nJournal of Weather\n[unreadable]", ["unreadable"]),
+        ]):
+            content = dict(header["content"], text=text)
+            blocks.insert(index, dict(header, bbox_pt=box, content=content, issues=issues))
+        for n, block in enumerate(blocks, 1):
+            block["id"] = f"p1b{n}"
+        self.doc["pages"][0]["issues"] = ["visual", "unreadable"]
+        self.save_partial()
+        return blocks
+
+    def test_journal_banner_requires_separate_matching_header_panels(self):
+        logo, journal, link, cover, title, *_ = self.journal_banner()
+
+        def proposals():
+            return set(regions.masthead(self.doc, regions.targets(self.doc)))
+
+        self.assertEqual(proposals(), {"p1b1", "p1b4"})
+        with patch.dict(title["content"], role="heading"):
+            self.assertFalse(proposals())
+        with patch.dict(link["content"], text="See our research website"):
+            self.assertFalse(proposals())
+        with patch.dict(logo["content"], role="author"):
+            self.assertEqual(proposals(), {"p1b4"})
+        with patch.dict(logo["content"], text="Unrelated"):
+            self.assertEqual(proposals(), {"p1b4"})
+        with patch.dict(journal["content"], text="Other journal"):
+            self.assertEqual(proposals(), {"p1b1"})
+        with patch.dict(cover["content"], text="CLOUDS\nDOI 10.1234/paper"):
+            self.assertEqual(proposals(), {"p1b1"})
+        with patch.dict(cover, bbox_pt=[410, 6, 465, 60]):
+            self.assertEqual(proposals(), {"p1b1"})
+        with patch.dict(title, attributes=[{"sources": ["p1b4"]}]):
+            self.assertEqual(proposals(), {"p1b1"})
+
+    def test_spent_banner_goes_directly_to_audit_and_preserves_article(self):
+        self.journal_banner()
+        task = self.spent_layout()
+        self.assertEqual(task[0].new_passes, ("masthead",))
+        audit = {
+            "source_sha256": self.doc["source_sha256"], "checked_pages": [1],
+            "checked_repairs": ["p1b1", "p1b4"], "verdict": "pass", "findings": [],
+        }
+        with (
+            patch.object(zotero, "check_source"),
+            patch.object(layers, "_pass", return_value=audit) as agent,
+        ):
+            fresh = self.app._recover(*task)
+        agent.assert_called_once()
+        self.assertEqual(agent.call_args.args[3], "audit-pdf.md")
+        doc = article.validate_bundle(fresh / "bundle", source=fresh / "input.pdf")
+        self.assertIn(regions.OMITTED, doc["producer"]["tools"])
+        original = self.doc["pages"][0]
+        self.assertEqual(doc["pages"][0]["raster"], original["raster"])
+        self.assertEqual(
+            [b["content"] for b in doc["pages"][0]["blocks"]],
+            [b["content"] for b in original["blocks"] if b["id"] not in audit["checked_repairs"]],
+        )
+        self.assertTrue(self.load()["readonly"])
+
+    def test_disputed_banner_keeps_both_panels_without_repeated_retries(self):
+        self.journal_banner()
+        task = self.spent_layout()
+        audit = {
+            "source_sha256": self.doc["source_sha256"], "checked_pages": [1],
+            "checked_repairs": ["p1b1", "p1b4"], "verdict": "review",
+            "findings": [{"page": 1, "block_id": "p1b4", "issue": "unreadable"}],
+        }
+        with (
+            patch.object(zotero, "check_source"),
+            patch.object(layers, "_pass", return_value=audit),
+        ):
+            self.assertIsNone(self.app._recover(*task))
+        item = self.load(allow_provider=True, auto_retry=True)
+        self.assertEqual(item["id"], task[0].key)
+        self.assertEqual([f["block"] for f in item["flags"]], ["p1b1", "p1b4"])
         self.assertIsNone(self.app._next())
 
     def test_dense_cover_gets_one_retry_after_the_old_margin_pass(self):

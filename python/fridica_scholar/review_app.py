@@ -343,6 +343,7 @@ class App:
                     "prose": True,
                     "margin": True,
                     "cover": True,
+                    "masthead": True,
                     "layout": True,
                     "grid_or_contour": True,
                     "proofread": True,
@@ -362,7 +363,7 @@ class App:
                     allow_provider=self.provider,
                     still_current=current,
                     recheck=automatic and case.new_passes in (
-                        ("layout",), ("grid_or_contour",), ("proofread",)
+                        ("layout",), ("grid_or_contour",), ("proofread",), ("masthead",)
                     ),
                     **changes,
                 )
