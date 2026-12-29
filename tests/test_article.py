@@ -784,6 +784,45 @@ json.dump({{"is_error": False, "structured_output": reply}}, sys.stdout)
         self.assertIn("fridica-scholar/audited-publisher-exclusion", doc["producer"]["tools"])
         self.assertEqual(validate_bundle(self.output, source=self.source), doc)
 
+    def test_cover_thumbnail_with_unreadable_fine_print_can_clear_review(self):
+        self.banner()
+        cover = self.blocks[0]
+        cover["bbox_pt"] = [410, 6, 448, 50]
+        cover["content"]["text"] = "ISSN [unreadable]\nEditors\n" + "Journal editor\n" * 26
+        cover["issues"].append("unreadable")
+        self.page["issues"].append("unreadable")
+        self.save("partial")
+        self.audit.update(verdict="pass", findings=[])
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            doc = parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertEqual(self.passes, ["parse-pdf.md", "classify-margin.md", "audit-pdf.md"])
+        page = doc["pages"][0]
+        self.assertEqual(page["issues"], [])
+        self.assertEqual(page["raster"], self.page["raster"])
+        self.assertEqual(
+            [b["content"] for b in page["blocks"]], [b["content"] for b in self.blocks[1:]]
+        )
+        self.assertEqual(validate_bundle(self.output, source=self.source), doc)
+
+    def test_dense_margin_text_requires_a_small_box_above_a_known_title(self):
+        from fridica_scholar import regions
+
+        self.banner()
+        cover = self.blocks[0]
+        cover["content"]["text"] = "Journal editor\n" * 26
+        self.assertEqual(regions.targets(self.doc), [])  # Full-width running header.
+        cover["bbox_pt"] = [410, 6, 448, 54]
+        self.assertEqual(regions.targets(self.doc), [])  # Overlaps the title band.
+        cover["bbox_pt"] = [410, 6, 448, 50]
+        self.assertEqual(regions.targets(self.doc), ["p1b1"])
+        for role in ("author", "paragraph", "footnote", "footer"):
+            with patch.dict(cover["content"], role=role):
+                self.assertEqual(regions.targets(self.doc), [])
+        with patch.dict(self.blocks[1]["content"], role="heading"):
+            self.assertEqual(regions.targets(self.doc), [])
+        cover["content"]["text"] = "x" * 2049
+        self.assertEqual(regions.targets(self.doc), [])
+
     def test_repeated_publisher_marks_use_small_batches_and_one_audit(self):
         self.banner()
         for i in range(8):

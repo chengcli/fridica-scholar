@@ -27,8 +27,11 @@ assessed separately. Report uncertain geometry or coverage explicitly.
 For each outside_article proposal, inspect the original block, both
 screenshots and the entire page. The candidate remains in the manifest
 with its flags until you confirm it. Accept omission only for material
-entirely outside the article, like a publisher logo or masthead. Do not
-count that block's flags as outstanding if confirmed. Include its ID in
+entirely outside the article, like a publisher logo or masthead. For a
+miniature journal cover, verify the whole box belongs to that cover and
+the article's citation, title, authors and scientific figures are intact.
+Unreadable fine print confined to a verified cover is outside the article.
+Do not count that block's flags as outstanding if confirmed. Include its ID in
 checked_repairs. If uncertain, mixed with content, or carrying article
 metadata, report a finding for that block. Never excuse other issues on
 the same page. On later audits a producer marker ending in

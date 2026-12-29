@@ -19,26 +19,45 @@ def linked(doc):
     return protected
 
 
+def _margin_text(block, page):
+    content = block["content"]
+    if content["kind"] != "text" or content["role"] not in ("header", "footer", "other"):
+        return False
+    left, top, right, bottom = block["bbox_pt"]
+    height = page["height_pt"]
+    size = len(content["text"])
+    if size <= 160:
+        return bottom <= height * 0.22 or top >= height * 0.85
+
+    # A miniature journal cover can contain an entire editorial board.
+    # Send dense print only from a small box wholly above the article title.
+    return (
+        size <= 2048
+        and content["role"] != "footer"
+        and bottom <= height * 0.22
+        and bottom - top <= height * 0.16
+        and right - left <= page["width_pt"] * 0.25
+        and bottom <= min(
+            (b["bbox_pt"][1] for b in page["blocks"] if b["content"].get("role") == "title"),
+            default=0,
+        )
+    )
+
+
 def targets(doc):
-    """Only short, isolated text in a page margin can be set aside."""
+    """Select isolated margin text for classification, never for automatic deletion."""
     protected = linked(doc)
     selected = []
     for page in doc["pages"]:
         if not page["raster"] or page["state"] == "failed":
             continue
-        height = page["height_pt"]
         for block in page["blocks"]:
-            content = block["content"]
-            _, top, _, bottom = block["bbox_pt"]
             if (
                 block["issues"]
                 and set(block["issues"]) <= {"visual", "unreadable", "geometry", "order"}
                 and block["id"] not in protected
                 and "attributes" not in block
-                and content["kind"] == "text"
-                and content["role"] in ("header", "footer", "other")
-                and len(content["text"]) <= 160
-                and (bottom <= height * 0.22 or top >= height * 0.85)
+                and _margin_text(block, page)
             ):
                 selected.append(block["id"])
     return selected[:64]

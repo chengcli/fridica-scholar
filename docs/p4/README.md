@@ -157,7 +157,10 @@ assessment and sometimes a second audit. All use the same provider permission.
    Scholar checks the receipt, document structure and page images.
 2. [Check page margins](../../python/fridica_scholar/p4/classify-margin.md)
    when flagged headers, footers or other short margin text might be
-   publisher logos, mastheads or navigation. Each classifier call sees at most
+   publisher logos, mastheads or navigation. A small box entirely above
+   the article title may contain a miniature journal cover. Scholar checks
+   up to 2,048 characters in these boxes because the cover may list editors
+   and issue details in tiny print. Each classifier call sees at most
    eight blocks and their local crops, up to 64 blocks per pass. The auditor checks
    each proposed omission against the whole page before Scholar removes
    the block. A disputed page retains its original blocks. Article text,

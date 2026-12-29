@@ -6,10 +6,14 @@ inspection and computing the SHA-256 of document.json.
 
 List an exclusion only if the entire box is clearly publisher furniture
 outside the article, such as a journal masthead, publisher logo, journal
-navigation banner or platform watermark. Give a brief visual reason.
-Never exclude a title, byline, affiliation, abstract, identifier, date,
+navigation banner or platform watermark. A miniature journal cover inside
+the masthead may include tiny artwork, an ISSN, issue details, editors and
+unreadable fine print. If the crops clearly show a separate cover thumbnail
+and nothing from the article, classify the entire thumbnail as one unit.
+Do not try to reconstruct its fine print. Give a brief visual reason.
+Never exclude an article title, byline, affiliation, abstract, identifier, date,
 citation, footnote, body passage, scientific graphic or data. A journal
 name in a citation is not a logo. Position alone is insufficient. Keep
-mixed, ambiguous and illegible regions. Return an empty exclusions array
+mixed regions and any region whose purpose is unclear. Return an empty exclusions array
 when unsure. No edits, whole pages or neighboring blocks. Return the hash
 of document.json as manifest_sha256.
