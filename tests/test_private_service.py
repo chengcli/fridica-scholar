@@ -294,6 +294,9 @@ class PrivateLibraryTests(ServiceFixture):
             self.assertEqual(
                 clients[2].search("Ntotal", encoder=encoder)["results"], []
             )
+            question = "How do clouds vary with latitude in summer?"
+            self.assertEqual(bob.search(question)["results"][0]["doi"], DOI)
+            self.assertEqual(clients[2].search(question)["results"], [])
             self.sql(
                 f"UPDATE scholar_libraries SET default_profile_id=repeat('f',64) WHERE id='{libraries[1 - w]}';"
             )

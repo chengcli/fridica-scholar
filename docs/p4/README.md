@@ -161,7 +161,12 @@ assessment and sometimes a second audit. All use the same provider permission.
    the article title may contain a miniature journal cover. Scholar checks
    up to 2,048 characters in these boxes because the cover may list editors
    and issue details in tiny print. This includes a first-page graphic
-   above the title with no caption, description or evidence links. Each classifier call sees at most
+   above the title with no caption, description or evidence links.
+   On the first page, Scholar can send two kinds of flagged header panels
+   directly to the auditor. A logo beside the journal homepage must match
+   its publisher domain. A cover thumbnail on the other side must repeat
+   the journal name in the center. Both must sit entirely above the title.
+   Other candidates go to the margin classifier. Each classifier call sees at most
    eight blocks and their local crops, up to 64 blocks per pass. The auditor checks
    each proposed omission against the whole page before Scholar removes
    the block. A disputed page retains its original blocks. Article text,
@@ -661,6 +666,14 @@ for hit in result["results"]:
 - The server applies the grant and paper filters before ranking. Confirmed
   authorship, year, collection and tag rules follow the metadata API. An exact
   DOI, bibcode or arXiv match stays first.
+- Lexical search keeps strict matching for short keyword queries. For questions
+  with 3–24 distinct indexed words, it drops common English words and looks
+  for word variants using alphabetic English stem prefixes of at least four
+  letters. Numbers remain literal. A metadata record or evidence region must
+  match at least two distinct terms, or the sole remaining term. Matches in
+  different regions cannot satisfy this threshold together. Ranking rewards
+  coverage, terms that are rare among the eligible papers and metadata matches.
+  This uses the existing PostgreSQL text index without re-embedding.
 - Each paper gets one vote per list from full-text, article, evidence and
   optionally style retrieval. Reciprocal rank fusion uses the first 50 papers
   per list and sums `1 / (60 + rank)` with UUID tie breaks. Missing encoders,
@@ -723,7 +736,10 @@ python scripts/evaluate_retrieval.py cases.json --model "$ENCODER" \
 ```
 
 The script reports ranks in input order, Recall@10, nDCG@10, median and p95
-search time. Omit `--reranker` for lexical and hybrid results alone.
+search time. Add `--include-rankings` to save each query, elapsed time and
+all returned titles, DOIs, ranks and scores in the JSON output. The result
+arrays preserve API order, including an empty array when nothing matched.
+Omit `--reranker` for lexical and hybrid results alone.
 The optional reranker runs after the encoder closes and uses cached query
 vectors. Its timing excludes query encoding. All timings exclude model load.
 A fallback during model evaluation stops the run. Keep the cases and ranks

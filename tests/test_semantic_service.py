@@ -93,6 +93,22 @@ class SemanticServiceTests(ServiceFixture):
             self.write_manifest(bundle, doc)
             return self.writer.upload(bundle, {**SOURCE, "version": 3}, pdf=pdf)["id"]
 
+    def test_lexical_questions_match_local_evidence_and_respect_scope(self):
+        with self.server(self.grants) as url:
+            self.clients(url)
+            self.seed()
+            self.writer.upload(EXAMPLE, SOURCE)
+            question = "How do clouds vary with latitude in summer?"
+            response = self.reader.search(question)
+            (hit,) = response["results"]
+            self.assertEqual(hit["match_type"], "lexical")
+            self.assertEqual(hit["doi"], "10.1000/study")
+            self.assertEqual(hit["evidence"][0]["unit_id"], "p1b2")
+            self.assertFalse(self.other.search(question)["results"])
+            self.assertFalse(self.reader.search(question, filters={"tag": "other"})["results"])
+            for query in ("cloud missing", "How do clouds affect precipitation on mars?"):
+                self.assertFalse(self.reader.search(query)["results"])
+
     def test_lexical_search_across_columns_preserves_separate_citations(self):
         with self.server(self.grants) as url, tempfile.TemporaryDirectory() as temp:
             self.clients(url)

@@ -193,20 +193,15 @@ async fn rank(
     }
     let vectors = input.vector.is_some() && vector_enabled(&mut tx).await?;
     let vector_branch = if vectors { VECTORS } else { "" };
+    let lexical = include_str!("lexical.sql");
     let sql = format!(
         r#"
-        {prefix}, candidates AS (
+        {prefix}, {lexical}, candidates AS (
             SELECT e.paper_id, NULL::uuid AS parse_id, NULL::text AS unit_id,
                    'exact' AS channel, 1::float8 AS relevance
             FROM matched e
             UNION ALL
-            SELECT paper_id, NULL, NULL, 'lexical', ts_rank_cd(document, q)
-            FROM eligible CROSS JOIN plainto_tsquery('simple',$16) AS terms(q) WHERE document @@ q
-            UNION ALL
-            SELECT s.paper_id, s.parse_id, u.unit_id, 'lexical', ts_rank_cd(u.document, q)
-            FROM sources s JOIN scholar_units u ON u.scope=$3 AND u.parse_id=s.parse_id
-            CROSS JOIN plainto_tsquery('simple',$16) AS terms(q)
-            WHERE u.document @@ q AND u.kind <> 'article' AND ($13 OR u.kind <> 'style')
+            SELECT paper_id, parse_id, unit_id, 'lexical', relevance FROM lexical
             {vector_branch}
         ), ranks AS (
             SELECT paper_id, channel,
@@ -403,6 +398,11 @@ mod tests {
         let Json(data) = run(json!({"query":"doi:10.1234/winds"})).await?;
         assert_eq!(data["results"][0]["pinned"], true);
         assert_eq!(data["results"][0]["evidence"], json!([]));
+        // Two source keys for the same paper do not count as two matched terms.
+        let Json(data) = run(json!({"query":"What drives Jovian precipitation?"})).await?;
+        assert_eq!(data["results"], json!([]));
+        let Json(data) = run(json!({"query":"What drives Jovian winds?"})).await?;
+        assert_eq!(data["results"].as_array().unwrap().len(), 1);
         Ok(())
     }
 }
