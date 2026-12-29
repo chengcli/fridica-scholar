@@ -238,6 +238,62 @@ def _accepted(doc):
     return clean
 
 
+def missing_cells(block):
+    """Address only unreadable cells, by their anchor in the original grid."""
+    content = block["content"]
+    if not block["issues"] or content["kind"] != "table":
+        return
+    for cell in content["cells"]:
+        if cell["text"] is None or layers._has_placeholder(cell["text"]):
+            yield f"{block['id']}:r{cell['row']}c{cell['column']}", cell
+
+
+def _correct_block(block, left):
+    kind = block["content"]["kind"]
+    if kind == "table":
+        updates = [(key, cell) for key, cell in missing_cells(block) if key in left]
+        if not updates:
+            return False
+        for key, cell in updates:
+            value = left.pop(key)
+            _require(
+                isinstance(value, str) and len(value) <= MAX_TEXT
+                and (value == "" or value.strip()) and "\0" not in value
+                and not layers._has_placeholder(value),
+                "Invalid table cell correction",
+            )
+            cell["text"] = value
+        return True
+    text = left.pop(block["id"], None)
+    if text is None:
+        return False
+    _require(kind in ("text", "equation", "figure"), "Invalid correction target")
+    _require(
+        isinstance(text, str) and text.strip() and len(text) <= MAX_TEXT,
+        "Invalid corrected text",
+    )
+    if kind == "figure":
+        # A figure has no text field of its own: the correction lands wherever
+        # the parser left a placeholder. Unreadable labels become one label
+        # per line of what the reviewer read; an unreadable caption is replaced.
+        labels = block["content"].get("labels") or []
+        if any("[unreadable]" in label.lower() for label in labels):
+            block["content"]["labels"] = [
+                line for line in text.splitlines() if line.strip()
+            ]
+        else:
+            block["content"]["caption"] = text
+    else:
+        block["content"]["text"] = text
+        if kind == "equation":
+            # An equation keeps both representations consistent: whatever the
+            # reviewer read is the plain text and the LaTeX of the region.
+            block["content"]["latex"] = text
+        else:
+            block.pop("attributes", None)  # Supersede any inferred prose.
+    return True
+
+
 def _corrected(doc, edit):
     """Replace the text of regions a reviewer transcribed from the source."""
     if not edit:
@@ -247,39 +303,10 @@ def _corrected(doc, edit):
     for page in clean["pages"]:
         changed = False
         for block in page["blocks"]:
-            text = left.pop(block["id"], None)
-            if text is None:
+            if not _correct_block(block, left):
                 continue
-            kind = block["content"]["kind"]
-            _require(
-                kind in ("text", "equation", "figure"),
-                "Only text, equation and figure regions can be corrected",
-            )
-            _require(
-                isinstance(text, str) and text.strip() and len(text) <= MAX_TEXT,
-                "Invalid corrected text",
-            )
-            if kind == "figure":
-                # A figure has no text field of its own: the correction lands wherever
-                # the parser left a placeholder. Unreadable labels become one label
-                # per line of what the reviewer read; an unreadable caption is replaced.
-                labels = block["content"].get("labels") or []
-                if any("[unreadable]" in label.lower() for label in labels):
-                    block["content"]["labels"] = [
-                        line for line in text.splitlines() if line.strip()
-                    ]
-                else:
-                    block["content"]["caption"] = text
-            else:
-                block["content"]["text"] = text
-                if kind == "equation":
-                    # An equation keeps both representations consistent: whatever the
-                    # reviewer read is the plain text and the LaTeX of the region.
-                    block["content"]["latex"] = text
-                else:
-                    block.pop("attributes", None)  # Supersede any inferred prose.
             block["method"] = "manual"
-            resolved = not layers._has_placeholder(block["content"])
+            resolved = not layers._has_placeholder(block["content"]) and not any(missing_cells(block))
             if resolved:
                 # The reviewer read it. Recovery must not transcribe the region again.
                 for issue in ("unreadable", "math"):

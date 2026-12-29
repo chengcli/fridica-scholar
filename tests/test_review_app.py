@@ -845,6 +845,82 @@ class ReviewAppTests(unittest.TestCase):
         block = next(b for b in doc["pages"][0]["blocks"] if b["id"] == ident)
         self.assertEqual((block["content"]["text"], block["method"]), (fixed, "manual"))
 
+    def test_missing_cells_are_editable_without_replacing_the_table(self):
+        page = self.doc["pages"][0]
+        page["blocks"][4]["issues"] = []
+        table = page["blocks"][5]
+        cells = table["content"]["cells"]
+        cells[4]["text"] = None
+        cells[8]["text"] = "0.[unreadable]"
+        table["issues"] = ["table", "unreadable"]
+        page["issues"] = list(table["issues"])
+        self.save_partial()
+        item = self.escalate()
+        (flag,) = item["flags"]
+        first, second = "p1b6:r2c2", "p1b6:r3c3"
+        self.assertEqual([c["key"] for c in flag["cells"]], [first, second])
+        self.assertEqual(item["blockers"], ["p1b6"])
+        data = {"id": item["id"], "version": item["version"], "decision": "approve", "note": ""}
+        edits = {first: "3.5 × 10¹", second: "0.65"}
+        for invalid in (
+            {"edit": {first: "35"}},
+            {"edit": {**edits, second: " "}},
+            {"edit": {**edits, second: "[unreadable]"}},
+            {"edit": {**edits, "p1b6:r2c3": "0"}},
+            {"edit": {**edits, "p1b6:r9c2": "1"}},
+            {"edit": {"p1b6": "replacement"}},
+            {"edit": edits, "ignore": ["p1b6"]},
+            {"edit": edits, "ignore": ["p1"]},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.app.post("/decision", {**data, **invalid})
+        draft = self.app.post("/decision", dict(data, decision="open", edit={first: "35"}))["item"]
+        self.assertEqual(self.load()["edit"], {first: "35"})
+        self.assertIsNone(self.app._next())
+        with self.assertRaises(ValueError):
+            self.app.post("/decision", dict(data, edit=edits))
+        self.app.post("/decision", dict(data, version=draft["version"], edit=edits))
+        self.load()
+        fresh = self.app._recover(*self.app._next())
+        doc = article.validate_bundle(fresh / "bundle", source=fresh / "input.pdf")
+        result = doc["pages"][0]["blocks"][5]
+        self.assertEqual((result["method"], result["issues"]), ("manual", []))
+        self.assertIn(review_retry.CORRECTED, doc["producer"]["tools"])
+        self.assertIsNone(cells[4]["text"])
+        expected = [dict(c) for c in cells]
+        expected[4]["text"], expected[8]["text"] = edits[first], edits[second]
+        self.assertEqual(result["content"], dict(table["content"], cells=expected))
+
+    def test_table_blank_requires_explicit_edit_and_partial_retry_preserves_missing_cells(self):
+        page = self.doc["pages"][0]
+        page["blocks"][4]["issues"] = []
+        cells = page["blocks"][5]["content"]["cells"]
+        cells[4]["text"] = cells[8]["text"] = None
+        self.flag("unreadable", index=5)
+        revised = review_retry._corrected(self.doc, {"p1b6:r2c2": ""})
+        table = revised["pages"][0]["blocks"][5]
+        self.assertEqual(table["content"]["cells"][4]["text"], "")
+        self.assertIsNone(table["content"]["cells"][8]["text"])
+        self.assertEqual(table["issues"], ["unreadable"])
+        self.assertTrue(review_retry.acceptable(revised, edit={"p1b6:r3c3": "0.65"}))
+
+    def test_table_only_review_offers_correction_even_when_omission_is_impossible(self):
+        page = self.doc["pages"][0]
+        table = page["blocks"][5]
+        table["id"] = "p1b1"
+        page["blocks"] = [table]
+        table["content"]["cells"][8]["text"] = None
+        self.flag("table", index=0)
+        item = self.escalate()
+        self.assertTrue(item["acceptable"])
+        with self.assertRaises(ValueError):
+            self.decide(item, "approve", ignore=["p1b1"])
+        data = {"id": item["id"], "version": item["version"], "decision": "approve", "note": ""}
+        self.app.post("/decision", dict(data, edit={"p1b1:r3c3": "0.65"}))
+        fresh = self.app._recover(*self.app._next())
+        doc = article.validate_bundle(fresh / "bundle", source=fresh / "input.pdf")
+        self.assertEqual(doc["pages"][0]["blocks"][0]["content"]["cells"][8]["text"], "0.65")
+
     def test_reviewer_correction_unblocks_acceptance_of_an_unreadable_equation(self):
         page = self.doc["pages"][0]
         block = next(b for b in page["blocks"] if b["content"]["kind"] == "equation")

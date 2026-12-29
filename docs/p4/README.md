@@ -316,6 +316,17 @@ the manifest records `fridica-scholar/human-corrected`. A correction with
 no placeholder left makes acceptance available again. Review notes stay
 private and never reach the provider, so a note cannot correct a region.
 
+For a table, select the flagged page and use **Correct unreadable cells**
+in the decision panel. Match each row and column to the original, including
+header rows in the count. Enter the printed value with signs and exponents.
+Select **Blank in the original** only for an intentionally empty cell.
+Leaving an input empty keeps the cell unresolved. Corrections preserve the
+other values, merged cells, headers and caption.
+
+Use **Leave open** and **Save draft** to keep partial corrections locally.
+Return to the paper to finish the remaining regions. **Accept and next**
+becomes available once all blocking issues are resolved.
+
 For automatic recovery of existing and newly reported partials, keep
 Zotero open and run this command instead. It permits the
 [selected provider](#choose-the-provider) to process the papers in this profile.
