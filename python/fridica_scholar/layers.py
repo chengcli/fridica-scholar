@@ -25,6 +25,8 @@ _RECOVERY = (regions.PROMPT, "recover-text.md", "recover-visual.md", _SECTIONS, 
 _DAMAGED = "[damaged reference]"
 _FAILURES = (ValueError, OSError, OverflowError, RecursionError)
 _PENDING = "fridica-scholar/audit-pending"
+_LAYOUT = {"geometry", "order", "visual"}
+_VERIFIED = "fridica-scholar/verified-layout"
 
 
 def _digest(data):
@@ -360,6 +362,54 @@ def _propose(doc, repairs, targets, *, screenshots=False, restore=False):
     return proposed, data, changes
 
 
+def _clear_verified(doc, cleared, changes, disputed):
+    """Clear only named layout flags independently checked against intact evidence."""
+    if not cleared:
+        return
+    pages = doc["pages"]
+    targets = {}
+    for entry in cleared:
+        number, ident, issue = entry["page"], entry["block_id"], entry["issue"]
+        _require(
+            type(number) is int
+            and 1 <= number <= len(pages)
+            and number not in disputed
+            and issue in _LAYOUT
+            and 0 < len(entry["reason"].strip()) <= 1024,
+            "Invalid layout clearance",
+        )
+        page = pages[number - 1]
+        _require(page["raster"] and page["state"] == "partial", "No page evidence")
+        if ident is None:
+            _require(
+                page["blocks"] and not any(issue in b["issues"] for b in page["blocks"]),
+                "A page clearance cannot dismiss a block issue",
+            )
+            region = page
+        else:
+            region = next((b for b in page["blocks"] if b["id"] == ident), None)
+            _require(
+                region
+                and ident not in changes
+                and not _unresolved(region, allow_reference_damage=True),
+                "Invalid layout region",
+            )
+        key = number, ident, issue
+        _require(issue in region["issues"] and key not in targets, "Unexpected layout clearance")
+        targets[key] = region
+    for (_, _, issue), region in targets.items():
+        region["issues"].remove(issue)
+    for number, _, issue in targets:
+        page = pages[number - 1]
+        if issue in page["issues"] and not any(issue in b["issues"] for b in page["blocks"]):
+            page["issues"].remove(issue)
+        if not page["issues"]:
+            page["state"] = "ok"
+    tools = doc["producer"]["tools"]
+    if _VERIFIED not in tools:
+        tools.append(_VERIFIED)
+
+
 def _audit(report, doc, changes, baseline):
     pages = doc["pages"]
     _require(
@@ -382,6 +432,7 @@ def _audit(report, doc, changes, baseline):
         block = next((b for b in page["blocks"] if b["id"] == ident), None)
         _require(ident is None or block is not None, "Unknown audit block")
         _flag(page, finding["issue"], block)
+    _clear_verified(doc, report.get("cleared", []), changes, restored)
     # Audit against stable IDs and original pixels first. A veto restores
     # the whole page. Recheck links made by later assessment passes too.
     omit = {
@@ -449,7 +500,10 @@ def _understand(job, doc, data, targets, timeout, cancel, *, trace=None):
     return doc, data, changes
 
 
-def process(job, timeout, cancel, *, resume, sections_only=False, assess_only=False, trace=None):
+def process(
+    job, timeout, cancel, *, resume, sections_only=False, assess_only=False, trace=None,
+    recheck=False,
+):
     """Run recovery in order and require an independent audit even on first-pass success."""
     original, _ = article._validate(job, None)
     raw = data = _read(job / "out/document.json", _MAX_FILE)
@@ -468,6 +522,8 @@ def process(job, timeout, cancel, *, resume, sections_only=False, assess_only=Fa
     baseline = deepcopy(doc)
     changes = {}
     prompts = (regions.PROMPT, _SECTIONS, prose.PROMPT) if sections_only else _RECOVERY
+    if recheck:
+        prompts = (regions.PROMPT,)
     for prompt in () if assess_only else prompts:
         targets = [i for i in _recovery_targets(doc, prompt) if i not in changes]
         if trace is not None:
@@ -502,7 +558,7 @@ def process(job, timeout, cancel, *, resume, sections_only=False, assess_only=Fa
             if cancel is not None and cancel.is_set():
                 raise article._stopped("cancelled") from None
 
-    candidates = uncertainty.targets(doc)
+    candidates = [] if recheck else [i for i in uncertainty.targets(doc) if i not in changes]
     if trace is not None:
         candidates = trace.select(doc, _UNDERSTAND, candidates)
         if len(candidates) > _MAX_ASSESSMENTS:
@@ -524,7 +580,7 @@ def process(job, timeout, cancel, *, resume, sections_only=False, assess_only=Fa
             if any(f["block_id"] is None for f in report["findings"]):
                 # A page-wide issue can share its label with a targeted block.
                 trace.failed = True
-        elif fresh:
+        elif fresh and not recheck:
             baseline = doc
             doc, data, edits = _understand(job, doc, _encode(doc), fresh, timeout, cancel)
             if edits:

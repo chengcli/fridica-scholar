@@ -291,6 +291,14 @@ def article_case(job, source, doc, metadata, link, manifest, *, repaired=False):
             available += (margin,)
         if review_retry.tries(path, new_passes=available) < review_retry.TRIES:
             case.new_passes = available
+    if (
+        item["group"] == "human"
+        and not case.new_passes
+        and review_retry.tries(path) >= review_retry.TRIES
+        and review_retry.tries(path, new_passes=("layout",)) < review_retry.TRIES
+        and review_retry.can_recheck(doc)
+    ):
+        case.new_passes = ("layout",)
     return case
 
 

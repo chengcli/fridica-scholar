@@ -296,6 +296,7 @@ class ArticleTests(unittest.TestCase):
                 source_sha256=hashlib.sha256(self.source.read_bytes()).hexdigest(),
                 checked_pages=[1],
                 checked_repairs=list(self.changes),
+                cleared=[],
                 findings=findings,
             )
             reply.update(self.audit)
@@ -1509,6 +1510,71 @@ json.dump({{"is_error": False, "structured_output": reply}}, sys.stdout)
         page = validate_bundle(self.output, allow_partial=True)["pages"][0]
         self.assertIn("order", page["issues"])
         self.assertEqual(page["state"], "partial")
+
+    def test_explicit_page_clearance_preserves_every_block(self):
+        self.page.update(state="partial", issues=["order"])
+        self.save("partial")
+        self.audit = {
+            "verdict": "pass", "findings": [],
+            "cleared": [{"page": 1, "block_id": None, "issue": "order",
+                         "reason": "Caption follows the same plot across the column break."}],
+        }
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            doc = parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertEqual(doc["pages"][0]["state"], "ok")
+        self.assertEqual(doc["pages"][0]["blocks"], self.blocks)
+        self.assertIn(layers._VERIFIED, doc["producer"]["tools"])
+        self.assertEqual(validate_bundle(self.output, source=self.source), doc)
+
+    def test_layout_clearance_is_bound_to_exact_page_block_and_issue(self):
+        self.page.update(state="partial", issues=["geometry"])
+        for block in self.blocks[1:3]:
+            block["issues"] = ["geometry"]
+        first = {"page": 1, "block_id": "p1b2", "issue": "geometry", "reason": "Extra padding"}
+        for entries in (
+            [first, first], [dict(first, block_id=None)], [dict(first, block_id="p1b4")],
+            [dict(first, page=2)], [dict(first, issue="order")], [dict(first, reason=" ")],
+        ):
+            with self.subTest(entries=entries), self.assertRaises(ArticleError):
+                layers._clear_verified(self.doc, entries, {}, set())
+        with self.assertRaises(ArticleError):
+            layers._clear_verified(self.doc, [first], {}, {1})
+        layers._clear_verified(self.doc, [first], {}, set())
+        self.assertEqual(self.blocks[1]["issues"], [])
+        self.assertEqual(self.blocks[2]["issues"], ["geometry"])
+        self.assertEqual(self.page["issues"], ["geometry"])
+        self.assertEqual(self.page["state"], "partial")
+
+    def test_layout_clearance_cannot_hide_incomplete_science(self):
+        for issue in ("math", "table", "unreadable", "limit", "tool", "visual"):
+            self.page.update(state="partial", issues=[issue])
+            self.blocks[2]["issues"] = [issue]
+            self.blocks[2]["content"]["text"] = "The coefficient is [unreadable]."
+            clearance = {"page": 1, "block_id": "p1b3", "issue": issue, "reason": "Padding"}
+            with self.subTest(issue=issue), self.assertRaises(ArticleError):
+                layers._clear_verified(self.doc, [clearance], {}, set())
+
+    def test_figure_cover_requires_classification_before_omission(self):
+        from fridica_scholar import regions
+
+        self.banner()
+        self.blocks[0].update(
+            bbox_pt=[410, 6, 448, 50],
+            content={"kind": "figure", "labels": ["ISSN [unreadable]"],
+                     "caption": None, "description": None},
+        )
+        self.blocks[0]["issues"].append("unreadable")
+        self.page["issues"].append("unreadable")
+        self.save("partial")
+        for field in ("caption", "description"):
+            with patch.dict(self.blocks[0]["content"], {field: "Figure 1"}):
+                self.assertEqual(regions.targets(self.doc), [])
+        self.audit.update(verdict="pass", findings=[])
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            doc = parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertEqual(self.passes, ["parse-pdf.md", "classify-margin.md", "audit-pdf.md"])
+        self.assertIn(regions.OMITTED, doc["producer"]["tools"])
+        self.assertEqual(doc["pages"][0]["raster"], self.page["raster"])
 
     def test_incomplete_or_invalid_audit_discards_proposed_repairs(self):
         self.repairs["recover-text.md"] = [self.damaged_equation()]

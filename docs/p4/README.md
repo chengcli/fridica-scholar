@@ -160,7 +160,8 @@ assessment and sometimes a second audit. All use the same provider permission.
    publisher logos, mastheads or navigation. A small box entirely above
    the article title may contain a miniature journal cover. Scholar checks
    up to 2,048 characters in these boxes because the cover may list editors
-   and issue details in tiny print. Each classifier call sees at most
+   and issue details in tiny print. This includes a first-page graphic
+   above the title with no caption, description or evidence links. Each classifier call sees at most
    eight blocks and their local crops, up to 64 blocks per pass. The auditor checks
    each proposed omission against the whole page before Scholar removes
    the block. A disputed page retains its original blocks. Article text,
@@ -198,7 +199,15 @@ assessment and sometimes a second audit. All use the same provider permission.
    even if the first pass was clean. A fresh agent compares the candidate
    with the PDF and page images and checks each proposed repair. Scholar
    requires matching file hashes, coverage of every page and edit, an
-   explicit pass and no unresolved issues. The auditor must independently
+   explicit pass and no unresolved issues. The auditor can clear a harmless
+   box offset, equivalent reading order or cosmetic figure discrepancy
+   after checking the source. Each entry in `cleared` must identify the
+   page, block, issue and reason. A page-level clearance cannot dismiss a
+   block flag. Scholar records `fridica-scholar/verified-layout` in the
+   producer tools and preserves the transcription. A general pass cannot
+   clear existing flags. Missing content, unclear symbols, incorrect values
+   and broken figure associations still block completion.
+   The auditor must independently
    reach the same reading for every proposed prose insertion. A disputed page reverts to
    its earlier transcription with the auditor's findings added. A missing
    or invalid audit discards proposed edits and leaves a temporary tool
@@ -243,6 +252,13 @@ audits and audited repairs stay with the agent. They appear only as a count
 below the list, which also says how many wait for another attempt. A paper
 that used both automatic attempts without a result joins the queue too, so
 none waits where nobody sees it.
+
+With automatic recovery enabled, older papers that exhausted their retries
+before layout verification was available get one extra check if only
+presentation flags or possible publisher marks remain. The agent checks
+the existing parse against the full paper without rewriting it. Only a
+complete pass replaces the review task. An inconclusive check leaves the
+original task available and does not start another retry cycle.
 
 Choose **Accept and next** when the extracted content matches the source.
 Scholar clears the flags, saves a complete copy and opens the next paper.

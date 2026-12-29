@@ -56,6 +56,18 @@ class ReviewRetryTests(unittest.TestCase):
             "still_current": lambda: True,
         }
 
+    def test_layout_recheck_rejects_scientific_gaps_and_tool_failures(self):
+        self.assertTrue(review_retry.can_recheck(self.doc))
+        for issue in ("math", "unreadable", "table", "tool", "limit"):
+            self.page["issues"] = ["visual", issue]
+            self.assertFalse(review_retry.can_recheck(self.doc))
+            self.page["blocks"][2]["issues"] = [issue]
+            self.assertFalse(review_retry.can_recheck(self.doc))
+            self.page["blocks"][2]["issues"] = []
+        self.page["issues"] = ["visual"]
+        self.page["blocks"][4]["content"]["labels"].append("[unreadable]")
+        self.assertFalse(review_retry.can_recheck(self.doc))
+
     def test_assessment_requires_only_interpretation_issues(self):
         self.assertTrue(review_retry.eligible(self.doc))
         self.page["blocks"][3]["issues"] = ["math"]

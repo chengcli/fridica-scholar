@@ -20,21 +20,27 @@ def linked(doc):
     return protected
 
 
-def _margin_text(block, page):
+def _margin_candidate(block, page):
     content = block["content"]
-    if content["kind"] != "text" or content["role"] not in ("header", "footer", "other"):
-        return False
     left, top, right, bottom = block["bbox_pt"]
     height = page["height_pt"]
-    size = len(content["text"])
-    if size <= _SHORT_TEXT:
-        return bottom <= height * 0.22 or top >= height * 0.85
+    if content["kind"] == "figure":
+        # A cover can be parsed as a graphic. Protect captioned and described figures.
+        if page["number"] != 1 or content["caption"] or content["description"]:
+            return False
+        size = sum(map(len, content["labels"]))
+    elif content["kind"] == "text" and content["role"] in ("header", "footer", "other"):
+        size = len(content["text"])
+        if size <= _SHORT_TEXT:
+            return bottom <= height * 0.22 or top >= height * 0.85
+    else:
+        return False
 
     # A miniature journal cover can contain an entire editorial board.
     # Send dense print only from a small box wholly above the article title.
     return (
         size <= 2048
-        and content["role"] != "footer"
+        and content.get("role") != "footer"
         and bottom <= height * 0.22
         and bottom - top <= height * 0.16
         and right - left <= page["width_pt"] * 0.25
@@ -46,7 +52,7 @@ def _margin_text(block, page):
 
 
 def targets(doc):
-    """Select isolated margin text for classification, never for automatic deletion."""
+    """Select isolated margin blocks for classification, never for automatic deletion."""
     protected = linked(doc)
     selected = []
     for page in doc["pages"]:
@@ -58,22 +64,24 @@ def targets(doc):
                 and set(block["issues"]) <= {"visual", "unreadable", "geometry", "order"}
                 and block["id"] not in protected
                 and "attributes" not in block
-                and _margin_text(block, page)
+                and _margin_candidate(block, page)
             ):
                 selected.append(block["id"])
     return selected[:64]
 
 
 def retry_key(doc):
-    """Prior margin checks did not examine dense cover thumbnails."""
+    """Name the text checks. Cover graphics use the layout recheck."""
     candidates = set(targets(doc))
-    if not candidates:
-        return None
+    key = None
     for page in doc["pages"]:
         for block in page["blocks"]:
-            if block["id"] in candidates and len(block["content"]["text"]) > _SHORT_TEXT:
+            if block["id"] not in candidates or block["content"]["kind"] != "text":
+                continue
+            if len(block["content"]["text"]) > _SHORT_TEXT:
                 return "cover"
-    return "margin"
+            key = "margin"
+    return key
 
 
 def proposed(reply, candidates):

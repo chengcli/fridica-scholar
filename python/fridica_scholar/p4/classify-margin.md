@@ -7,7 +7,8 @@ inspection and computing the SHA-256 of document.json.
 List an exclusion only if the entire box is clearly publisher furniture
 outside the article, such as a journal masthead, publisher logo, journal
 navigation banner or platform watermark. A miniature journal cover inside
-the masthead may include tiny artwork, an ISSN, issue details, editors and
+the masthead may be encoded as a figure with labels instead of a header.
+It may include tiny artwork, an ISSN, issue details, editors and
 unreadable fine print. If the crops clearly show a separate cover thumbnail
 and nothing from the article, classify the entire thumbnail as one unit.
 Do not try to reconstruct its fine print. Give a brief visual reason.

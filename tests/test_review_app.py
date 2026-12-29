@@ -227,6 +227,56 @@ class ReviewAppTests(unittest.TestCase):
         self.assertIsNone(self.app._next())
         self.assertIn("Human review (1)", (self.folder / "review.html").read_text())
 
+    def spent_layout(self):
+        item = self.load()
+        path = review_app._attempt(self.folder, self.app.cases[item["id"]])
+        path.write_text(json.dumps({"tries": 2, "margin": True, "prose": True, "cover": True}))
+        self.assertEqual(self.load()["group"], "human")
+        self.assertIsNone(self.app._next())
+        self.assertEqual(self.load(allow_provider=True, auto_retry=True)["group"], "agent")
+        return self.app._next()
+
+    def test_layout_recheck_verifies_without_transcribing_again(self):
+        task = self.spent_layout()
+        report = {
+            "source_sha256": self.doc["source_sha256"],
+            "checked_pages": [1],
+            "checked_repairs": [],
+            "verdict": "pass",
+            "findings": [],
+            "cleared": [{
+                "page": 1, "block_id": "p1b5", "issue": "visual",
+                "reason": "Caption and three band values agree with the image.",
+            }],
+        }
+        with (
+            patch.object(zotero, "check_source"),
+            patch.object(layers, "_pass", return_value=report) as agent,
+        ):
+            fresh = self.app._recover(*task)
+        self.assertEqual([call.args[3] for call in agent.call_args_list], ["audit-pdf.md"])
+        doc = article.validate_bundle(fresh / "bundle", source=fresh / "input.pdf")
+        self.assertEqual(doc["pages"][0]["blocks"][4]["content"],
+                         self.doc["pages"][0]["blocks"][4]["content"])
+        self.assertNotIn(review_retry.ACCEPTED, doc["producer"]["tools"])
+        self.assertIn(layers._VERIFIED, doc["producer"]["tools"])
+        self.assertTrue(self.load()["readonly"])
+        self.assertIn("Human review (0)", (self.folder / "review.html").read_text())
+
+    def test_failed_layout_recheck_keeps_original_review_once(self):
+        task = self.spent_layout()
+        before = self.jobs()
+        with (
+            patch.object(zotero, "check_source"),
+            patch.object(layers, "_pass", side_effect=self.unresolved),
+        ):
+            self.assertIsNone(self.app._recover(*task))
+        self.assertEqual(self.jobs(), before)
+        item = self.load(allow_provider=True, auto_retry=True)
+        self.assertEqual(item["id"], task[0].key)
+        self.assertEqual(item["group"], "human")
+        self.assertIsNone(self.app._next())
+
     def test_passing_prose_audit_clears_human_review_without_approval(self):
         blocks = self.doc["pages"][0]["blocks"]
         blocks[4]["issues"] = []

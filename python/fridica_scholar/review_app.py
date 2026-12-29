@@ -343,6 +343,7 @@ class App:
                     "prose": True,
                     "margin": True,
                     "cover": True,
+                    "layout": True,
                 }
                 zotero._write_json(path, claim)
         binding = (case.job, case.source, case.pdf_hash, case.manifest)
@@ -358,6 +359,7 @@ class App:
                     accept=choice == "accept",
                     allow_provider=self.provider,
                     still_current=current,
+                    recheck=automatic and case.new_passes == ("layout",),
                     **changes,
                 )
             except article.ProviderUnavailable:

@@ -18,11 +18,34 @@ using original glyphs or magnified crops before considering the reported
 evidence. Check the page location and edges of each corrected box against
 the displayed page. Compare the original coordinates in changes.json with
 the new detail and context crops. Check the new box covers the correct
-section in full and does not capture a neighboring paragraph or label.
-Reject missing regions, guesses presented as facts, altered legible details,
+section and identifies the intended content unambiguously.
+Reject missing regions, guesses presented as facts, altered scientific details,
 unresolved issues and literal [unreadable] placeholders. For a damaged
 figure or equation identify the actual block in findings so it can be
-assessed separately. Report uncertain geometry or coverage explicitly.
+assessed separately. Report boundaries that obscure or misattribute content.
+
+Judge whether the reader can reliably locate, read and interpret the
+article. Prior flags are questions to investigate. After checking the
+original, put each verified harmless geometry, order or visual flag in
+cleared with its exact page, block_id, issue and a short evidence-based
+reason. Use null only for a page issue absent from all blocks on that page.
+Do not repeat a block clearance for its page summary. Return [] when none.
+
+- Allow small box offsets, padding, or a shared caption outside a plot
+  box when the full graphic, caption text and association are preserved.
+  Reject clipped scientific material or a box pointing to the wrong region.
+- Follow the actual reading flow. Accept equivalent column breaks, float
+  placement, running headers, line wraps and hyphenation. Reject swapped
+  paragraphs, broken continuations and misplaced table or figure labels.
+- A figure can pass with the original image, accurate caption and faithful
+  description or labels. It need not transcribe every repeated tick,
+  decorative mark or visual pattern. Reject missing panels, misleading
+  descriptions, wrong values, scales, legends, symbols and units.
+
+Never clear math, table, unreadable, tool or limit issues this way. Do not
+clear a placeholder, a failed page, an outside_article proposal, or an
+issue on a page with a finding. No change to scientific meaning, provenance
+or uncertainty is permissible. Report real discrepancies in findings.
 
 For each outside_article proposal, inspect the original block, both
 screenshots and the entire page. The candidate remains in the manifest
@@ -80,5 +103,5 @@ changed block IDs actually checked in checked_repairs. Return verdict pass
 only with complete coverage, verified attribution, no outstanding issues and empty
 findings. Otherwise return review. For each discrepancy give its page
 number, existing block_id (null for a page problem) and the corresponding
-issue code. Include existing unresolved issues. Use tool or limit for any
+issue code. Include existing issues that remain unresolved. Use tool or limit for any
 inspection you could not finish. Never invent coverage.

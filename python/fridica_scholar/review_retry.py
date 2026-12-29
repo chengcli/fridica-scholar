@@ -94,6 +94,25 @@ def tries(path, *, new_passes=()):
         return TRIES
 
 
+def can_recheck(doc):
+    """An independent audit can settle presentation questions without rewriting content."""
+    margins = set(regions.targets(doc))
+    for page in doc["pages"]:
+        if not page["raster"] or page["state"] == "failed":
+            return False
+        covered = set()
+        for block in page["blocks"]:
+            if block["id"] in margins:
+                covered.update(block["issues"])
+            elif set(block["issues"]) - layers._LAYOUT or layers._unresolved(
+                block, allow_reference_damage=True
+            ):
+                return False
+        if set(page["issues"]) - covered - layers._LAYOUT:
+            return False
+    return any(page["issues"] for page in doc["pages"])
+
+
 def _required(doc):
     required = layers.RecoveryTrace()
     for prompt in layers._RECOVERY:
@@ -404,6 +423,7 @@ def run(
     still_current,
     ignore=(),
     edit=None,
+    recheck=False,
 ):
     """Publish a new managed job only after rechecking the original and the decision."""
     from . import semantic
@@ -418,6 +438,11 @@ def run(
         bundle, doc, check = _stage(
             job, fresh, source, source_sha256, manifest_sha256, still_current
         )
+        if recheck:
+            _require(
+                not accept and not ignore and not edit and can_recheck(doc),
+                "Expected an unedited layout recheck",
+            )
         kept = _revised(doc, ignore, edit)
         if kept is not doc:
             # The provider never receives what the reviewer left out.
@@ -431,11 +456,15 @@ def run(
                 return target
         _require(not accept or eligible(kept), "Resolve structural issues before assessment")
         # Each pass receives only verified article evidence, never the review note.
-        trace = None if accept else layers.RecoveryTrace()
+        trace = None if accept or recheck else layers.RecoveryTrace()
         for _ in range(2):
             revision = layers.process(
-                bundle, article._PARSE_TIMEOUT, None, resume=True, assess_only=accept, trace=trace
+                bundle, article._PARSE_TIMEOUT, None, resume=True, assess_only=accept,
+                trace=trace, recheck=recheck,
             )
+            if recheck and revision.partial:
+                # A second opinion must never replace better evidence or create extra tasks.
+                return None
             revision.apply(bundle)
             if trace is None or trace.failed or not revision.partial:
                 break
