@@ -229,6 +229,10 @@ def _model(value, loader, **options):
     return nullcontext(value)
 
 
+class ProcessingBusy(ValueError):
+    """Another companion currently holds the article's parse reservation."""
+
+
 class SemanticLibrary(Library):
     """Use an account, dedicated content or worker token. Never inherit SCHOLAR_TOKEN."""
 
@@ -382,7 +386,7 @@ class SemanticLibrary(Library):
                         "status": plan["status"],
                     }
                 if plan["status"] != "parse":
-                    raise ValueError("Another companion is processing this article. Retry later.")
+                    raise ProcessingBusy("Another companion is processing this article. Retry later.")
                 proposal["lease"] = lease = plan["lease"]
             renewed_at = time.monotonic()
             upload = self._request("POST", f"{self._content}/uploads", proposal)
@@ -412,12 +416,15 @@ class SemanticLibrary(Library):
             path += "?profile_id=" + self.profile_id
         return self._request("GET", path)
 
-    def cleanup(self, job, parse_id: str, *, wait=0, cancel=None) -> dict:
+    def cleanup(self, job, parse_id: str, *, wait=0, cancel=None, expected_source=None) -> dict:
         """Delete the local parse and exported copy only after confirmed indexing."""
         job = _managed_job(job)
         source = _source(job / "source.json")
         if source["manager"] != "zotero":
             raise ValueError("Expected a Zotero job")
+        binding = source if expected_source is None else _source(expected_source)
+        if any(binding.get(k) != v for k, v in source.items()):
+            raise ValueError("Zotero job changed during indexing")
         parse_id = str(UUID(parse_id))
         deadline = time.monotonic() + wait
         while True:
@@ -432,8 +439,8 @@ class SemanticLibrary(Library):
                 or type(status.get("embedding_ready")) is not bool
                 or (self.profile_id and status.get("profile_id") != self.profile_id)
                 or type(status.get("embedding_eligible", True)) is not bool
-                or ("paper_id" in source and status.get("paper_id") != source["paper_id"])
-                or ("doi" in source and status.get("doi") != source["doi"])
+                or ("paper_id" in binding and status.get("paper_id") != binding["paper_id"])
+                or ("doi" in binding and status.get("doi") != binding["doi"])
                 or (self.private and source["version"] != status.get("version"))
             ):
                 raise ValueError("Unexpected Scholar embedding status. Local bundle retained.")
@@ -1211,13 +1218,17 @@ def main(argv=None) -> int:
         action="store_true",
         help="Run automatic recovery for pending PDFs with --serve --allow-provider",
     )
-    sub["review"].add_argument(
+    indexing = sub["review"].add_mutually_exclusive_group()
+    indexing.add_argument(
         "--index-repairs",
         type=Path,
         metavar="BATCH",
         action="append",
-        help="With --serve, upload complete repairs matching this Zotero batch and check "
-        "embedding status. Repeat the option to name several batches",
+        help="Limit automatic indexing to this Zotero batch. Repeat to select several batches",
+    )
+    indexing.add_argument(
+        "--no-index-repairs", dest="index_repairs", action="store_const", const=False,
+        help="Keep repairs local even when --serve has Scholar credentials",
     )
     sub["review"].add_argument(
         "--prune",
@@ -1334,8 +1345,8 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.command == "review" and args.auto_retry and not (args.serve and args.allow_provider):
         parser.error("review --auto-retry requires --serve --allow-provider")
-    if args.command == "review" and args.index_repairs and not args.serve:
-        parser.error("review --index-repairs requires --serve")
+    if args.command == "review" and args.index_repairs is not None and not args.serve:
+        parser.error("Review indexing options require --serve")
     if args.command == "review" and args.allow_provider and not args.serve:
         parser.error("review --allow-provider requires --serve")
     if args.command == "review" and args.prune and args.serve:

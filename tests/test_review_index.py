@@ -1,4 +1,4 @@
-"""Scope uploads to complete repairs in the approved synthetic batches."""
+"""Exercise connected and batch-scoped review indexing with synthetic Zotero jobs."""
 
 import io
 import json
@@ -268,3 +268,215 @@ class RepairIndexTests(unittest.TestCase):
         (other / "indexed.json").write_text(json.dumps(receipt))
         index.submit(case, job, lambda: True)
         self.request.assert_not_called()
+
+    def unbound(self, *, legacy=False):
+        job = self.recover(index=False)
+        source = {k: v for k, v in self.source.items() if k not in ("doi", "paper_id")}
+        for path in (job, self.job):
+            (path / "source.json").write_text(json.dumps(source))
+        self.manifest["jobs"][0]["source"] = source
+        self.batch.write_text(json.dumps(self.manifest))
+        marker = job / "review-metadata.json"
+        info = json.loads(marker.read_bytes())
+        info["source"] = source
+        if legacy:
+            del info["copy_of"]
+        marker.write_text(json.dumps(info))
+        return job, source
+
+    def connected(self):
+        return review_app.App(self.folder, semantic._review_job).indexer
+
+    def test_connected_review_with_scan_warnings_without_exports(self):
+        os.environ["SCHOLAR_LIBRARY_TOKEN"] = "account"
+        scan = self.folder / "pdf-scan-users-42-PARENT24.json"
+        scan.write_text(
+            json.dumps(
+                {
+                    "format": "scholar.pdf-scan/1",
+                    "library": "users/42",
+                    "key": "PARENT24",
+                    "title": "No export",
+                    "warnings": [{"kind": "mismatch"}],
+                }
+            )
+        )
+        app = review_app.App(self.folder, semantic._review_job)
+        app.rebuild()
+        items = json.loads(app.get("/items")[1])["items"]
+        self.assertEqual(len(items), 2)
+        for item in items:
+            self.assertEqual(item["index_repair"], item["title"] != "No export")
+        self.request.assert_not_called()
+
+    def test_resume_unbound_legacy_repair_without_uploading_twice(self):
+        job, raw = self.unbound(legacy=True)
+        os.environ["SCHOLAR_TOKEN"] = "metadata"
+        parse = str(uuid4())
+        row = {"id": self.source["paper_id"], "doi": self.source["doi"], "external_items": [raw]}
+        status = dict(
+            self.source,
+            parse_id=parse,
+            manifest_sha256=json.loads((job / "bundle/receipt.json").read_bytes())[
+                "manifest_sha256"
+            ],
+            source_sha256=self.digest,
+            embedding_ready=True,
+        )
+        with patch.object(semantic.Library, "papers", return_value=[row]):
+            index = self.connected()
+            self.request.side_effect = [{"id": parse, "ready": True}, ConnectionError(), status]
+            index.poll()
+            index.poll()
+            self.assertTrue((job / "review-index.json").exists())
+            self.assertEqual(self.request.call_args_list[0].args[2]["source"], self.source)
+            self.assertEqual(semantic._source(job / "source.json"), raw)
+            index = self.connected()
+            index.poll()
+            self.assertTrue(index.poll())
+        self.assertEqual(self.uploads(), 1)
+        self.assertFalse((job / "review-index.json").exists())
+        self.assertFalse((job / "input.pdf").exists())
+        self.assertTrue((self.job / "input.pdf").exists())
+        notice = json.loads((self.folder / f"{job.name}.indexed.json").read_bytes())
+        self.assertEqual(notice["source"], raw)
+
+    def test_private_reuse_waits_for_ready_and_keeps_distinct_local_files(self):
+        job, _raw = self.unbound()
+        os.environ["SCHOLAR_LIBRARY_TOKEN"] = "account"
+        index = self.connected()
+        parse = str(uuid4())
+        plan = {
+            "status": "embedding",
+            "parse_id": parse,
+            "doi": self.source["doi"],
+            "paper_id": self.source["paper_id"],
+        }
+        self.request.side_effect = [
+            plan,
+            plan,
+            plan,
+            dict(plan, status="ready", profile_id="b" * 64),
+            dict(plan, embedding_ready=True, profile_id="b" * 64),
+        ]
+        index.poll()
+        index.poll()
+        self.assertFalse((job / "indexed.json").exists())
+        self.assertTrue(index.poll())
+        self.assertTrue(semantic._indexed_receipt(job)["reused"])
+        self.assertTrue((job / "input.pdf").exists())
+        for call in self.request.call_args_list:
+            self.assertNotIn("uploads", call.args[1])
+            if call.args[0] == "POST":
+                self.assertNotIn("refresh", call.args[2])
+
+    def test_auto_index_requires_verified_binding_and_can_be_disabled(self):
+        job, _raw = self.unbound()
+        os.environ["SCHOLAR_LIBRARY_TOKEN"] = "account"
+        self.assertIsNone(
+            review_app.App(self.folder, semantic._review_job, index_repairs=False).indexer
+        )
+        self.request.return_value = {
+            "status": "parse",
+            "paper_id": str(uuid4()),
+            "doi": "10.1234/different",
+        }
+        index = self.connected()
+        with redirect_stderr(io.StringIO()):
+            index.poll()
+            index.poll()
+        self.assertIn(job, index.refused)
+        self.assertTrue((job / "input.pdf").exists())
+        self.request.assert_called_once()
+        self.check.assert_not_called()
+
+    def test_unbound_private_repair_waits_for_lease_and_checks_status_identity(self):
+        job, raw = self.unbound()
+        os.environ["SCHOLAR_LIBRARY_TOKEN"] = "account"
+        plan = {"paper_id": self.source["paper_id"], "doi": self.source["doi"]}
+        parse_id = str(uuid4())
+        self.request.side_effect = [
+            dict(plan, status="wait"),
+            dict(plan, status="parse"),
+            dict(plan, status="parse", lease=str(uuid4())),
+            {"ready": True, "id": parse_id},
+            dict(
+                self.source,
+                parse_id=parse_id,
+                paper_id=str(uuid4()),
+                embedding_ready=True,
+                source_sha256=self.digest,
+                manifest_sha256=json.loads((job / "bundle/receipt.json").read_bytes())[
+                    "manifest_sha256"
+                ],
+            ),
+        ]
+        index = self.connected()
+        with redirect_stderr(io.StringIO()):
+            index.poll()
+            index.poll()
+            self.assertFalse(index.refused)
+            self.assertFalse(index.pending)
+            index.due = 0
+            index.poll()
+            index.poll()
+        self.assertEqual(self.request.call_args_list[0].args[2], {"source": raw})
+        self.assertEqual(self.request.call_args_list[3].args[2]["source"], self.source)
+        self.assertIn(job, index.refused)
+        self.assertTrue((job / "input.pdf").exists())
+        self.assertFalse((job / "indexed.json").exists())
+
+    def test_saved_repair_needs_source_and_exact_older_export_or_copy_label(self):
+        job, raw = self.unbound(legacy=True)
+        os.environ["SCHOLAR_TOKEN"] = "metadata"
+        index = self.connected()
+        self.assertEqual(index._saved(), [job])
+        self.manifest["jobs"][0]["sha256"] = "a" * 64
+        self.batch.write_text(json.dumps(self.manifest))
+        self.assertEqual(index._saved(), [])
+        self.manifest["jobs"][0].update(sha256=self.digest, job=job.name)
+        self.batch.write_text(json.dumps(self.manifest))
+        self.assertEqual(index._saved(), [])
+        self.batch.unlink()
+        self.assertEqual(index._saved(), [])
+        marker = job / "review-metadata.json"
+        info = json.loads(marker.read_bytes())
+        marker.write_text(
+            json.dumps(dict(info, source=dict(raw, version=2), copy_of=self.job.name))
+        )
+        self.assertEqual(index._saved(), [])
+        self.request.assert_not_called()
+
+    def test_corrupt_pending_receipt_never_causes_resubmission_or_cleanup(self):
+        job = self.recover(index=False)
+        os.environ["SCHOLAR_URL"] = "http://127.0.0.1:8710"
+        self.request.side_effect = [{"ready": True, "id": str(uuid4())}, ConnectionError()]
+        index = self.connected()
+        with redirect_stderr(io.StringIO()):
+            index.poll()
+            index.poll()
+            ticket = job / "review-index.json"
+            receipt = json.loads(ticket.read_bytes())
+            self.assertNotIn("test", receipt.values())
+            ticket.write_text(json.dumps(dict(receipt, source_sha256="0" * 64)))
+            index = self.connected()
+            index.poll()
+            index.poll()
+        self.assertEqual(self.request.call_count, 2)
+        self.assertIn(job, index.refused)
+        self.assertTrue((job / "input.pdf").exists())
+        self.assertFalse((job / "indexed.json").exists())
+
+    def test_local_only_and_automatic_cli_modes_are_distinct(self):
+        os.environ["SCHOLAR_LIBRARY_TOKEN"] = "account"
+        args = ["review", str(self.folder), "--serve"]
+        with (
+            patch.object(review_app, "serve", return_value=None) as serve,
+            redirect_stdout(io.StringIO()),
+        ):
+            semantic.main(args)
+            self.assertIsNone(serve.call_args.kwargs["index_repairs"])
+            semantic.main(args + ["--no-index-repairs"])
+            self.assertIs(serve.call_args.kwargs["index_repairs"], False)
+            with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+                semantic.main(args + ["--no-index-repairs", "--index-repairs", str(self.batch)])

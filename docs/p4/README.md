@@ -266,7 +266,9 @@ Start a private review session with `fridica-scholar review --serve`.
 Open the printed `review-actions.html` file, or choose **Review papers and
 save decisions** in `review.html`. The session listens on this computer only.
 Keep the launcher and browser address private. Stop the session with Ctrl+C.
-Local notes and decisions survive a restart.
+Local notes and decisions survive a restart. A connected session automatically
+[indexes completed repairs](#automatic-repair-indexing), including saved work
+from previous sessions. Add `--no-index-repairs` to keep repairs local.
 
 The page shows one queue, **Human review**. It contains only papers with
 unresolved questions after all applicable recovery passes and a whole-paper
@@ -365,50 +367,47 @@ to the provider.
 - **Source checked** records an attachment check. Rescan in Zotero to
   recheck the binding. **Reopen review** clears a decision.
 
-Each repair produces a new local job. The original partial remains intact.
-By default, the review session leaves completed repairs on this computer.
+### Automatic repair indexing
 
-### Index repairs from selected batches
+Every repair gets a new job. Scholar keeps the original partial for comparison.
+Run `fridica-scholar review --serve` with the same `SCHOLAR_URL` and
+`SCHOLAR_LIBRARY_TOKEN` as your private import. Keep Zotero and the GPU
+worker running. A connected review session checks previously saved repairs
+on startup and periodically thereafter. A new repair enters the queue as soon
+as it passes the audit or you accept it. Neither action requires granting a
+provider permission to retry other papers.
 
-To upload repairs from a specific batch, set `BATCH` to the manifest
-path shown by the Zotero plugin. Keep Zotero and the embedding worker
-running. Use the same `SCHOLAR_URL` and `SCHOLAR_CONTENT_TOKEN` as for
-the original import.
+Scholar looks up the Zotero parent in your library, checks the DOI and paper
+UUID against any saved values, and verifies the live attachment and PDF digest.
+A private account reuses an existing shared index when available. Otherwise
+Scholar uploads the complete bundle for embedding. Local-only exports, partials,
+pending audits, superseded copies and conflicting identities stay out of the
+upload queue. A display DOI alone cannot authorize an upload.
 
-```sh
-fridica-scholar review --serve --index-repairs "$BATCH"
-```
+For a trusted import, use `SCHOLAR_URL` and `SCHOLAR_CONTENT_TOKEN`. Older
+exports missing the paper UUID or DOI also need `SCHOLAR_TOKEN` for metadata
+lookup. That token alone cannot enable uploads. A trusted server can
+[copy completed indexes to the shared catalogue](../p5/accounts.md#keep-an-adopted-trusted-library-in-sync).
 
-Repeat `--index-repairs` to name several batches. A paper may appear in
-only one of them. The option needs `--serve` but not `--allow-provider`:
-accepting or correcting a paper yourself sends nothing to a provider, and
-the accepted copy can still be uploaded.
+- To keep everything local, run `fridica-scholar review --serve --no-index-repairs`
+  or leave the library and content credentials unset.
+- To restrict uploads, run `fridica-scholar review --serve --index-repairs "$BATCH"`
+  with the manifest path shown by Zotero. Repeat the option for distinct batches.
+  Each paper can appear only once in that selection.
+- `--allow-provider` enables requested retries. Adding `--auto-retry` allows
+  provider retries across the profile even if indexing is limited to one batch.
 
-Add `--allow-provider` to run the retries you request in the review window.
-Adding `--auto-retry` also allows the provider to process partials
-**across the profile**. The upload permission applies only to the named
-batches. Each manifest must contain the Scholar paper UUID and DOI for
-each entry. A local-only export needs a new connected scan before it can
-use this option.
+If the connection drops, Scholar retries saved repairs about every 15 minutes.
+After an upload, a private `review-index.json` in the job stores the parse UUID
+and binding so the next session can resume checking embedding status. If
+verification fails, Scholar keeps the local evidence. Check the attachment
+and credentials before restarting the session.
 
-Scholar uploads only complete repairs of papers in those batches. That
-covers repairs this session produces and complete repairs that an earlier
-session left in the folder, which it sends one at a time after it starts.
-For each one it rechecks the source revision, PDF digest and live
-attachment, and for a repair made in this session the decision too.
-An indexed parent or a competing newer result prevents another upload.
-If Scholar cannot be reached, a saved repair is tried again about every
-15 minutes. One that Scholar refuses stays on this computer and is not
-sent again in that session.
-The server must confirm embedding before Scholar tags the item and removes
-the repaired job's temporary files. The original batch dashboard records
-the earlier import. Check the review list and Zotero's **Indexed** tag for
-later repairs.
-
-If you close the session before confirmation, the repaired job stays on
-disk. Open the job folder linked in `review.html` under **Repaired · awaiting
-indexing** and use `fridica-scholar import "$JOB"` with that folder's path
-to finish the import without parsing again.
+After confirmation the plugin adds **Indexed**. Scholar removes the repaired
+job's exported PDF and parse only when the server receipt matches the local
+files. Reusing a different shared parse leaves the local copy intact. The
+original batch dashboard keeps its earlier counts. Use the review list and
+Zotero tag to check later repairs.
 
 Open `fridica-scholar-jobs/review.html` in your Zotero profile. The companion
 refreshes the list after cleanup and after each single or batch import,

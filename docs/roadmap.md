@@ -107,8 +107,10 @@ and verify that image-only figures remain retrievable.
 
 The [review companion](p4/README.md#review-partial-parses) escalates a
 paper only after recovery and audit leave unresolved issues. A reviewer
-can request a retry and [index repairs from selected batches](p4/README.md#index-repairs-from-selected-batches).
-The companion keeps the original partial for comparison.
+can request a retry or approve a correction. Connected sessions
+[index completed repairs automatically](p4/README.md#automatic-repair-indexing)
+and resume unfinished uploads on restart. The original partial stays available
+for comparison.
 
 PDF parsing can run on [Codex or Claude Code](p4/README.md#choose-the-provider)
 with the same instructions, validation and audit. Compare their partial
