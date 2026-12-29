@@ -74,7 +74,10 @@ or uncertainty is permissible. Report real discrepancies in findings.
 For each outside_article proposal, inspect the original block, both
 screenshots and the entire page. The candidate remains in the manifest
 with its flags until you confirm it. Accept omission only for material
-entirely outside the article, like a publisher logo or masthead. For a
+entirely outside the article, like a publisher logo or masthead. For an
+archive mark above the title, independently verify it is an isolated
+later addition. Retain report numbers, article identifiers, substantive
+notes and any marks whose origin or purpose is unclear. For a
 miniature journal cover, verify the whole box belongs to that cover and
 the article's citation, title, authors and scientific figures are intact.
 Unreadable fine print confined to a verified cover is outside the article.
@@ -82,7 +85,8 @@ Do not count that block's flags as outstanding if confirmed. Include its ID in
 checked_repairs. If uncertain, mixed with content, or carrying article
 metadata, report a finding for that block. Never excuse other issues on
 the same page. On later audits a producer marker ending in
-audited-publisher-exclusion permits missing publisher furniture only.
+audited-publisher-exclusion permits missing publisher furniture and
+verified archive marks only.
 
 For prose with restoration.N attributes, N is a zero-based character
 offset in the restored text. Treat each value as inferred. Check the

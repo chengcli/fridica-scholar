@@ -6,7 +6,11 @@ inspection and computing the SHA-256 of document.json.
 
 List an exclusion only if the entire box is clearly publisher furniture
 outside the article, such as a journal masthead, publisher logo, journal
-navigation banner or platform watermark. A miniature journal cover inside
+navigation banner or platform watermark. Also allow an isolated library
+stamp or handwritten accession mark above the title on a scanned cover
+when clearly added after publication. Preserve report numbers, printed
+identifiers, annotations about the research and all ambiguous marks.
+A miniature journal cover inside
 the masthead may be encoded as a figure with labels instead of a header.
 It may include tiny artwork, an ISSN, issue details, editors and
 unreadable fine print. If the crops clearly show a separate cover thumbnail

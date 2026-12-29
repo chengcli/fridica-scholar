@@ -24,6 +24,7 @@ def _margin_candidate(block, page):
     content = block["content"]
     left, top, right, bottom = block["bbox_pt"]
     height = page["height_pt"]
+    limit = height * 0.22
     if content["kind"] == "figure":
         # A cover can be parsed as a graphic. Protect captioned and described figures.
         if page["number"] != 1 or content["caption"] or content["description"]:
@@ -32,7 +33,12 @@ def _margin_candidate(block, page):
     elif content["kind"] == "text" and content["role"] in ("header", "footer", "other"):
         size = len(content["text"])
         if size <= _SHORT_TEXT:
-            return bottom <= height * 0.22 or top >= height * 0.85
+            if bottom <= limit or top >= height * 0.85:
+                return True
+            # Library marks on scanned title pages can sit below the masthead.
+            if page["number"] != 1 or content["role"] != "other":
+                return False
+            limit = height * 0.25
     else:
         return False
 
@@ -41,7 +47,7 @@ def _margin_candidate(block, page):
     return (
         size <= 2048
         and content.get("role") != "footer"
-        and bottom <= height * 0.22
+        and bottom <= limit
         and bottom - top <= height * 0.16
         and right - left <= page["width_pt"] * 0.25
         and bottom <= min(

@@ -854,6 +854,26 @@ json.dump({{"is_error": False, "structured_output": reply}}, sys.stdout)
         cover["content"]["text"] = "x" * 2049
         self.assertEqual(regions.targets(self.doc), [])
 
+    def test_cover_mark_below_masthead_requires_a_small_box_above_title(self):
+        from fridica_scholar import regions
+
+        self.banner()
+        mark = self.blocks[0]
+        mark["content"].update(role="other", text="IN-89 [unreadable]")
+        self.page.update(width_pt=616, height_pt=795)
+        self.blocks[1]["bbox_pt"] = [106, 220, 465, 314]
+        mark["bbox_pt"] = [454, 84, 542, 187]
+        self.assertEqual(regions.targets(self.doc), ["p1b1"])
+        with patch.dict(self.page, number=2):
+            self.assertEqual(regions.targets(self.doc), [])
+        with patch.dict(mark["content"], role="header"):
+            self.assertEqual(regions.targets(self.doc), [])
+        with patch.dict(self.blocks[1], bbox_pt=[106, 180, 465, 314]):
+            self.assertEqual(regions.targets(self.doc), [])
+        for box in ([100, 84, 542, 187], [454, 84, 542, 200]):
+            with patch.dict(mark, bbox_pt=box):
+                self.assertEqual(regions.targets(self.doc), [])
+
     def test_repeated_publisher_marks_use_small_batches_and_one_audit(self):
         self.banner()
         for i in range(8):
