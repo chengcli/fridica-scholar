@@ -299,14 +299,28 @@ def _present(item, doc, manifest, reason):
         blockers = review_retry.blocking(doc)
         _blocked[manifest] = blockers, review_retry.acceptable(doc, blockers)
     blockers, acceptable = _blocked[manifest]
-    # Offer the whole text of a flagged paragraph, so a correction replaces all of it.
-    texts = {
-        block["id"]: block["content"]["text"]
-        for page in doc["pages"]
-        for block in page["blocks"]
-        if block["content"]["kind"] == "text"
-        and len(block["content"]["text"]) <= review_retry.MAX_TEXT
-    }
+    # Offer the whole text of a flagged region, so a correction replaces all of it.
+    # An equation the parser left unreadable can be corrected from its LaTeX; a figure
+    # the parser could not read is offered as its labels, one line per label.
+    texts = {}
+    for page in doc["pages"]:
+        for block in page["blocks"]:
+            content = block["content"]
+            kind = content["kind"]
+            if kind == "figure":
+                labels = content.get("labels") or []
+                if any("[unreadable]" in label.lower() for label in labels):
+                    value = "\n".join(labels)
+                elif "[unreadable]" in (content.get("caption") or "").lower():
+                    value = content["caption"]
+                else:
+                    value = None
+            elif kind in ("text", "equation"):
+                value = content.get("text") or content.get("latex")
+            else:
+                value = None
+            if value and len(value) <= review_retry.MAX_TEXT:
+                texts[block["id"]] = value
     for flag in item["flags"]:
         flag["text"] = texts.get(flag["block"])
     item.update(

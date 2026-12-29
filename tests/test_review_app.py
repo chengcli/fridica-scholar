@@ -514,6 +514,88 @@ class ReviewAppTests(unittest.TestCase):
         block = next(b for b in doc["pages"][0]["blocks"] if b["id"] == ident)
         self.assertEqual((block["content"]["text"], block["method"]), (fixed, "manual"))
 
+    def test_reviewer_correction_unblocks_acceptance_of_an_unreadable_equation(self):
+        page = self.doc["pages"][0]
+        block = next(b for b in page["blocks"] if b["content"]["kind"] == "equation")
+        ident = block["id"]
+        block["content"]["text"] = "f = N_cloud / N_total [unreadable]"
+        block["content"]["latex"] = None
+        block["issues"] = ["math", "unreadable"]
+        page["blocks"][4]["issues"] = ["visual"]
+        self.flag("visual")
+        page["issues"].extend(["math", "unreadable"])
+        raw = json.dumps(self.doc).encode()
+        (self.bundle / "out/document.json").write_bytes(raw)
+        receipt = json.loads((self.bundle / "receipt.json").read_text())
+        receipt["manifest_sha256"] = hashlib.sha256(raw).hexdigest()
+        (self.bundle / "receipt.json").write_text(json.dumps(receipt))
+        item = self.escalate()
+        self.assertEqual((item["group"], item["blockers"]), ("human", [ident]))
+        texts = {flag["block"]: flag["text"] for flag in item["flags"]}
+        self.assertEqual(texts, {ident: block["content"]["text"], "p1b5": None})
+        fixed = "f = N_{\\mathrm{cloud}} / N_{\\mathrm{total}}"
+        for edit in (
+            None,
+            {ident: "f = N_cloud / N_total [unreadable]"},
+            {"p1b5": "Tables are not corrected here"},
+            {ident: " "},
+        ):
+            with self.subTest(edit=edit), self.assertRaises(ValueError):
+                data = {"id": item["id"], "version": item["version"], "decision": "approve"}
+                self.app.post("/decision", dict(data, **({"edit": edit} if edit is not None else {})))
+        data = {"id": item["id"], "version": item["version"], "decision": "approve", "note": ""}
+        saved = self.app.post("/decision", dict(data, edit={ident: fixed}))["item"]
+        self.assertEqual(saved["edit"], {ident: fixed})
+        self.load()
+        fresh = self.app._recover(*self.app._next())
+        doc = article.validate_bundle(fresh / "bundle", source=fresh / "input.pdf")
+        corrected = next(b for b in doc["pages"][0]["blocks"] if b["id"] == ident)
+        self.assertEqual(
+            (corrected["content"]["text"], corrected["content"]["latex"], corrected["method"]),
+            (fixed, fixed, "manual"),
+        )
+
+    def test_reviewer_correction_unblocks_acceptance_of_an_unreadable_figure(self):
+        page = self.doc["pages"][0]
+        block = next(b for b in page["blocks"] if b["content"]["kind"] == "figure")
+        ident = block["id"]
+        block["content"]["labels"][2] = "[unreadable]"
+        block["issues"] = ["unreadable"]
+        page["blocks"][4]["issues"] = ["visual"]
+        self.flag("visual")
+        page["issues"].append("unreadable")
+        raw = json.dumps(self.doc).encode()
+        (self.bundle / "out/document.json").write_bytes(raw)
+        receipt = json.loads((self.bundle / "receipt.json").read_text())
+        receipt["manifest_sha256"] = hashlib.sha256(raw).hexdigest()
+        (self.bundle / "receipt.json").write_text(json.dumps(receipt))
+        item = self.escalate()
+        self.assertEqual((item["group"], item["blockers"]), ("human", [ident]))
+        texts = {flag["block"]: flag["text"] for flag in item["flags"]}
+        # The reviewer reads the figure as its labels, one line per label.
+        self.assertEqual(texts[ident], "\n".join(block["content"]["labels"]))
+        labels = list(block["content"]["labels"])
+        labels[2] = "Pole"
+        fixed = "\n".join(labels)
+        for edit in (
+            None,
+            {ident: "Pole\n[unreadable]"},
+            {ident: " "},
+            {"p1b2": "Not a flagged region"},
+        ):
+            with self.subTest(edit=edit), self.assertRaises(ValueError):
+                data = {"id": item["id"], "version": item["version"], "decision": "approve"}
+                self.app.post("/decision", dict(data, **({"edit": edit} if edit is not None else {})))
+        data = {"id": item["id"], "version": item["version"], "decision": "approve", "note": ""}
+        saved = self.app.post("/decision", dict(data, edit={ident: fixed}))["item"]
+        self.assertEqual(saved["edit"], {ident: fixed})
+        self.load()
+        fresh = self.app._recover(*self.app._next())
+        doc = article.validate_bundle(fresh / "bundle", source=fresh / "input.pdf")
+        corrected = next(b for b in doc["pages"][0]["blocks"] if b["id"] == ident)
+        self.assertEqual(corrected["content"]["labels"], labels)
+        self.assertEqual((corrected["method"], corrected["issues"]), ("manual", []))
+
     def test_restart_keeps_queued_requests_and_failures_return_to_the_reviewer(self):
         item = self.escalate()
         self.decide(item, "approve")

@@ -384,7 +384,6 @@ class ReviewRetryTests(unittest.TestCase):
             {ident: "Vertical motio[UNREADABLE] through advection"},
             {ident: "  "},
             {ident: "x" * (review_retry.MAX_TEXT + 1)},
-            {"p1b5": "A figure has no text to replace"},
             {"p1b99": "Unknown"},
         ):
             with self.subTest(bad=bad):
@@ -415,3 +414,65 @@ class ReviewRetryTests(unittest.TestCase):
         sent = next(b for b in seen[0]["pages"][0]["blocks"] if b["id"] == ident)
         self.assertEqual((sent["content"]["text"], sent["issues"]), (fixed[ident], []))
         self.assertEqual(seen[0]["pages"][0]["issues"], ["visual"])
+
+    def test_reviewer_corrects_an_equation_the_parser_could_not_read(self):
+        block = next(b for b in self.page["blocks"] if b["content"]["kind"] == "equation")
+        ident = block["id"]
+        block["content"]["text"] = "f = N_cloud / N_total [unreadable]"
+        block["content"]["latex"] = None
+        block["issues"] = ["math", "unreadable"]
+        self.page["issues"].extend(["math", "unreadable"])
+        self.assertEqual(review_retry.blocking(self.doc), [ident])
+        self.assertFalse(review_retry.acceptable(self.doc))
+        manifest = self.save(self.doc)
+        fixed = {ident: "f = N_{\\mathrm{cloud}} / N_{\\mathrm{total}}"}
+        for bad in (
+            {ident: "f = N_cloud / [unreadable]"},
+            {ident: "  "},
+            {"p1b6": "Tables are not corrected here"},
+        ):
+            with self.subTest(bad=bad):
+                self.assertFalse(review_retry.acceptable(self.doc, edit=bad))
+        self.assertTrue(review_retry.acceptable(self.doc, edit=fixed))
+        with patch.object(article, "_execute") as provider:
+            fresh = self.approve(manifest_sha256=manifest, edit=fixed)
+        provider.assert_not_called()
+        doc = article.validate_bundle(fresh / "bundle", source=fresh / "input.pdf")
+        corrected = doc["pages"][0]["blocks"][self.page["blocks"].index(block)]
+        # Whatever the reviewer read is both representations of the equation.
+        self.assertEqual(
+            (corrected["content"]["text"], corrected["content"]["latex"]),
+            (fixed[ident], fixed[ident]),
+        )
+        self.assertEqual((corrected["method"], corrected["issues"]), ("manual", []))
+        self.assertEqual(doc["producer"]["tools"][-2:], [review_retry.CORRECTED, review_retry.ACCEPTED])
+
+    def test_reviewer_corrects_a_figure_the_parser_could_not_read(self):
+        figure = next(b for b in self.page["blocks"] if b["content"]["kind"] == "figure")
+        ident = figure["id"]
+        figure["content"]["labels"][2] = "[unreadable]"
+        figure["issues"] = ["unreadable"]
+        self.page["issues"].append("unreadable")
+        self.assertEqual(review_retry.blocking(self.doc), [ident])
+        self.assertFalse(review_retry.acceptable(self.doc))
+        manifest = self.save(self.doc)
+        labels = list(figure["content"]["labels"])
+        labels[2] = "Pole"
+        fixed = {ident: "\n".join(labels)}
+        for bad in (
+            {ident: "Pole\n[unreadable]"},
+            {ident: "  "},
+            {"p1b6": "Tables are not corrected here"},
+        ):
+            with self.subTest(bad=bad):
+                self.assertFalse(review_retry.acceptable(self.doc, edit=bad))
+        self.assertTrue(review_retry.acceptable(self.doc, edit=fixed))
+        with patch.object(article, "_execute") as provider:
+            fresh = self.approve(manifest_sha256=manifest, edit=fixed)
+        provider.assert_not_called()
+        doc = article.validate_bundle(fresh / "bundle", source=fresh / "input.pdf")
+        corrected = doc["pages"][0]["blocks"][self.page["blocks"].index(figure)]
+        # One corrected label per line of what the reviewer read replaced the labels.
+        self.assertEqual(corrected["content"]["labels"], labels)
+        self.assertEqual((corrected["method"], corrected["issues"]), ("manual", []))
+        self.assertEqual(doc["producer"]["tools"][-2:], [review_retry.CORRECTED, review_retry.ACCEPTED])
