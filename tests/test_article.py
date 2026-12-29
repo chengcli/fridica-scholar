@@ -1554,6 +1554,49 @@ json.dump({{"is_error": False, "structured_output": reply}}, sys.stdout)
             with self.subTest(issue=issue), self.assertRaises(ArticleError):
                 layers._clear_verified(self.doc, [clearance], {}, set())
 
+    def test_verified_table_requires_complete_grid_and_specific_block(self):
+        self.page.update(state="partial", issues=["table"])
+        block = self.blocks[5]
+        block["issues"] = ["table"]
+        entry = {"page": 1, "block_id": block["id"], "issue": "table",
+                 "reason": "Every value agrees with the headers and printed row."}
+        for ident in (None, self.blocks[4]["id"]):
+            with self.subTest(ident=ident), self.assertRaises(ArticleError):
+                layers._clear_verified(self.doc, [dict(entry, block_id=ident)], {}, set())
+        for value in (None, "[unreadable]"):
+            with (
+                patch.dict(block["content"]["cells"][4], {"text": value}),
+                self.assertRaises(ArticleError),
+            ):
+                layers._clear_verified(self.doc, [entry], {}, set())
+        self.save("partial")
+        self.audit.update(verdict="pass", findings=[], cleared=[entry])
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            doc = parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertEqual(doc["pages"][0]["state"], "ok")
+        self.assertEqual(doc["pages"][0]["blocks"][5]["content"], block["content"])
+
+    def test_table_realignment_requires_screenshot_and_preserves_values(self):
+        self.page.update(state="partial", issues=["table"])
+        table = self.blocks[5]
+        table["issues"] = ["table"]
+        cells = table["content"]["cells"]
+        cells[10]["text"] = ""
+        edit = dict(self.repair(5), bbox_pt=None)
+        moved = json.loads(edit["content_json"])
+        moved["cells"][10]["text"], moved["cells"][7]["text"] = "65", ""
+        edit["content_json"] = json.dumps(moved)
+        with self.assertRaises(ArticleError):
+            layers._propose(self.doc, [edit], ["p1b6"])
+        proposed, _, changes = layers._propose(self.doc, [edit], ["p1b6"], screenshots=True)
+        self.assertEqual(proposed["pages"][0]["blocks"][5]["content"], moved)
+        self.assertEqual(changes["p1b6"]["original"], table["content"])
+        for index, text in [(10, "56"), (8, ""), (0, "Incorrect")]:
+            with patch.dict(moved["cells"][index], {"text": text}):
+                edit["content_json"] = json.dumps(moved)
+                with self.assertRaises(ArticleError):
+                    layers._propose(self.doc, [edit], ["p1b6"], screenshots=True)
+
     def test_figure_cover_requires_classification_before_omission(self):
         from fridica_scholar import regions
 

@@ -25,10 +25,18 @@ page orientation.
   printed label against both the text and LaTeX. Keep printed errors.
 - Inspect each figure panel, axis, legend and scale. Check tables by row
   and column, including headers, merged cells, blanks and significant zeros.
+  Check side-by-side groups independently against the printed baselines.
+  When one ends earlier, leave its remaining slots blank. If values have
+  shifted into the wrong group, move them back to their exact printed
+  positions, preserving all values, headers and spans. Use "" for the
+  vacated printed blanks. Specify the affected rows and columns in evidence.
+  For a flag of table alone with an already correct grid, omit the block
+  from repairs so the auditor can verify it directly.
   Read each caption separately, match its number to the correct graphic or
   table, and keep it once in the parent's caption field. If a figure repair
   would require removing labels, leave that figure for assessment. Still report
-  independent corrections in other blocks.
+  independent corrections in other blocks. Individual contour-line numbers
+  are optional. Leave unverifiable transcribed numbers for assessment.
 
 Never reconstruct a missing mark from a pattern or scientific expectation.
 Omit any block with unresolved issues. One narrow exception applies to a

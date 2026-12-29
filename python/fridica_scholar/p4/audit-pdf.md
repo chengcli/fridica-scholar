@@ -26,12 +26,12 @@ assessed separately. Report boundaries that obscure or misattribute content.
 
 Judge whether the reader can reliably locate, read and interpret the
 article. Prior flags are questions to investigate. After checking the
-original, put each verified harmless geometry, order or visual flag in
+original, put each verified harmless geometry, order, visual or table flag in
 cleared with its exact page, block_id, issue and a short evidence-based
 reason. Use null only for a page issue absent from all blocks on that page.
 Do not repeat a block clearance for its page summary. Return [] when none.
 
-- Allow small box offsets, padding, or a shared caption outside a plot
+- Allow small box offsets, padding, or a shared caption outside a plot or table
   box when the full graphic, caption text and association are preserved.
   Reject clipped scientific material or a box pointing to the wrong region.
 - Follow the actual reading flow. Accept equivalent column breaks, float
@@ -41,8 +41,21 @@ Do not repeat a block clearance for its page summary. Return [] when none.
   description or labels. It need not transcribe every repeated tick,
   decorative mark or visual pattern. Reject missing panels, misleading
   descriptions, wrong values, scales, legends, symbols and units.
+- Individual numbers printed along contour lines are optional. Missing,
+  crowded or unreadable contour labels alone never require review. Accept
+  unknown label attributes and omitted contour values. Verify values kept
+  as transcriptions. Still check axes, units, legends, caption and any
+  stated contour intervals or thresholds.
+- Clear a table flag only on an existing table block after checking the
+  entire grid against the original. Verify every value under its actual
+  row and column headers, including units, signs, spans, significant zeros
+  and printed blanks. Follow each side-by-side group independently to its
+  last row. Accept equivalent typography, wrapping and separate table
+  notes. Verify any moved cells against the printed positions. Do not
+  reject surprising data that faithfully reproduce the source. Never
+  clear a page-only table flag, missing cell or misassigned value.
 
-Never clear math, table, unreadable, tool or limit issues this way. Do not
+Never clear math, unreadable, tool or limit issues this way. Do not
 clear a placeholder, a failed page, an outside_article proposal, or an
 issue on a page with a finding. No change to scientific meaning, provenance
 or uncertainty is permissible. Report real discrepancies in findings.

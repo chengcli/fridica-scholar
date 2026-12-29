@@ -201,7 +201,14 @@ assessment and sometimes a second audit. All use the same provider permission.
    requires matching file hashes, coverage of every page and edit, an
    explicit pass and no unresolved issues. The auditor can clear a harmless
    box offset, equivalent reading order or cosmetic figure discrepancy
-   after checking the source. Each entry in `cleared` must identify the
+   after checking the source. Individual contour-line numbers are optional.
+   Omit illegible numbers and record doubtful transcribed labels as unknown.
+   Legends, axes, units and explicit contour intervals still require verification.
+   The auditor can clear a table flag after checking every cell against its
+   row and column headers. A screenshot repair may move misplaced values
+   into printed blanks if it preserves the grid, headers and every value.
+   Missing tables and unreadable cells remain blocking issues.
+   Each entry in `cleared` must identify the
    page, block, issue and reason. A page-level clearance cannot dismiss a
    block flag. Scholar records `fridica-scholar/verified-layout` in the
    producer tools and preserves the transcription. A general pass cannot
@@ -254,9 +261,11 @@ that used both automatic attempts without a result joins the queue too, so
 none waits where nobody sees it.
 
 With automatic recovery enabled, older papers that exhausted their retries
-before layout verification was available get one extra check if only
-presentation flags or possible publisher marks remain. The agent checks
-the existing parse against the full paper without rewriting it. Only a
+can get one additional check for presentation flags and possible publisher
+marks. A separate bounded upgrade also covers complete flagged table grids
+and figures with contour labels. The agent can recheck table alignment
+against screenshots and isolate uncertain contour labels before auditing
+the entire paper. Only a
 complete pass replaces the review task. An inconclusive check leaves the
 original task available and does not start another retry cycle.
 

@@ -17,7 +17,7 @@
         "properties": {
           "page": {"type": "integer"},
           "block_id": {"type": ["string", "null"]},
-          "issue": {"type": "string", "enum": ["geometry", "order", "visual"]},
+          "issue": {"type": "string", "enum": ["geometry", "order", "visual", "table"]},
           "reason": {"type": "string"}
         }
       }

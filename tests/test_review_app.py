@@ -263,6 +263,48 @@ class ReviewAppTests(unittest.TestCase):
         self.assertTrue(self.load()["readonly"])
         self.assertIn("Human review (0)", (self.folder / "review.html").read_text())
 
+    def test_old_contour_flag_gets_one_assessment_before_audit(self):
+        self.doc["pages"][0]["blocks"][4]["content"]["caption"] = "Contour lines at 10 K."
+        self.flag("visual")
+        item = self.load()
+        path = review_app._attempt(self.folder, self.app.cases[item["id"]])
+        path.write_text(json.dumps({"tries": 2, "layout": True}))
+        self.load(allow_provider=True, auto_retry=True)
+        task = self.app._next()
+        assessment = {"assessments": [{"block_id": "p1b5", "attributes": [{
+            "name": "label.1", "status": "unknown", "value": None,
+            "sources": ["p1b5"], "reason": "Crowded contour label."
+        }]}]}
+        audit = {
+            "source_sha256": self.doc["source_sha256"], "checked_pages": [1],
+            "checked_repairs": ["p1b5"], "verdict": "pass", "findings": [], "cleared": [],
+        }
+        with (
+            patch.object(zotero, "check_source"),
+            patch.object(layers, "_pass", side_effect=[assessment, audit]) as agent,
+        ):
+            fresh = self.app._recover(*task)
+        self.assertEqual([c.args[3] for c in agent.call_args_list], ["understand.md", "audit-pdf.md"])
+        doc = article.validate_bundle(fresh / "bundle", source=fresh / "input.pdf")
+        block = doc["pages"][0]["blocks"][4]
+        self.assertEqual(block["attributes"][0]["status"], "unknown")
+        self.assertEqual(block["content"]["labels"],
+                         self.doc["pages"][0]["blocks"][4]["content"]["labels"][1:])
+        self.assertTrue(json.loads(path.read_text())["grid_or_contour"])
+
+    def test_table_recheck_retains_row_locations_and_distinguishes_blank_cells(self):
+        blocks = self.doc["pages"][0]["blocks"]
+        blocks[4]["issues"] = []
+        cells = blocks[5]["content"]["cells"]
+        cells[10]["text"] = ""
+        self.flag("table", index=5)
+        task = self.spent_layout()
+        self.assertEqual(task[0].new_passes, ("grid_or_contour",))
+        self.assertIn("Row 4 · C1 South · C2 [blank] · C3 0.45", task[0].item["flags"][0]["excerpt"])
+        cells[10]["text"] = None
+        self.assertFalse(review_retry.can_recheck(self.doc))
+        self.assertIn("C2 [unreadable]", review_cases._excerpt(blocks[5]["content"]))
+
     def test_failed_layout_recheck_keeps_original_review_once(self):
         task = self.spent_layout()
         before = self.jobs()

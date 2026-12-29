@@ -94,8 +94,17 @@ def tries(path, *, new_passes=()):
         return TRIES
 
 
+def recheck_key(doc):
+    """Give older table and contour cases one attempt with the targeted checks."""
+    for page in doc["pages"]:
+        for block in page["blocks"]:
+            if "table" in block["issues"] or (block["issues"] and layers.contour_figure(block)):
+                return "grid_or_contour"
+    return "layout"
+
+
 def can_recheck(doc):
-    """An independent audit can settle presentation questions without rewriting content."""
+    """Exclude missing evidence and scientific gaps outside the supported checks."""
     margins = set(regions.targets(doc))
     for page in doc["pages"]:
         if not page["raster"] or page["state"] == "failed":
@@ -104,6 +113,12 @@ def can_recheck(doc):
         for block in page["blocks"]:
             if block["id"] in margins:
                 covered.update(block["issues"])
+            elif (
+                "table" in block["issues"]
+                and set(block["issues"]) <= layers._LAYOUT | {"table"}
+                and layers.complete_table(block)
+            ):
+                covered.add("table")
             elif set(block["issues"]) - layers._LAYOUT or layers._unresolved(
                 block, allow_reference_damage=True
             ):
@@ -441,7 +456,7 @@ def run(
         if recheck:
             _require(
                 not accept and not ignore and not edit and can_recheck(doc),
-                "Expected an unedited layout recheck",
+                "Expected an unedited automatic recheck",
             )
         kept = _revised(doc, ignore, edit)
         if kept is not doc:

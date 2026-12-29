@@ -3,6 +3,7 @@
 import hashlib
 import json
 import tempfile
+from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -226,7 +227,7 @@ def _flag(page, issue, block=None):
             item["issues"].append(issue)
 
 
-def _preserves_content(old, new):
+def _preserves_content(old, new, *, realign=False):
     if old["kind"] != new["kind"]:
         return False
     if old["kind"] == "text":
@@ -251,11 +252,22 @@ def _preserves_content(old, new):
         }
 
     before, after = grid(old), grid(new)
+    if (
+        old["rows"] != new["rows"]
+        or old["columns"] != new["columns"]
+        or before.keys() != after.keys()
+    ):
+        return False
+    if all(not value or (after[key] or "").strip() for key, value in before.items()):
+        return True
+    # Moving data into printed blanks can leave formerly occupied slots empty.
+    # Allow only a lossless permutation under unchanged headers, before audit.
     return (
-        old["rows"] == new["rows"]
-        and old["columns"] == new["columns"]
-        and before.keys() == after.keys()
-        and all(not value or (after[key] or "").strip() for key, value in before.items())
+        realign
+        and old["caption"] == new["caption"]
+        and None not in before.values()
+        and all(after[k] == v for k, v in before.items() if k[-1] == "header")
+        and Counter(before.values()) == Counter(after.values())
     )
 
 
@@ -356,14 +368,34 @@ def _propose(doc, repairs, targets, *, screenshots=False, restore=False):
         for block in page["blocks"]:
             if change := changes.get(block["id"]):
                 _require(
-                    _preserves_content(change["original"], block["content"]),
+                    _preserves_content(
+                        change["original"], block["content"],
+                        realign=screenshots and "table" in change.get("original_issues", ()),
+                    ),
                     "Repair removed evidence or changed structure",
                 )
     return proposed, data, changes
 
 
+def complete_table(block):
+    content = block["content"]
+    return (
+        content["kind"] == "table"
+        and all(c["text"] is not None for c in content["cells"])
+        and not _unresolved(block, allow_reference_damage=False)
+    )
+
+
+def contour_figure(block):
+    content = block["content"]
+    return content["kind"] == "figure" and any(
+        "contour" in (text or "").lower()
+        for text in (content["caption"], content["description"], *content["labels"])
+    )
+
+
 def _clear_verified(doc, cleared, changes, disputed):
-    """Clear only named layout flags independently checked against intact evidence."""
+    """Clear only named flags independently checked against intact evidence."""
     if not cleared:
         return
     pages = doc["pages"]
@@ -374,7 +406,7 @@ def _clear_verified(doc, cleared, changes, disputed):
             type(number) is int
             and 1 <= number <= len(pages)
             and number not in disputed
-            and issue in _LAYOUT
+            and (issue in _LAYOUT or (issue == "table" and ident is not None))
             and 0 < len(entry["reason"].strip()) <= 1024,
             "Invalid layout clearance",
         )
@@ -391,6 +423,7 @@ def _clear_verified(doc, cleared, changes, disputed):
             _require(
                 region
                 and ident not in changes
+                and (issue != "table" or complete_table(region))
                 and not _unresolved(region, allow_reference_damage=True),
                 "Invalid layout region",
             )
@@ -523,9 +556,19 @@ def process(
     changes = {}
     prompts = (regions.PROMPT, _SECTIONS, prose.PROMPT) if sections_only else _RECOVERY
     if recheck:
-        prompts = (regions.PROMPT,)
+        prompts = (regions.PROMPT, _SECTIONS)
+        tables = {
+            b["id"] for p in doc["pages"] for b in p["blocks"]
+            if "table" in b["issues"] and complete_table(b)
+        }
+        contours = {
+            b["id"] for p in doc["pages"] for b in p["blocks"]
+            if b["issues"] and contour_figure(b)
+        }
     for prompt in () if assess_only else prompts:
         targets = [i for i in _recovery_targets(doc, prompt) if i not in changes]
+        if recheck and prompt == _SECTIONS:
+            targets = [i for i in targets if i in tables]
         if trace is not None:
             targets = trace.select(doc, prompt, targets)
         if not targets:
@@ -558,7 +601,10 @@ def process(
             if cancel is not None and cancel.is_set():
                 raise article._stopped("cancelled") from None
 
-    candidates = [] if recheck else [i for i in uncertainty.targets(doc) if i not in changes]
+    candidates = [
+        i for i in uncertainty.targets(doc)
+        if i not in changes and (not recheck or i in contours)
+    ]
     if trace is not None:
         candidates = trace.select(doc, _UNDERSTAND, candidates)
         if len(candidates) > _MAX_ASSESSMENTS:

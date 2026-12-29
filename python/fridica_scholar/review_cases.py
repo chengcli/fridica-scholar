@@ -4,6 +4,8 @@ import hashlib
 import json
 import os
 from dataclasses import dataclass, field
+from itertools import groupby
+from operator import itemgetter
 from pathlib import Path
 
 from . import article, layers, prose, regions, review_retry
@@ -78,7 +80,7 @@ _GUIDANCE = {
     "unreadable": "Can you read this region in the original? Look for missing or damaged text.",
     "order": "Check the column order and the continuation of this paragraph.",
     "geometry": "Check whether the highlighted area cuts off text or includes neighboring content.",
-    "table": "Check the row alignment, cell values, headers and units.",
+    "table": "Compare each row with its headers and units. Check which columns are blank.",
     "tool": "An extraction or audit step did not finish. Retry before indexing.",
     "limit": "The parser did not finish this page. Check the PDF and retry extraction.",
 }
@@ -88,7 +90,14 @@ def _excerpt(content):
     if content["kind"] == "figure":
         parts = [content["caption"], content["description"], ", ".join(content["labels"])]
     elif content["kind"] == "table":
-        parts = [content["caption"], " · ".join(c.get("text") or "?" for c in content["cells"])]
+        parts = [content["caption"]]
+        cells = sorted(content["cells"], key=itemgetter("row", "column"))
+        for row, entries in groupby(cells, key=itemgetter("row")):
+            values = [f"Row {row}"]
+            for cell in entries:
+                value = cell["text"] if cell["text"] is not None else "[unreadable]"
+                values.append(f"C{cell['column']} {value or '[blank]'}")
+            parts.append(" · ".join(values))
     else:
         parts = [content.get("text"), content.get("latex")]
     return "\n".join(p for p in parts if p)[:1600]
@@ -295,10 +304,11 @@ def article_case(job, source, doc, metadata, link, manifest, *, repaired=False):
         item["group"] == "human"
         and not case.new_passes
         and review_retry.tries(path) >= review_retry.TRIES
-        and review_retry.tries(path, new_passes=("layout",)) < review_retry.TRIES
         and review_retry.can_recheck(doc)
     ):
-        case.new_passes = ("layout",)
+        passes = (review_retry.recheck_key(doc),)
+        if review_retry.tries(path, new_passes=passes) < review_retry.TRIES:
+            case.new_passes = passes
     return case
 
 
