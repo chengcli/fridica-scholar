@@ -24,6 +24,16 @@ unresolved issues and literal [unreadable] placeholders. For a damaged
 figure or equation identify the actual block in findings so it can be
 assessed separately. Report uncertain geometry or coverage explicitly.
 
+For each outside_article proposal, inspect the original block, both
+screenshots and the entire page. The candidate remains in the manifest
+with its flags until you confirm it. Accept omission only for material
+entirely outside the article, like a publisher logo or masthead. Do not
+count that block's flags as outstanding if confirmed. Include its ID in
+checked_repairs. If uncertain, mixed with content, or carrying article
+metadata, report a finding for that block. Never excuse other issues on
+the same page. On later audits a producer marker ending in
+audited-publisher-exclusion permits missing publisher furniture only.
+
 For prose with restoration.N attributes, N is a zero-based character
 offset in the restored text. Treat each value as inferred. Check the
 original text in changes.json and the screenshots. Independently derive

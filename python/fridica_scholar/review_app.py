@@ -78,7 +78,7 @@ def _attempt(folder, case):
 
 
 def _used(folder, case):
-    return review_retry.tries(_attempt(folder, case), prose=case.retry_prose)
+    return review_retry.tries(_attempt(folder, case), new_passes=case.new_passes)
 
 
 def _spent(folder, case):
@@ -150,11 +150,11 @@ class App:
             item.update(group="agent", reason="Waiting to verify the current PDF with Zotero.")
         elif (
             self.auto
-            and case.retry_prose
+            and case.new_passes
             and item["decision"] == "open"
             and not _spent(self.folder, case)
         ):
-            item.update(group="agent", reason="Waiting for contextual prose recovery.")
+            item.update(group="agent", reason="Waiting for another automated check.")
         elif (
             item["group"] == "agent"
             and item["decision"] == "open"
@@ -289,7 +289,7 @@ class App:
             return
         best = None
         for case in self.cases.values():
-            if (case.item["group"] != "agent" and not case.retry_prose) or not _allowed(
+            if (case.item["group"] != "agent" and not case.new_passes) or not _allowed(
                 case, "retry"
             ):
                 continue
@@ -341,6 +341,7 @@ class App:
                     "manifest": case.manifest,
                     "tries": used + 1,
                     "prose": True,
+                    "margin": True,
                 }
                 zotero._write_json(path, claim)
         binding = (case.job, case.source, case.pdf_hash, case.manifest)

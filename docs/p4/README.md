@@ -155,13 +155,20 @@ assessment and sometimes a second audit. All use the same provider permission.
 1. [Extract](../../python/fridica_scholar/p4/parse-pdf.md) every physical
    page with its raster, reading order, text, equations, figures and tables.
    Scholar checks the receipt, document structure and page images.
-2. [Recover text](../../python/fridica_scholar/p4/recover-text.md) only
+2. [Check page margins](../../python/fridica_scholar/p4/classify-margin.md)
+   when flagged headers, footers or other short margin text might be
+   publisher logos, mastheads or navigation. Each classifier call sees at most
+   eight blocks and their local crops, up to 64 blocks per pass. The auditor checks
+   each proposed omission against the whole page before Scholar removes
+   the block. A disputed page retains its original blocks. Article text,
+   citations, linked evidence and original page images stay intact.
+3. [Recover text](../../python/fridica_scholar/p4/recover-text.md) only
    for doubtful blocks. Compare positioned glyphs, original scans and local
    OCR where available. Keep signs, units and printed errors.
-3. [Inspect visually](../../python/fridica_scholar/p4/recover-visual.md)
+4. [Inspect visually](../../python/fridica_scholar/p4/recover-visual.md)
    only where problems remain. Separate panels, rotate labels and examine
    enlarged crops of the original PDF.
-4. [Transcribe sections from screenshots](../../python/fridica_scholar/p4/recover-sections.md)
+5. [Transcribe sections from screenshots](../../python/fridica_scholar/p4/recover-sections.md)
    for blocks that still have issues. Scholar renders a detailed crop and a
    wider view of each region directly from the PDF. The agent uses the page
    number and coordinates to inspect the original section, including
@@ -171,20 +178,20 @@ assessment and sometimes a second audit. All use the same provider permission.
    Reading order, continuation links, table structure and page images stay
    fixed. Missing renders, page-only failures and incorrect reading order
    require review or a fresh extraction.
-5. [Restore short prose gaps](../../python/fridica_scholar/p4/restore-prose.md)
+6. [Restore short prose gaps](../../python/fridica_scholar/p4/restore-prose.md)
    where direct reading failed. The model checks the surrounding paragraphs,
    visible word fragments, screenshots and repeated phrasing. It can supply
    only the missing letters and spaces in a paragraph or abstract with one
    to four `[unreadable]` markers. Each insertion needs an evidence note.
    Scholar marks the exact inserted spans as inferred. Ambiguous gaps,
    references, equations and changes to visible text stay out of this pass.
-6. [Assess uncertainty](../../python/fridica_scholar/p4/understand.md)
+7. [Assess uncertainty](../../python/fridica_scholar/p4/understand.md)
    when a figure or equation is still unclear. Inspect high resolution
    and native pixels, then check the surrounding paper for evidence.
    Record each detail as observed, contextual, inferred or unknown with
    its own sources and reason. The agent can assess up to eight regions
    per call and 64 per article per run. Unassessed issues stay flagged.
-7. [Audit independently](../../python/fridica_scholar/p4/audit-pdf.md)
+8. [Audit independently](../../python/fridica_scholar/p4/audit-pdf.md)
    even if the first pass was clean. A fresh agent compares the candidate
    with the PDF and page images and checks each proposed repair. Scholar
    requires matching file hashes, coverage of every page and edit, an
@@ -270,8 +277,9 @@ fridica-scholar review --serve --allow-provider --auto-retry
 Scholar checks the live Zotero attachment before starting an automatic
 recovery cycle. Each source and PDF digest gets at most two, and the second
 runs only when the first ended without a result. An open paper that used
-both attempts before prose restoration was available gets one more automatic
-attempt if it has eligible gaps. A temporary Zotero outage defers that check. Explicit requests take priority over the next automatic job.
+both attempts gets one more automatic check if it has eligible prose gaps
+or publisher marks and the corresponding pass was unavailable before.
+A temporary Zotero outage defers that check. Explicit requests take priority over the next automatic job.
 
 When the provider reports a usage limit or a lost sign-in, the session
 pauses recovery, shows the provider's message below the list and asks again

@@ -262,6 +262,26 @@ class ReviewAppTests(unittest.TestCase):
         self.assertIsNone(self.app._next())
         self.assertIn("Human review (0)", (self.folder / "review.html").read_text())
 
+    def test_publisher_check_reopens_only_eligible_spent_papers_once(self):
+        blocks = self.doc["pages"][0]["blocks"]
+        blocks[4]["issues"] = []
+        self.flag("visual", index=0)
+        item = self.load()
+        case = self.app.cases[item["id"]]
+        path = review_app._attempt(self.folder, case)
+        path.write_text(json.dumps({"tries": 2, "prose": True}))
+        self.assertEqual(self.load(allow_provider=True, auto_retry=True)["group"], "agent")
+        task = self.app._next()
+        self.assertEqual(task[0].new_passes, ("margin",))
+        with (
+            patch.object(zotero, "check_source"),
+            patch.object(layers, "_pass", side_effect=self.unresolved),
+        ):
+            self.app._recover(*task)
+        self.assertTrue(json.loads(path.read_bytes())["margin"])
+        self.assertEqual(self.load(allow_provider=True, auto_retry=True)["group"], "human")
+        self.assertIsNone(self.app._next())
+
     def test_previous_attempt_limit_opens_once_for_new_prose_pass(self):
         block = self.doc["pages"][0]["blocks"][2]
         block["content"]["text"] = "The exper[unreadable] was repeated in winter."
@@ -366,6 +386,8 @@ class ReviewAppTests(unittest.TestCase):
             ]
             report = {"checked_pages": [1], "checked_repairs": [], "verdict": "review"}
             return dict(report, source_sha256=doc["source_sha256"], findings=findings)
+        if prompt == "classify-margin.md":
+            return {"exclusions": []}
         return {"assessments": []} if prompt == "understand.md" else {"repairs": []}
 
     def jobs(self):

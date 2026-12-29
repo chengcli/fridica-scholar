@@ -7,7 +7,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import article, prose, uncertainty
+from . import article, prose, regions, uncertainty
 from .article import (
     _MAX_BYTES,
     _MAX_FILE,
@@ -21,7 +21,7 @@ _RECOVERABLE = {"unreadable", "math", "table", "visual"}
 _SECTIONS = "recover-sections.md"
 _UNDERSTAND = "understand.md"
 _MAX_ASSESSMENTS = 64
-_RECOVERY = ("recover-text.md", "recover-visual.md", _SECTIONS, prose.PROMPT)
+_RECOVERY = (regions.PROMPT, "recover-text.md", "recover-visual.md", _SECTIONS, prose.PROMPT)
 _DAMAGED = "[damaged reference]"
 _FAILURES = (ValueError, OSError, OverflowError, RecursionError)
 _PENDING = "fridica-scholar/audit-pending"
@@ -70,6 +70,16 @@ def _pass(job, doc, data, prompt, context, timeout, cancel):
         result = "section-repair"
     elif prompt == prose.PROMPT:
         result = "restoration"
+    elif prompt == regions.PROMPT:
+        result = "margin"
+        data = _encode(
+            [
+                {"id": b["id"], "content": b["content"]}
+                for page in doc["pages"]
+                for b in page["blocks"]
+                if b["id"] in context
+            ]
+        )
     elif prompt == _UNDERSTAND:
         result = "understanding"
     with tempfile.TemporaryDirectory(prefix="scholar-layer-") as tmp:
@@ -91,19 +101,26 @@ def _pass(job, doc, data, prompt, context, timeout, cancel):
         stage("changes.json" if audit else "targets.json", _encode(context))
         for name in (prompt, "document.schema.json", result + ".schema.json"):
             stage(name, _resource(name))
-        crops = context if prompt in (_SECTIONS, _UNDERSTAND, prose.PROMPT) else []
+        crops = context if prompt in (_SECTIONS, _UNDERSTAND, prose.PROMPT, regions.PROMPT) else []
         if audit:
             # A displaced box can point at an entirely different line. Give
             # the auditor a fresh render at each proposed location.
             crops = [
                 ident
                 for ident, change in context.items()
-                if "geometry" in change.get("original_issues", []) or "restoration" in change
+                if "geometry" in change.get("original_issues", [])
+                or "restoration" in change
+                or "outside_article" in change
             ]
         if crops:
             from . import sections
 
             sections.capture(root, doc, crops, stage, cancel=cancel)
+            if prompt == regions.PROMPT:
+                # Only the local renderer needs the PDF for this small classification.
+                pdf_path = root / "input.pdf"
+                pdf_path.unlink()
+                del evidence[pdf_path]
             if prompt == _UNDERSTAND:
                 from .evidence import capture
 
@@ -129,6 +146,8 @@ def _pass(job, doc, data, prompt, context, timeout, cancel):
 
 
 def _recovery_targets(doc, prompt):
+    if prompt == regions.PROMPT:
+        return regions.targets(doc)
     if prompt == prose.PROMPT:
         return [
             block["id"]
@@ -363,6 +382,21 @@ def _audit(report, doc, changes, baseline):
         block = next((b for b in page["blocks"] if b["id"] == ident), None)
         _require(ident is None or block is not None, "Unknown audit block")
         _flag(page, finding["issue"], block)
+    # Audit against stable IDs and original pixels first. A veto restores
+    # the whole page. Recheck links made by later assessment passes too.
+    omit = {
+        block["id"]
+        for page in pages
+        if page["number"] not in restored
+        for block in page["blocks"]
+        if "outside_article" in changes.get(block["id"], {})
+    }
+    if omit:
+        _require(not omit.intersection(regions.linked(doc)), "Publisher mark used as evidence")
+        clean = regions.omit(doc, omit, regions.OMITTED)
+        _require(any(p["blocks"] for p in clean["pages"]), "Cannot omit entire article")
+        doc.update(clean)
+        pages = doc["pages"]
     _require(not passed or not any(p["issues"] for p in pages), "Unresolved audit issues")
     if restored:
         # A finding may invalidate another page's caption or paragraph citation.
@@ -433,14 +467,20 @@ def process(job, timeout, cancel, *, resume, sections_only=False, assess_only=Fa
         data = _encode(doc)
     baseline = deepcopy(doc)
     changes = {}
-    prompts = (_SECTIONS, prose.PROMPT) if sections_only else _RECOVERY
+    prompts = (regions.PROMPT, _SECTIONS, prose.PROMPT) if sections_only else _RECOVERY
     for prompt in () if assess_only else prompts:
-        targets = _recovery_targets(doc, prompt)
+        targets = [i for i in _recovery_targets(doc, prompt) if i not in changes]
         if trace is not None:
             targets = trace.select(doc, prompt, targets)
         if not targets:
             continue
         try:
+            if prompt == regions.PROMPT:
+                for start in range(0, len(targets), 8):
+                    batch = targets[start : start + 8]
+                    reply = _pass(job, doc, data, prompt, batch, timeout, cancel)
+                    changes.update(regions.proposed(reply, batch))
+                continue
             reply = _pass(job, doc, data, prompt, targets, timeout, cancel)
             if reply["repairs"]:
                 doc, data, new = _propose(

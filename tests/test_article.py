@@ -206,7 +206,10 @@ class ArticleTests(unittest.TestCase):
         self.passes.append(prompt.name)
         self.assertEqual(input, prompt.read_bytes())
         self.assertTrue(set(env) <= {"PATH", "HOME", "CODEX_HOME"})
-        self.assertEqual((cwd / "input.pdf").read_bytes(), self.source.read_bytes())
+        if prompt.name == "classify-margin.md":
+            self.assertFalse((cwd / "input.pdf").exists())
+        else:
+            self.assertEqual((cwd / "input.pdf").read_bytes(), self.source.read_bytes())
         self.assertEqual(list((cwd / "scratch").iterdir()), [])
         (cwd / "scratch/private").write_text("private")
         result = command[command.index("--output-last-message") + 1]
@@ -296,6 +299,11 @@ class ArticleTests(unittest.TestCase):
                 findings=findings,
             )
             reply.update(self.audit)
+        elif prompt.name == "classify-margin.md":
+            self.assertEqual(result, "margin.json")
+            self.assertEqual([b["id"] for b in json.loads(data)], ["p1b1"])
+            self.assertTrue((cwd / "p1b1-context.png").is_file())
+            reply.update(exclusions=self.repairs.get(prompt.name, []))
         elif prompt.name == "understand.md":
             self.assertEqual(result, "understanding.json")
             self.assessment_targets = json.loads((cwd / "targets.json").read_bytes())
@@ -753,6 +761,81 @@ json.dump({{"is_error": False, "structured_output": reply}}, sys.stdout)
         self.assertEqual(proposal["pages"][0]["blocks"][4], self.blocks[4])
         self.assertEqual(proposal["pages"][0]["issues"], ["visual"])
         self.assertEqual(proposal["pages"][0]["state"], "partial")
+
+    def banner(self):
+        self.blocks[0]["content"]["text"] = "Publisher logo"
+        self.blocks[0]["issues"] = ["visual"]
+        self.page.update(state="partial", issues=["visual"])
+        self.save("partial")
+        self.repairs["classify-margin.md"] = [{"block_id": "p1b1", "reason": "Masthead"}]
+
+    def test_publisher_omission_requires_audit_and_retains_page(self):
+        self.banner()
+        self.audit.update(verdict="pass", findings=[])
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            doc = parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertEqual(self.passes, ["parse-pdf.md", "classify-margin.md", "audit-pdf.md"])
+        self.assertEqual(self.changes["p1b1"]["outside_article"], "Masthead")
+        self.assertEqual(self.audit_crops[0]["block_id"], "p1b1")
+        page = doc["pages"][0]
+        self.assertEqual(page["raster"], self.page["raster"])
+        self.assertEqual(page["blocks"][0]["content"], self.blocks[1]["content"])
+        self.assertEqual(len(page["blocks"]), len(self.blocks) - 1)
+        self.assertIn("fridica-scholar/audited-publisher-exclusion", doc["producer"]["tools"])
+        self.assertEqual(validate_bundle(self.output, source=self.source), doc)
+
+    def test_repeated_publisher_marks_use_small_batches_and_one_audit(self):
+        self.banner()
+        for i in range(8):
+            self.blocks.append(dict(self.blocks[0], id=f"p1b{i + 9}"))
+        self.save("partial")
+        groups = []
+
+        def respond(job, doc, data, prompt, context, timeout, cancel):
+            if prompt == "classify-margin.md":
+                groups.append(len(context))
+                return {"exclusions": [{"block_id": b, "reason": "Masthead"} for b in context]}
+            self.assertEqual(prompt, "audit-pdf.md")
+            self.assertEqual(len(context), 9)
+            return {
+                "verdict": "pass",
+                "findings": [],
+                "checked_pages": [1],
+                "checked_repairs": list(context),
+                "source_sha256": doc["source_sha256"],
+            }
+
+        with patch.object(layers, "_pass", side_effect=respond) as provider:
+            revision = layers.process(self.job, 60, None, resume=True)
+        self.assertEqual(groups, [8, 1])
+        self.assertEqual(provider.call_count, 3)
+        self.assertFalse(revision.partial)
+        revision.apply(self.job)
+        self.assertEqual(len(validate_bundle(self.job)["pages"][0]["blocks"]), 7)
+
+    def test_disputed_publisher_mark_is_kept(self):
+        self.banner()
+        self.audit.update(findings=[{"page": 1, "block_id": "p1b1", "issue": "visual"}])
+        with patch.object(subprocess, "run", side_effect=self.codex), self.assertRaises(ArticleError):
+            parse_pdf(self.source, self.output, allow_provider=True)
+        doc = validate_bundle(self.output, allow_partial=True)
+        self.assertEqual(doc["pages"][0]["blocks"], self.blocks)
+        self.assertNotIn("fridica-scholar/audited-publisher-exclusion", doc["producer"]["tools"])
+
+    def test_margin_check_cannot_drop_article_text_or_evidence(self):
+        from fridica_scholar import regions
+
+        self.banner()
+        self.blocks[1]["issues"] = ["visual"]
+        self.blocks[2]["issues"] = ["visual"]
+        self.assertEqual(regions.targets(self.doc), ["p1b1"])
+        with self.assertRaises(ArticleError):
+            regions.proposed({"exclusions": [{"block_id": "p1b2", "reason": "Logo"}]}, ["p1b1"])
+        self.blocks[1]["continues"] = "p1b1"
+        self.assertEqual(regions.targets(self.doc), [])
+        del self.blocks[1]["continues"]
+        self.blocks[4]["attributes"] = [{"sources": ["p1b1"]}]
+        self.assertEqual(regions.targets(self.doc), [])
 
     def missing_prose(self):
         block = self.blocks[2]

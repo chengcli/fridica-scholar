@@ -9,7 +9,7 @@ from copy import deepcopy
 from pathlib import Path
 from uuid import uuid4
 
-from . import article, layers, uncertainty, zotero
+from . import article, layers, regions, uncertainty, zotero
 from .article import _require
 
 _TRACE = "review-exhaustion.json"
@@ -77,7 +77,7 @@ def retire(job):
     return True
 
 
-def tries(path, *, prose=False):
+def tries(path, *, new_passes=()):
     """Automatic attempts already used. A record from before the count stands for one."""
     if not os.path.lexists(path):
         return 0
@@ -86,7 +86,7 @@ def tries(path, *, prose=False):
         used = record.get("tries", 1)
         # Give an old, spent PDF one opportunity to try the new pass. The
         # claim records the capability before work starts, even on a crash.
-        if prose and type(used) is int and used == TRIES and "prose" not in record:
+        if type(used) is int and used == TRIES and set(new_passes).difference(record):
             return TRIES - 1
         return used if type(used) is int and 0 < used < TRIES else TRIES
     except (OSError, ValueError, AttributeError, RecursionError):
@@ -266,52 +266,7 @@ def _revised(doc, ignore, edit):
 
 
 def _ignored(doc, ignore):
-    """Leave out pages (p3) and regions (p3b2) a reviewer marked as not part of the article."""
-    if not ignore:
-        return doc
-    clean = deepcopy(doc)
-    left = set(ignore)
-    renamed = {}
-    for page in clean["pages"]:
-        number = page["number"]
-        whole = f"p{number}" in left
-        left.discard(f"p{number}")
-        kept, covered = [], set()
-        for block in page["blocks"]:
-            covered.update(block["issues"])
-            drop = whole or block["id"] in left
-            left.discard(block["id"])
-            renamed[block["id"]] = None if drop else f"p{number}b{len(kept) + 1}"
-            if not drop:
-                kept.append(block)
-        if whole:
-            _require(page["raster"], "A failed page needs a new extraction")
-            page.update(blocks=[], issues=[], state="blank")
-        elif len(kept) < len(page["blocks"]):
-            # An issue the page carries on its own stays until the reviewer ignores the page.
-            remaining = {issue for block in kept for issue in block["issues"]}
-            page["blocks"] = kept
-            page["issues"] = [i for i in page["issues"] if i in remaining or i not in covered]
-            if not page["issues"]:
-                page["state"] = "ok" if kept else "blank"
-    _require(not left, "Unknown region")
-    for page in clean["pages"]:
-        for block in page["blocks"]:
-            block["id"] = renamed[block["id"]]
-            if "continues" in block:
-                block["continues"] = renamed.get(block["continues"])
-                if block["continues"] is None:
-                    del block["continues"]
-            for attribute in block.get("attributes", []):
-                attribute["sources"] = [renamed[s] for s in attribute["sources"] if renamed.get(s)]
-                _require(
-                    attribute["sources"] or attribute["status"] == "unknown",
-                    "Ignored content is evidence for a retained region",
-                )
-    tools = clean["producer"]["tools"]
-    if IGNORED not in tools:
-        tools.append(IGNORED)
-    return clean
+    return regions.omit(doc, ignore, IGNORED)
 
 
 def blocking(doc):

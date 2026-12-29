@@ -377,6 +377,8 @@ class ReviewRetryTests(unittest.TestCase):
             if prompt == "audit-pdf.md":
                 report = {"checked_pages": [1], "checked_repairs": [], "verdict": "pass"}
                 return dict(report, source_sha256=doc["source_sha256"], findings=[])
+            if prompt == "classify-margin.md":
+                return {"exclusions": []}
             return {"assessments": []} if prompt == "understand.md" else {"repairs": []}
 
         with patch.object(layers, "_pass", side_effect=reply):
