@@ -155,13 +155,24 @@ assessment and sometimes a second audit. All use the same provider permission.
 1. [Extract](../../python/fridica_scholar/p4/parse-pdf.md) every physical
    page with its raster, reading order, text, equations, figures and tables.
    Scholar checks the receipt, document structure and page images.
-2. [Recover text](../../python/fridica_scholar/p4/recover-text.md) only
+2. [Check page margins](../../python/fridica_scholar/p4/classify-margin.md)
+   when flagged headers, footers or other short margin text might be
+   publisher logos, mastheads or navigation. A small box entirely above
+   the article title may contain a miniature journal cover. Scholar checks
+   up to 2,048 characters in these boxes because the cover may list editors
+   and issue details in tiny print. This includes a first-page graphic
+   above the title with no caption, description or evidence links. Each classifier call sees at most
+   eight blocks and their local crops, up to 64 blocks per pass. The auditor checks
+   each proposed omission against the whole page before Scholar removes
+   the block. A disputed page retains its original blocks. Article text,
+   citations, linked evidence and original page images stay intact.
+3. [Recover text](../../python/fridica_scholar/p4/recover-text.md) only
    for doubtful blocks. Compare positioned glyphs, original scans and local
    OCR where available. Keep signs, units and printed errors.
-3. [Inspect visually](../../python/fridica_scholar/p4/recover-visual.md)
+4. [Inspect visually](../../python/fridica_scholar/p4/recover-visual.md)
    only where problems remain. Separate panels, rotate labels and examine
    enlarged crops of the original PDF.
-4. [Transcribe sections from screenshots](../../python/fridica_scholar/p4/recover-sections.md)
+5. [Transcribe sections from screenshots](../../python/fridica_scholar/p4/recover-sections.md)
    for blocks that still have issues. Scholar renders a detailed crop and a
    wider view of each region directly from the PDF. The agent uses the page
    number and coordinates to inspect the original section, including
@@ -171,17 +182,46 @@ assessment and sometimes a second audit. All use the same provider permission.
    Reading order, continuation links, table structure and page images stay
    fixed. Missing renders, page-only failures and incorrect reading order
    require review or a fresh extraction.
-5. [Assess uncertainty](../../python/fridica_scholar/p4/understand.md)
+   For a paragraph or abstract flagged unreadable despite a full transcription,
+   [proofread the text](../../python/fridica_scholar/p4/proofread-text.md)
+   against the original glyphs and crops. This pass can verify the existing
+   reading or correct up to 12 letters in a block of at most 8,000 characters.
+   It cannot change numbers, punctuation, spacing or signs. An independent
+   auditor checks the paragraph again before publication.
+6. [Restore short prose gaps](../../python/fridica_scholar/p4/restore-prose.md)
+   where direct reading failed. The model checks the surrounding paragraphs,
+   visible word fragments, screenshots and repeated phrasing. It can supply
+   only the missing letters and spaces in a paragraph or abstract with one
+   to four `[unreadable]` markers. Each insertion needs an evidence note.
+   Scholar marks the exact inserted spans as inferred. Ambiguous gaps,
+   references, equations and changes to visible text stay out of this pass.
+7. [Assess uncertainty](../../python/fridica_scholar/p4/understand.md)
    when a figure or equation is still unclear. Inspect high resolution
    and native pixels, then check the surrounding paper for evidence.
    Record each detail as observed, contextual, inferred or unknown with
    its own sources and reason. The agent can assess up to eight regions
    per call and 64 per article per run. Unassessed issues stay flagged.
-6. [Audit independently](../../python/fridica_scholar/p4/audit-pdf.md)
+8. [Audit independently](../../python/fridica_scholar/p4/audit-pdf.md)
    even if the first pass was clean. A fresh agent compares the candidate
    with the PDF and page images and checks each proposed repair. Scholar
    requires matching file hashes, coverage of every page and edit, an
-   explicit pass and no unresolved issues. A disputed page reverts to
+   explicit pass and no unresolved issues. The auditor can clear a harmless
+   box offset, equivalent reading order or cosmetic figure discrepancy
+   after checking the source. Individual contour-line numbers are optional.
+   Omit illegible numbers and record doubtful transcribed labels as unknown.
+   Legends, axes, units and explicit contour intervals still require verification.
+   The auditor can clear a table flag after checking every cell against its
+   row and column headers. A screenshot repair may move misplaced values
+   into printed blanks if it preserves the grid, headers and every value.
+   Missing tables and unreadable cells remain blocking issues.
+   Each entry in `cleared` must identify the
+   page, block, issue and reason. A page-level clearance cannot dismiss a
+   block flag. Scholar records `fridica-scholar/verified-layout` in the
+   producer tools and preserves the transcription. A general pass cannot
+   clear existing flags. Missing content, unclear symbols, incorrect values
+   and broken figure associations still block completion.
+   The auditor must independently
+   reach the same reading for every proposed prose insertion. A disputed page reverts to
    its earlier transcription with the auditor's findings added. A missing
    or invalid audit discards proposed edits and leaves a temporary tool
    flag on page one. Recheck the source before relying on scientific
@@ -226,6 +266,20 @@ below the list, which also says how many wait for another attempt. A paper
 that used both automatic attempts without a result joins the queue too, so
 none waits where nobody sees it.
 
+With automatic recovery enabled, older papers that exhausted their retries
+can get one additional check for presentation flags and possible publisher
+marks. A separate bounded upgrade also covers complete flagged table grids
+and figures with contour labels. Older unverified paragraphs can receive
+one proofreading pass. Only a complete audit replaces the review task.
+An inconclusive check leaves the
+original task available and does not start another retry cycle.
+
+**Unverified text** means the parser supplied a transcription but could
+not verify every character. A literal `[unreadable]` marks a gap. For a
+whole-page geometry flag the viewer outlines every detected region so
+you can check for omissions and overlaps. Use **Hide outlines** to see
+the underlying page. A flag tied to one block highlights just that block.
+
 Choose **Accept and next** when the extracted content matches the source.
 Scholar clears the flags, saves a complete copy and opens the next paper.
 The content is unchanged and nothing is sent to the provider. The manifest
@@ -261,8 +315,10 @@ fridica-scholar review --serve --allow-provider --auto-retry
 
 Scholar checks the live Zotero attachment before starting an automatic
 recovery cycle. Each source and PDF digest gets at most two, and the second
-runs only when the first ended without a result. A temporary Zotero outage
-defers that check. Explicit requests take priority over the next automatic job.
+runs only when the first ended without a result. An open paper that used
+both attempts gets one more automatic check if it has eligible prose gaps
+or publisher marks and the corresponding pass was unavailable before.
+A temporary Zotero outage defers that check. Explicit requests take priority over the next automatic job.
 
 When the provider reports a usage limit or a lost sign-in, the session
 pauses recovery, shows the provider's message below the list and asks again
@@ -380,7 +436,7 @@ hash. For a standalone PDF, supply its path, a partial bundle path and a
 new output path in the same order.
 
 If text and visual recovery have already run, add `--sections-only` to
-`repair` to go straight to screenshots, uncertainty assessment where needed
+`repair` to go straight to screenshots, prose restoration or uncertainty assessment where needed
 and another whole-paper audit.
 The CLI removes temporary screenshots when that pass finishes.
 

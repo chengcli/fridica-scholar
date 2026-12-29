@@ -75,6 +75,12 @@ colorbar.units. For example, if p6b2 describes Figure 6, record potential
 temperature and the velocity field at convection onset as contextual with
 source p6b2. Record illegible colorbar.ticks as unknown. If nothing is
 interpretable, record interpretation as unknown. The image is still useful.
+Numbers printed on contour lines are optional. Do not reconstruct missing
+values or infer signs. If the existing labels include unverifiable contour
+numbers, mark those exact label.N slots unknown. Preserve readable labels,
+axes, legends, units and caption intervals. Missing contour labels alone
+need no repair. If all existing labels are supported and no other detail
+is uncertain, omit the assessment so the auditor can verify the figure.
 For each unverified entry in the original labels array use label.1, label.2
 and so on, counting from one, with inferred or unknown status. Use caption
 or description the same way for a disputed field. This removes only those

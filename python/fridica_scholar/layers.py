@@ -3,11 +3,12 @@
 import hashlib
 import json
 import tempfile
+from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import article, uncertainty
+from . import article, prose, regions, uncertainty
 from .article import (
     _MAX_BYTES,
     _MAX_FILE,
@@ -21,10 +22,13 @@ _RECOVERABLE = {"unreadable", "math", "table", "visual"}
 _SECTIONS = "recover-sections.md"
 _UNDERSTAND = "understand.md"
 _MAX_ASSESSMENTS = 64
-_RECOVERY = ("recover-text.md", "recover-visual.md", _SECTIONS)
+_SCREENSHOT_PASSES = (_SECTIONS, prose.PROOFREAD)
+_RECOVERY = (regions.PROMPT, "recover-text.md", "recover-visual.md", *_SCREENSHOT_PASSES, prose.PROMPT)
 _DAMAGED = "[damaged reference]"
 _FAILURES = (ValueError, OSError, OverflowError, RecursionError)
 _PENDING = "fridica-scholar/audit-pending"
+_LAYOUT = {"geometry", "order", "visual"}
+_VERIFIED = "fridica-scholar/verified-layout"
 
 
 def _digest(data):
@@ -66,8 +70,20 @@ def _pass(job, doc, data, prompt, context, timeout, cancel):
     """Each process sees fresh evidence, never a previous agent's scratch files."""
     audit = prompt == "audit-pdf.md"
     result = "audit" if audit else "repair"
-    if prompt == _SECTIONS:
+    if prompt in _SCREENSHOT_PASSES:
         result = "section-repair"
+    elif prompt == prose.PROMPT:
+        result = "restoration"
+    elif prompt == regions.PROMPT:
+        result = "margin"
+        data = _encode(
+            [
+                {"id": b["id"], "content": b["content"]}
+                for page in doc["pages"]
+                for b in page["blocks"]
+                if b["id"] in context
+            ]
+        )
     elif prompt == _UNDERSTAND:
         result = "understanding"
     with tempfile.TemporaryDirectory(prefix="scholar-layer-") as tmp:
@@ -89,7 +105,8 @@ def _pass(job, doc, data, prompt, context, timeout, cancel):
         stage("changes.json" if audit else "targets.json", _encode(context))
         for name in (prompt, "document.schema.json", result + ".schema.json"):
             stage(name, _resource(name))
-        crops = context if prompt in (_SECTIONS, _UNDERSTAND) else []
+        needs_crops = prompt in (*_SCREENSHOT_PASSES, _UNDERSTAND, prose.PROMPT, regions.PROMPT)
+        crops = context if needs_crops else []
         if audit:
             # A displaced box can point at an entirely different line. Give
             # the auditor a fresh render at each proposed location.
@@ -97,11 +114,19 @@ def _pass(job, doc, data, prompt, context, timeout, cancel):
                 ident
                 for ident, change in context.items()
                 if "geometry" in change.get("original_issues", [])
+                or "proofread" in change
+                or "restoration" in change
+                or "outside_article" in change
             ]
         if crops:
             from . import sections
 
             sections.capture(root, doc, crops, stage, cancel=cancel)
+            if prompt == regions.PROMPT:
+                # Only the local renderer needs the PDF for this small classification.
+                pdf_path = root / "input.pdf"
+                pdf_path.unlink()
+                del evidence[pdf_path]
             if prompt == _UNDERSTAND:
                 from .evidence import capture
 
@@ -124,6 +149,20 @@ def _pass(job, doc, data, prompt, context, timeout, cancel):
             "Layer checked a different manifest",
         )
         return report
+
+
+def _recovery_targets(doc, prompt):
+    if prompt == regions.PROMPT:
+        return regions.targets(doc)
+    if prompt in (prose.PROMPT, prose.PROOFREAD):
+        eligible = prose.proofreadable if prompt == prose.PROOFREAD else prose.eligible
+        return [
+            block["id"]
+            for page in doc["pages"]
+            for block in page["blocks"]
+            if eligible(block)
+        ]
+    return _targets(doc, screenshots=prompt == _SECTIONS)
 
 
 def _targets(doc, *, screenshots=False):
@@ -192,7 +231,7 @@ def _flag(page, issue, block=None):
             item["issues"].append(issue)
 
 
-def _preserves_content(old, new):
+def _preserves_content(old, new, *, realign=False):
     if old["kind"] != new["kind"]:
         return False
     if old["kind"] == "text":
@@ -217,11 +256,22 @@ def _preserves_content(old, new):
         }
 
     before, after = grid(old), grid(new)
+    if (
+        old["rows"] != new["rows"]
+        or old["columns"] != new["columns"]
+        or before.keys() != after.keys()
+    ):
+        return False
+    if all(not value or (after[key] or "").strip() for key, value in before.items()):
+        return True
+    # Moving data into printed blanks can leave formerly occupied slots empty.
+    # Allow only a lossless permutation under unchanged headers, before audit.
     return (
-        old["rows"] == new["rows"]
-        and old["columns"] == new["columns"]
-        and before.keys() == after.keys()
-        and all(not value or (after[key] or "").strip() for key, value in before.items())
+        realign
+        and old["caption"] == new["caption"]
+        and None not in before.values()
+        and all(after[k] == v for k, v in before.items() if k[-1] == "header")
+        and Counter(before.values()) == Counter(after.values())
     )
 
 
@@ -252,7 +302,7 @@ def _reference_exception(block, content):
     )
 
 
-def _propose(doc, repairs, targets, *, screenshots=False):
+def _propose(doc, repairs, targets, *, screenshots=False, restore=False, proofread=False):
     """Accept only complete content replacements for explicitly flagged blocks."""
     proposed = deepcopy(doc)
     changes = {}
@@ -270,6 +320,11 @@ def _propose(doc, repairs, targets, *, screenshots=False):
                 continue
             edit = edits[ident]
             old = block["content"]
+            if restore:
+                content, attributes = prose.restore(block, edit["fills"])
+                changes[ident] = {"original": old, "restoration": attributes}
+                block.update(content=content, attributes=attributes, issues=[], method="mixed")
+                continue
             content = json.loads(edit["content_json"], object_pairs_hook=article._object)
             _require(
                 isinstance(content, dict)
@@ -292,6 +347,9 @@ def _propose(doc, repairs, targets, *, screenshots=False):
                 # inspect independent repairs elsewhere in the article.
                 continue
             changes[ident] = {"original": old, "evidence": edit["evidence"]}
+            if proofread:
+                prose.check_proofread(block, content)
+                changes[ident]["proofread"] = True
             if screenshots:
                 changes[ident].update(
                     page=page["number"],
@@ -310,15 +368,102 @@ def _propose(doc, repairs, targets, *, screenshots=False):
     data = _encode(proposed)
     _require(len(data) <= _MAX_FILE, "Repair exceeds manifest size limit")
     _document(data, "document")
+    if restore:
+        article._attributes(proposed, data)
     for page in proposed["pages"]:
         article._blocks(page, previous)
         for block in page["blocks"]:
             if change := changes.get(block["id"]):
                 _require(
-                    _preserves_content(change["original"], block["content"]),
+                    _preserves_content(
+                        change["original"], block["content"],
+                        realign=screenshots and "table" in change.get("original_issues", ()),
+                    ),
                     "Repair removed evidence or changed structure",
                 )
     return proposed, data, changes
+
+
+def complete_table(block):
+    content = block["content"]
+    return (
+        content["kind"] == "table"
+        and all(c["text"] is not None for c in content["cells"])
+        and not _unresolved(block, allow_reference_damage=False)
+    )
+
+
+def contour_figure(block):
+    content = block["content"]
+    return content["kind"] == "figure" and any(
+        "contour" in (text or "").lower()
+        for text in (content["caption"], content["description"], *content["labels"])
+    )
+
+
+def _clear_verified(doc, cleared, changes, disputed):
+    """Clear only named flags independently checked against intact evidence."""
+    if not cleared:
+        return
+    pages = doc["pages"]
+    targets = {}
+    seen = set()
+    for entry in cleared:
+        number, ident, issue = entry["page"], entry["block_id"], entry["issue"]
+        _require(
+            type(number) is int
+            and 1 <= number <= len(pages)
+            and number not in disputed
+            and (issue in _LAYOUT or (issue == "table" and ident is not None))
+            and 0 < len(entry["reason"].strip()) <= 1024,
+            "Invalid layout clearance",
+        )
+        key = number, ident, issue
+        _require(key not in seen, "Duplicate layout clearance")
+        seen.add(key)
+        page = pages[number - 1]
+        _require(page["raster"] and page["state"] in ("ok", "partial"), "No page evidence")
+        if ident is None:
+            _require(
+                page["blocks"] and not any(issue in b["issues"] for b in page["blocks"]),
+                "A page clearance cannot dismiss a block issue",
+            )
+            region = page
+        else:
+            region = next((b for b in page["blocks"] if b["id"] == ident), None)
+            _require(
+                region
+                and (issue != "table" or complete_table(region))
+                and not _unresolved(region, allow_reference_damage=True),
+                "Invalid layout region",
+            )
+            if ident in changes:
+                # The auditor can mention a flag already resolved by a checked
+                # screenshot repair. Acknowledging it must not remove any flags.
+                change = changes[ident]
+                _require(
+                    change.get("page") == number
+                    and issue in change.get("original_issues", ())
+                    and "outside_article" not in change
+                    and not region["issues"],
+                    "Clearance does not match the checked repair",
+                )
+                continue
+        _require(page["state"] == "partial" and issue in region["issues"], "Unexpected layout clearance")
+        targets[key] = region
+    if not targets:
+        return
+    for (_, _, issue), region in targets.items():
+        region["issues"].remove(issue)
+    for number, _, issue in targets:
+        page = pages[number - 1]
+        if issue in page["issues"] and not any(issue in b["issues"] for b in page["blocks"]):
+            page["issues"].remove(issue)
+        if not page["issues"]:
+            page["state"] = "ok"
+    tools = doc["producer"]["tools"]
+    if _VERIFIED not in tools:
+        tools.append(_VERIFIED)
 
 
 def _audit(report, doc, changes, baseline):
@@ -343,6 +488,22 @@ def _audit(report, doc, changes, baseline):
         block = next((b for b in page["blocks"] if b["id"] == ident), None)
         _require(ident is None or block is not None, "Unknown audit block")
         _flag(page, finding["issue"], block)
+    _clear_verified(doc, report.get("cleared", []), changes, restored)
+    # Audit against stable IDs and original pixels first. A veto restores
+    # the whole page. Recheck links made by later assessment passes too.
+    omit = {
+        block["id"]
+        for page in pages
+        if page["number"] not in restored
+        for block in page["blocks"]
+        if "outside_article" in changes.get(block["id"], {})
+    }
+    if omit:
+        _require(not omit.intersection(regions.linked(doc)), "Publisher mark used as evidence")
+        clean = regions.omit(doc, omit, regions.OMITTED)
+        _require(any(p["blocks"] for p in clean["pages"]), "Cannot omit entire article")
+        doc.update(clean)
+        pages = doc["pages"]
     _require(not passed or not any(p["issues"] for p in pages), "Unresolved audit issues")
     if restored:
         # A finding may invalidate another page's caption or paragraph citation.
@@ -395,7 +556,10 @@ def _understand(job, doc, data, targets, timeout, cancel, *, trace=None):
     return doc, data, changes
 
 
-def process(job, timeout, cancel, *, resume, sections_only=False, assess_only=False, trace=None):
+def process(
+    job, timeout, cancel, *, resume, sections_only=False, assess_only=False, trace=None,
+    recheck=False,
+):
     """Run recovery in order and require an independent audit even on first-pass success."""
     original, _ = article._validate(job, None)
     raw = data = _read(job / "out/document.json", _MAX_FILE)
@@ -413,18 +577,42 @@ def process(job, timeout, cancel, *, resume, sections_only=False, assess_only=Fa
         data = _encode(doc)
     baseline = deepcopy(doc)
     changes = {}
-    prompts = (_SECTIONS,) if sections_only else _RECOVERY
+    prompts = (regions.PROMPT, *_SCREENSHOT_PASSES, prose.PROMPT) if sections_only else _RECOVERY
+    if recheck:
+        prompts = (regions.PROMPT, *_SCREENSHOT_PASSES)
+        tables = {
+            b["id"] for p in doc["pages"] for b in p["blocks"]
+            if "table" in b["issues"] and complete_table(b)
+        }
+        contours = {
+            b["id"] for p in doc["pages"] for b in p["blocks"]
+            if b["issues"] and contour_figure(b)
+        }
     for prompt in () if assess_only else prompts:
-        screenshots = prompt == _SECTIONS
-        targets = _targets(doc, screenshots=screenshots)
+        targets = [i for i in _recovery_targets(doc, prompt) if i not in changes]
+        if recheck and prompt == _SECTIONS:
+            targets = [i for i in targets if i in tables]
         if trace is not None:
             targets = trace.select(doc, prompt, targets)
         if not targets:
             continue
         try:
+            if prompt == regions.PROMPT:
+                for start in range(0, len(targets), 8):
+                    batch = targets[start : start + 8]
+                    reply = _pass(job, doc, data, prompt, batch, timeout, cancel)
+                    changes.update(regions.proposed(reply, batch))
+                continue
             reply = _pass(job, doc, data, prompt, targets, timeout, cancel)
             if reply["repairs"]:
-                doc, data, new = _propose(doc, reply["repairs"], targets, screenshots=screenshots)
+                doc, data, new = _propose(
+                    doc,
+                    reply["repairs"],
+                    targets,
+                    screenshots=prompt in _SCREENSHOT_PASSES,
+                    proofread=prompt == prose.PROOFREAD,
+                    restore=prompt == prose.PROMPT,
+                )
                 changes.update(new)
                 if trace is not None and len(new) != len(reply["repairs"]):
                     trace.failed = True
@@ -437,7 +625,10 @@ def process(job, timeout, cancel, *, resume, sections_only=False, assess_only=Fa
             if cancel is not None and cancel.is_set():
                 raise article._stopped("cancelled") from None
 
-    candidates = uncertainty.targets(doc)
+    candidates = [
+        i for i in uncertainty.targets(doc)
+        if i not in changes and (not recheck or i in contours)
+    ]
     if trace is not None:
         candidates = trace.select(doc, _UNDERSTAND, candidates)
         if len(candidates) > _MAX_ASSESSMENTS:
@@ -459,7 +650,7 @@ def process(job, timeout, cancel, *, resume, sections_only=False, assess_only=Fa
             if any(f["block_id"] is None for f in report["findings"]):
                 # A page-wide issue can share its label with a targeted block.
                 trace.failed = True
-        elif fresh:
+        elif fresh and not recheck:
             baseline = doc
             doc, data, edits = _understand(job, doc, _encode(doc), fresh, timeout, cancel)
             if edits:

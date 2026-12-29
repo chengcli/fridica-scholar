@@ -48,10 +48,11 @@ class ReviewAppTests(unittest.TestCase):
         self.doc = article.validate_bundle(EXAMPLE, source=pdf, destination=self.bundle)
         self.flag("visual")
 
-    def flag(self, issue):
+    def flag(self, issue, index=4):
         page = self.doc["pages"][0]
         page.update(state="partial", issues=[issue])
-        page["blocks"][4]["issues"] = [issue]
+        if index is not None:
+            page["blocks"][index]["issues"] = [issue]
         raw = json.dumps(self.doc).encode()
         (self.bundle / "out/document.json").write_bytes(raw)
         receipt = {
@@ -125,6 +126,49 @@ class ReviewAppTests(unittest.TestCase):
             path.write_bytes(b"changed")
             with self.assertRaises(ValueError):
                 self.app.get("/" + route)
+
+    def test_whole_page_geometry_shows_actual_boundaries_without_flagging_every_block(self):
+        page = self.doc["pages"][0]
+        page["blocks"][4]["issues"] = []
+        self.flag("geometry", index=2)
+        (specific,) = self.load()["flags"]
+        self.assertEqual(specific["block"], "p1b3")
+        self.assertTrue(specific["box"])
+        self.assertFalse(specific["outlines"])
+        page["blocks"][2]["issues"] = []
+        self.flag("geometry", index=None)
+        (whole,) = self.load()["flags"]
+        self.assertIsNone(whole["box"])
+        self.assertEqual(whole["block"], "")
+        self.assertEqual(len(whole["outlines"]), len(page["blocks"]))
+        self.assertEqual(whole["outlines"][2], [round(x, 6) for x in specific["box"]])
+        self.assertIn("whole page", whole["guidance"])
+        self.assertNotIn("highlighted area", whole["guidance"])
+
+    def test_low_confidence_transcription_and_literal_gaps_have_distinct_guidance(self):
+        blocks = self.doc["pages"][0]["blocks"]
+        blocks[4]["issues"] = []
+        self.flag("unreadable", index=2)
+        (uncertain,) = self.load()["flags"]
+        self.assertIn("could not verify", uncertain["guidance"])
+        blocks[2]["content"]["text"] = "Magnitude of [unreadable] Lyrae."
+        self.flag("unreadable", index=2)
+        (gap,) = self.load()["flags"]
+        self.assertIn("missing or damaged", gap["guidance"])
+
+    def test_older_transcription_gets_one_proofread_and_preserves_card_on_failure(self):
+        self.doc["pages"][0]["blocks"][4]["issues"] = []
+        self.flag("unreadable", index=2)
+        task = self.spent_layout()
+        self.assertEqual(task[0].new_passes, ("proofread",))
+        with (
+            patch.object(zotero, "check_source"),
+            patch.object(layers, "_pass", side_effect=self.unresolved) as agent,
+        ):
+            self.assertIsNone(self.app._recover(*task))
+        self.assertEqual([c.args[3] for c in agent.call_args_list], ["proofread-text.md", "audit-pdf.md"])
+        self.assertEqual(self.load(allow_provider=True, auto_retry=True)["id"], task[0].key)
+        self.assertIsNone(self.app._next())
 
     def test_provider_requires_opt_in_and_reopening_cancels_a_queued_retry(self):
         with self.assertRaises(ValueError):
@@ -227,6 +271,202 @@ class ReviewAppTests(unittest.TestCase):
         self.assertIsNone(self.app._next())
         self.assertIn("Human review (1)", (self.folder / "review.html").read_text())
 
+    def spent_layout(self):
+        item = self.load()
+        path = review_app._attempt(self.folder, self.app.cases[item["id"]])
+        path.write_text(json.dumps({"tries": 2, "margin": True, "prose": True, "cover": True}))
+        self.assertEqual(self.load()["group"], "human")
+        self.assertIsNone(self.app._next())
+        self.assertEqual(self.load(allow_provider=True, auto_retry=True)["group"], "agent")
+        return self.app._next()
+
+    def test_layout_recheck_verifies_without_transcribing_again(self):
+        task = self.spent_layout()
+        report = {
+            "source_sha256": self.doc["source_sha256"],
+            "checked_pages": [1],
+            "checked_repairs": [],
+            "verdict": "pass",
+            "findings": [],
+            "cleared": [{
+                "page": 1, "block_id": "p1b5", "issue": "visual",
+                "reason": "Caption and three band values agree with the image.",
+            }],
+        }
+        with (
+            patch.object(zotero, "check_source"),
+            patch.object(layers, "_pass", return_value=report) as agent,
+        ):
+            fresh = self.app._recover(*task)
+        self.assertEqual([call.args[3] for call in agent.call_args_list], ["audit-pdf.md"])
+        doc = article.validate_bundle(fresh / "bundle", source=fresh / "input.pdf")
+        self.assertEqual(doc["pages"][0]["blocks"][4]["content"],
+                         self.doc["pages"][0]["blocks"][4]["content"])
+        self.assertNotIn(review_retry.ACCEPTED, doc["producer"]["tools"])
+        self.assertIn(layers._VERIFIED, doc["producer"]["tools"])
+        self.assertTrue(self.load()["readonly"])
+        self.assertIn("Human review (0)", (self.folder / "review.html").read_text())
+
+    def test_old_contour_flag_gets_one_assessment_before_audit(self):
+        self.doc["pages"][0]["blocks"][4]["content"]["caption"] = "Contour lines at 10 K."
+        self.flag("visual")
+        item = self.load()
+        path = review_app._attempt(self.folder, self.app.cases[item["id"]])
+        path.write_text(json.dumps({"tries": 2, "layout": True}))
+        self.load(allow_provider=True, auto_retry=True)
+        task = self.app._next()
+        assessment = {"assessments": [{"block_id": "p1b5", "attributes": [{
+            "name": "label.1", "status": "unknown", "value": None,
+            "sources": ["p1b5"], "reason": "Crowded contour label."
+        }]}]}
+        audit = {
+            "source_sha256": self.doc["source_sha256"], "checked_pages": [1],
+            "checked_repairs": ["p1b5"], "verdict": "pass", "findings": [], "cleared": [],
+        }
+        with (
+            patch.object(zotero, "check_source"),
+            patch.object(layers, "_pass", side_effect=[assessment, audit]) as agent,
+        ):
+            fresh = self.app._recover(*task)
+        self.assertEqual([c.args[3] for c in agent.call_args_list], ["understand.md", "audit-pdf.md"])
+        doc = article.validate_bundle(fresh / "bundle", source=fresh / "input.pdf")
+        block = doc["pages"][0]["blocks"][4]
+        self.assertEqual(block["attributes"][0]["status"], "unknown")
+        self.assertEqual(block["content"]["labels"],
+                         self.doc["pages"][0]["blocks"][4]["content"]["labels"][1:])
+        self.assertTrue(json.loads(path.read_text())["grid_or_contour"])
+
+    def test_table_recheck_retains_row_locations_and_distinguishes_blank_cells(self):
+        blocks = self.doc["pages"][0]["blocks"]
+        blocks[4]["issues"] = []
+        cells = blocks[5]["content"]["cells"]
+        cells[10]["text"] = ""
+        self.flag("table", index=5)
+        task = self.spent_layout()
+        self.assertEqual(task[0].new_passes, ("grid_or_contour",))
+        self.assertIn("Row 4 · C1 South · C2 [blank] · C3 0.45", task[0].item["flags"][0]["excerpt"])
+        cells[10]["text"] = None
+        self.assertFalse(review_retry.can_recheck(self.doc))
+        self.assertIn("C2 [unreadable]", review_cases._excerpt(blocks[5]["content"]))
+
+    def test_failed_layout_recheck_keeps_original_review_once(self):
+        task = self.spent_layout()
+        before = self.jobs()
+        with (
+            patch.object(zotero, "check_source"),
+            patch.object(layers, "_pass", side_effect=self.unresolved),
+        ):
+            self.assertIsNone(self.app._recover(*task))
+        self.assertEqual(self.jobs(), before)
+        item = self.load(allow_provider=True, auto_retry=True)
+        self.assertEqual(item["id"], task[0].key)
+        self.assertEqual(item["group"], "human")
+        self.assertIsNone(self.app._next())
+
+    def test_passing_prose_audit_clears_human_review_without_approval(self):
+        blocks = self.doc["pages"][0]["blocks"]
+        blocks[4]["issues"] = []
+        blocks[2]["content"]["text"] = "The exper[unreadable] was repeated in winter."
+        self.flag("unreadable", index=2)
+        item = self.load()
+        case = self.app.cases[item["id"]]
+        review_app._attempt(self.folder, case).write_text(json.dumps({"tries": 2}))
+        self.assertEqual(self.load()["group"], "human")
+        self.load(allow_provider=True, auto_retry=True)
+        fill = {"text": "iment", "reason": "Repeated noun in the preceding sentence."}
+        replies = [{"repairs": []}] * 3 + [
+            {"repairs": [{"block_id": "p1b3", "fills": [fill]}]},
+            {
+                "source_sha256": self.doc["source_sha256"],
+                "checked_pages": [1],
+                "checked_repairs": ["p1b3"],
+                "verdict": "pass",
+                "findings": [],
+            },
+        ]
+        with (
+            patch.object(zotero, "check_source"),
+            patch.object(layers, "_pass", side_effect=replies),
+        ):
+            fresh = self.app._recover(*self.app._next())
+        doc = article.validate_bundle(fresh / "bundle", source=fresh / "input.pdf")
+        self.assertEqual(doc["pages"][0]["blocks"][2]["attributes"][0]["status"], "inferred")
+        self.assertNotIn(review_retry.ACCEPTED, doc["producer"]["tools"])
+        repaired = self.load(allow_provider=True, auto_retry=True)
+        self.assertEqual(repaired["group"], "accepted")
+        self.assertTrue(repaired["readonly"])
+        self.assertIsNone(self.app._next())
+        self.assertIn("Human review (0)", (self.folder / "review.html").read_text())
+
+    def test_publisher_check_reopens_only_eligible_spent_papers_once(self):
+        blocks = self.doc["pages"][0]["blocks"]
+        blocks[4]["issues"] = []
+        self.flag("visual", index=0)
+        item = self.load()
+        case = self.app.cases[item["id"]]
+        path = review_app._attempt(self.folder, case)
+        path.write_text(json.dumps({"tries": 2, "prose": True}))
+        self.assertEqual(self.load(allow_provider=True, auto_retry=True)["group"], "agent")
+        task = self.app._next()
+        self.assertEqual(task[0].new_passes, ("margin",))
+        with (
+            patch.object(zotero, "check_source"),
+            patch.object(layers, "_pass", side_effect=self.unresolved),
+        ):
+            self.app._recover(*task)
+        self.assertTrue(json.loads(path.read_bytes())["margin"])
+        self.assertEqual(self.load(allow_provider=True, auto_retry=True)["group"], "human")
+        self.assertIsNone(self.app._next())
+
+    def test_dense_cover_gets_one_retry_after_the_old_margin_pass(self):
+        blocks = self.doc["pages"][0]["blocks"]
+        blocks[4]["issues"] = []
+        blocks[0]["bbox_pt"] = [410, 6, 448, 50]
+        blocks[0]["content"]["text"] = "Editorial board\n" * 24
+        self.flag("visual", index=0)
+        item = self.load()
+        path = review_app._attempt(self.folder, self.app.cases[item["id"]])
+        path.write_text(json.dumps({"tries": 2, "prose": True, "margin": True}))
+        self.assertEqual(self.load(allow_provider=True, auto_retry=True)["group"], "agent")
+        task = self.app._next()
+        self.assertEqual(task[0].new_passes, ("cover",))
+        with (
+            patch.object(zotero, "check_source"),
+            patch.object(layers, "_pass", side_effect=self.unresolved),
+        ):
+            self.app._recover(*task)
+        self.assertTrue(json.loads(path.read_bytes())["cover"])
+        self.assertEqual(self.load(allow_provider=True, auto_retry=True)["group"], "human")
+        self.assertIsNone(self.app._next())
+
+    def test_previous_attempt_limit_opens_once_for_new_prose_pass(self):
+        block = self.doc["pages"][0]["blocks"][2]
+        block["content"]["text"] = "The exper[unreadable] was repeated in winter."
+        block["issues"] = ["unreadable"]
+        self.flag("unreadable")
+        item = self.load()
+        case = self.app.cases[item["id"]]
+        path = review_app._attempt(self.folder, case)
+        old = {"id": case.key, "manifest": case.manifest, "tries": 2}
+        path.write_text(json.dumps(old))
+        self.assertEqual(self.load()["group"], "human")
+        self.assertIsNone(self.app._next())
+        for outage in (True, False):
+            self.assertEqual(self.load(allow_provider=True, auto_retry=True)["group"], "agent")
+            task = self.app._next()
+            self.assertEqual(task[0].key, case.key)
+            failure = article.ProviderUnavailable("offline") if outage else ValueError("invalid")
+            with (
+                patch.object(zotero, "check_source"),
+                patch.object(review_retry, "run", side_effect=failure),
+                self.assertRaises(type(failure)),
+            ):
+                self.app._recover(*task)
+            if outage:
+                self.assertEqual(json.loads(path.read_bytes()), old)
+        self.assertEqual(self.load(allow_provider=True, auto_retry=True)["group"], "human")
+        self.assertIsNone(self.app._next())
+
     def test_provider_outage_pauses_recovery_without_spending_the_attempt(self):
         outage = article.ProviderUnavailable("Claude is unavailable: You've hit your limit")
         self.load(allow_provider=True, auto_retry=True)
@@ -303,6 +543,8 @@ class ReviewAppTests(unittest.TestCase):
             ]
             report = {"checked_pages": [1], "checked_repairs": [], "verdict": "review"}
             return dict(report, source_sha256=doc["source_sha256"], findings=findings)
+        if prompt == "classify-margin.md":
+            return {"exclusions": []}
         return {"assessments": []} if prompt == "understand.md" else {"repairs": []}
 
     def jobs(self):

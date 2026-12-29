@@ -88,12 +88,17 @@ annotation overlays. If they cannot be separated, stop for review.
   Preserve a figure block with its box even if no labels or interpretation
   can be recovered. Use [] for no legible labels. Flag the block with
   `visual` for uncertain details, including unreadable legends or scales.
+  Numbers printed along individual contour lines are optional. Keep clear
+  readings and omit doubtful ones without a flag. Preserve contour intervals
+  stated in captions, axis values, legends and units. Never guess a sign.
   Cite no guesses from surrounding text in the visual description.
 - **Table** preserves the caption, row and column counts, headers, units
   and exact cell strings including punctuation and significant zeros.
   Coordinates start at 1. Emit merged cells once at their top-left origin.
   Spans default to 1. Every grid slot belongs to exactly one cell. Use
-  `""` for a printed blank, null for unreadable content and flag the latter.
+  the printed baselines and column boundaries to align side-by-side groups.
+  One group can end earlier. Keep the resulting blank cells on that side.
+  Use `""` for a printed blank, null for unreadable content and flag the latter.
   If even the grid cannot be recovered, retain the page image, flag
   `table` on the page and leave out the uncertain grid.
 - Keep captions with figures or tables only once. If a caption is far from

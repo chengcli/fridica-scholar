@@ -9,7 +9,7 @@ from copy import deepcopy
 from pathlib import Path
 from uuid import uuid4
 
-from . import article, layers, uncertainty, zotero
+from . import article, layers, prose, regions, uncertainty, zotero
 from .article import _require
 
 _TRACE = "review-exhaustion.json"
@@ -77,22 +77,65 @@ def retire(job):
     return True
 
 
-def tries(path):
+def tries(path, *, new_passes=()):
     """Automatic attempts already used. A record from before the count stands for one."""
     if not os.path.lexists(path):
         return 0
     try:
-        used = json.loads(article._read(path, 65536)).get("tries", 1)
+        record = json.loads(article._read(path, 65536))
+        used = record.get("tries", 1)
+        # Give an old, spent PDF one opportunity to try the new pass. The
+        # claim records the capability before work starts, even on a crash.
+        if type(used) is int and used == TRIES and set(new_passes).difference(record):
+            return TRIES - 1
         return used if type(used) is int and 0 < used < TRIES else TRIES
     except (OSError, ValueError, AttributeError, RecursionError):
         # An unreadable record must not reopen the chain.
         return TRIES
 
 
+def recheck_key(doc):
+    """Give older cases one attempt with the applicable targeted checks."""
+    if layers._recovery_targets(doc, prose.PROOFREAD):
+        return "proofread"
+    for page in doc["pages"]:
+        for block in page["blocks"]:
+            if "table" in block["issues"] or (block["issues"] and layers.contour_figure(block)):
+                return "grid_or_contour"
+    return "layout"
+
+
+def can_recheck(doc):
+    """Exclude missing evidence and scientific gaps outside the supported checks."""
+    margins = set(regions.targets(doc))
+    for page in doc["pages"]:
+        if not page["raster"] or page["state"] == "failed":
+            return False
+        covered = set()
+        for block in page["blocks"]:
+            if block["id"] in margins:
+                covered.update(block["issues"])
+            elif prose.proofreadable(block):
+                covered.add("unreadable")
+            elif (
+                "table" in block["issues"]
+                and set(block["issues"]) <= layers._LAYOUT | {"table"}
+                and layers.complete_table(block)
+            ):
+                covered.add("table")
+            elif set(block["issues"]) - layers._LAYOUT or layers._unresolved(
+                block, allow_reference_damage=True
+            ):
+                return False
+        if set(page["issues"]) - covered - layers._LAYOUT:
+            return False
+    return any(page["issues"] for page in doc["pages"])
+
+
 def _required(doc):
     required = layers.RecoveryTrace()
     for prompt in layers._RECOVERY:
-        targets = layers._targets(doc, screenshots=prompt == layers._SECTIONS)
+        targets = layers._recovery_targets(doc, prompt)
         required.select(doc, prompt, targets)
     required.select(doc, layers._UNDERSTAND, uncertainty.targets(doc))
     return required.attempts
@@ -231,6 +274,8 @@ def _corrected(doc, edit):
                     # An equation keeps both representations consistent: whatever the
                     # reviewer read is the plain text and the LaTeX of the region.
                     block["content"]["latex"] = text
+                else:
+                    block.pop("attributes", None)  # Supersede any inferred prose.
             block["method"] = "manual"
             resolved = not layers._has_placeholder(block["content"])
             if resolved:
@@ -259,52 +304,7 @@ def _revised(doc, ignore, edit):
 
 
 def _ignored(doc, ignore):
-    """Leave out pages (p3) and regions (p3b2) a reviewer marked as not part of the article."""
-    if not ignore:
-        return doc
-    clean = deepcopy(doc)
-    left = set(ignore)
-    renamed = {}
-    for page in clean["pages"]:
-        number = page["number"]
-        whole = f"p{number}" in left
-        left.discard(f"p{number}")
-        kept, covered = [], set()
-        for block in page["blocks"]:
-            covered.update(block["issues"])
-            drop = whole or block["id"] in left
-            left.discard(block["id"])
-            renamed[block["id"]] = None if drop else f"p{number}b{len(kept) + 1}"
-            if not drop:
-                kept.append(block)
-        if whole:
-            _require(page["raster"], "A failed page needs a new extraction")
-            page.update(blocks=[], issues=[], state="blank")
-        elif len(kept) < len(page["blocks"]):
-            # An issue the page carries on its own stays until the reviewer ignores the page.
-            remaining = {issue for block in kept for issue in block["issues"]}
-            page["blocks"] = kept
-            page["issues"] = [i for i in page["issues"] if i in remaining or i not in covered]
-            if not page["issues"]:
-                page["state"] = "ok" if kept else "blank"
-    _require(not left, "Unknown region")
-    for page in clean["pages"]:
-        for block in page["blocks"]:
-            block["id"] = renamed[block["id"]]
-            if "continues" in block:
-                block["continues"] = renamed.get(block["continues"])
-                if block["continues"] is None:
-                    del block["continues"]
-            for attribute in block.get("attributes", []):
-                attribute["sources"] = [renamed[s] for s in attribute["sources"] if renamed.get(s)]
-                _require(
-                    attribute["sources"] or attribute["status"] == "unknown",
-                    "Ignored content is evidence for a retained region",
-                )
-    tools = clean["producer"]["tools"]
-    if IGNORED not in tools:
-        tools.append(IGNORED)
-    return clean
+    return regions.omit(doc, ignore, IGNORED)
 
 
 def blocking(doc):
@@ -442,6 +442,7 @@ def run(
     still_current,
     ignore=(),
     edit=None,
+    recheck=False,
 ):
     """Publish a new managed job only after rechecking the original and the decision."""
     from . import semantic
@@ -456,6 +457,11 @@ def run(
         bundle, doc, check = _stage(
             job, fresh, source, source_sha256, manifest_sha256, still_current
         )
+        if recheck:
+            _require(
+                not accept and not ignore and not edit and can_recheck(doc),
+                "Expected an unedited automatic recheck",
+            )
         kept = _revised(doc, ignore, edit)
         if kept is not doc:
             # The provider never receives what the reviewer left out.
@@ -469,11 +475,15 @@ def run(
                 return target
         _require(not accept or eligible(kept), "Resolve structural issues before assessment")
         # Each pass receives only verified article evidence, never the review note.
-        trace = None if accept else layers.RecoveryTrace()
+        trace = None if accept or recheck else layers.RecoveryTrace()
         for _ in range(2):
             revision = layers.process(
-                bundle, article._PARSE_TIMEOUT, None, resume=True, assess_only=accept, trace=trace
+                bundle, article._PARSE_TIMEOUT, None, resume=True, assess_only=accept,
+                trace=trace, recheck=recheck,
             )
+            if recheck and revision.partial:
+                # A second opinion must never replace better evidence or create extra tasks.
+                return None
             revision.apply(bundle)
             if trace is None or trace.failed or not revision.partial:
                 break

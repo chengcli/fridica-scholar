@@ -4,9 +4,11 @@ import hashlib
 import json
 import os
 from dataclasses import dataclass, field
+from itertools import groupby
+from operator import itemgetter
 from pathlib import Path
 
-from . import article, layers, review_retry
+from . import article, layers, prose, regions, review_retry
 
 FORMAT = "scholar.review-decision/1"
 
@@ -78,17 +80,46 @@ _GUIDANCE = {
     "unreadable": "Can you read this region in the original? Look for missing or damaged text.",
     "order": "Check the column order and the continuation of this paragraph.",
     "geometry": "Check whether the highlighted area cuts off text or includes neighboring content.",
-    "table": "Check the row alignment, cell values, headers and units.",
+    "table": "Compare each row with its headers and units. Check which columns are blank.",
     "tool": "An extraction or audit step did not finish. Retry before indexing.",
     "limit": "The parser did not finish this page. Check the PDF and retry extraction.",
 }
+
+
+def _guidance(issue, page, block=None):
+    if issue == "geometry" and block is None:
+        if page["raster"] and page["blocks"]:
+            return (
+                "Check the whole page. The outlines show all detected regions. "
+                "Look for clipped text, missing content or boxes that cross columns. "
+                "The audit did not identify a specific region."
+            )
+        return "Check the layout in the original PDF. No region boundaries are available."
+    if (
+        issue == "unreadable"
+        and block
+        and block["content"]["kind"] == "text"
+        and not layers._has_placeholder(block["content"])
+    ):
+        return (
+            "The parser supplied text but could not verify the entire transcription. "
+            "Compare the highlighted text with the extraction, especially symbols and spelling."
+        )
+    return _GUIDANCE[issue]
 
 
 def _excerpt(content):
     if content["kind"] == "figure":
         parts = [content["caption"], content["description"], ", ".join(content["labels"])]
     elif content["kind"] == "table":
-        parts = [content["caption"], " · ".join(c.get("text") or "?" for c in content["cells"])]
+        parts = [content["caption"]]
+        cells = sorted(content["cells"], key=itemgetter("row", "column"))
+        for row, entries in groupby(cells, key=itemgetter("row")):
+            values = [f"Row {row}"]
+            for cell in entries:
+                value = cell["text"] if cell["text"] is not None else "[unreadable]"
+                values.append(f"C{cell['column']} {value or '[blank]'}")
+            parts.append(" · ".join(values))
     else:
         parts = [content.get("text"), content.get("latex")]
     return "\n".join(p for p in parts if p)[:1600]
@@ -107,6 +138,7 @@ class Case:
     evidence: dict = field(default_factory=dict)
     manifest: str = ""
     pdf_hash: str = ""
+    new_passes: tuple = ()
 
     @classmethod
     def create(cls, job, source, metadata, zotero_link, revision, *, pdf_hash=""):
@@ -133,12 +165,18 @@ class Case:
     def flag(self, guidance, issues, *, page=None, block=None, excerpt=""):
         number = page["number"] if page else None
         box = image = None
+        outlines = []
         if page and page["raster"]:
             image = f"page/{self.key}/{number}"
             self.evidence[str(number)] = page["raster"]["sha256"]
+            dims = [page["width_pt"], page["height_pt"]] * 2
             if block:
-                dims = [page["width_pt"], page["height_pt"]] * 2
                 box = [x / d for x, d in zip(block["bbox_pt"], dims)]
+            elif "geometry" in issues:
+                outlines = [
+                    [round(x / d, 6) for x, d in zip(b["bbox_pt"], dims)]
+                    for b in page["blocks"]
+                ]
         self.item["flags"].append(
             {
                 "page": number,
@@ -150,6 +188,7 @@ class Case:
                 "text": None,
                 "image": image,
                 "box": box,
+                "outlines": outlines,
             }
         )
 
@@ -244,14 +283,14 @@ def article_case(job, source, doc, metadata, link, manifest, *, repaired=False):
             elif issues:
                 covered.update(issues)
                 case.flag(
-                    " ".join(_GUIDANCE[i] for i in issues),
+                    " ".join(_guidance(i, page, block) for i in issues),
                     issues,
                     page=page,
                     block=block,
                     excerpt=_excerpt(block["content"]),
                 )
         if remaining := [i for i in page["issues"] if i not in covered]:
-            case.flag(" ".join(_GUIDANCE[i] for i in remaining), remaining, page=page)
+            case.flag(" ".join(_guidance(i, page) for i in remaining), remaining, page=page)
         if not page["raster"]:
             item["reimport"] = True
     if repaired:
@@ -284,6 +323,21 @@ def article_case(job, source, doc, metadata, link, manifest, *, repaired=False):
     ):
         # Nothing automatic is left to run. A paper must not wait where nobody sees it.
         _present(item, doc, manifest, "Automatic recovery did not finish. Check the source below.")
+        # Preserve the manual controls in a session without automatic recovery.
+        available = ("prose",) if layers._recovery_targets(doc, prose.PROMPT) else ()
+        if margin := regions.retry_key(doc):
+            available += (margin,)
+        if review_retry.tries(path, new_passes=available) < review_retry.TRIES:
+            case.new_passes = available
+    if (
+        item["group"] == "human"
+        and not case.new_passes
+        and review_retry.tries(path) >= review_retry.TRIES
+        and review_retry.can_recheck(doc)
+    ):
+        passes = (review_retry.recheck_key(doc),)
+        if review_retry.tries(path, new_passes=passes) < review_retry.TRIES:
+            case.new_passes = passes
     return case
 
 

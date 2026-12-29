@@ -56,6 +56,25 @@ class ReviewRetryTests(unittest.TestCase):
             "still_current": lambda: True,
         }
 
+    def test_layout_recheck_rejects_scientific_gaps_and_tool_failures(self):
+        self.assertTrue(review_retry.can_recheck(self.doc))
+        for issue in ("math", "unreadable", "table", "tool", "limit"):
+            self.page["issues"] = ["visual", issue]
+            self.assertFalse(review_retry.can_recheck(self.doc))
+            self.page["blocks"][2]["issues"] = [issue]
+            if issue == "unreadable":
+                self.assertTrue(review_retry.can_recheck(self.doc))
+                self.assertEqual(review_retry.recheck_key(self.doc), "proofread")
+                with patch.dict(self.page["blocks"][2]["content"], {"text": "A [unreadable] gap."}):
+                    self.assertFalse(review_retry.can_recheck(self.doc))
+                self.page["blocks"][2]["issues"] = []
+                continue
+            self.assertFalse(review_retry.can_recheck(self.doc))
+            self.page["blocks"][2]["issues"] = []
+        self.page["issues"] = ["visual"]
+        self.page["blocks"][4]["content"]["labels"].append("[unreadable]")
+        self.assertFalse(review_retry.can_recheck(self.doc))
+
     def test_assessment_requires_only_interpretation_issues(self):
         self.assertTrue(review_retry.eligible(self.doc))
         self.page["blocks"][3]["issues"] = ["math"]
@@ -110,7 +129,7 @@ class ReviewRetryTests(unittest.TestCase):
             self.passes.append(prompt)
             if prompt == fail:
                 raise OSError
-            if prompt in RECOVERY:
+            if prompt in RECOVERY or prompt == "restore-prose.md":
                 self.targets.append(list(context))
                 return {"repairs": []}
             if prompt == "understand.md":
@@ -139,6 +158,24 @@ class ReviewRetryTests(unittest.TestCase):
             "doc": json.loads(raw),
         }
         return review_retry.exhausted(**(params | overrides))
+
+    def test_human_review_requires_the_prose_pass_on_the_exact_remaining_gap(self):
+        block = self.page["blocks"][2]
+        block["content"]["text"] = "The exper[unreadable] was repeated in winter."
+        block["issues"] = ["unreadable"]
+        self.page["issues"].append("unreadable")
+        self.args["manifest_sha256"] = self.save(self.doc)
+        finding = ("p1b3", "unreadable")
+        fresh = self.unresolved([finding])
+        self.assertEqual(self.passes, [*RECOVERY, "restore-prose.md", "understand.md", "audit-pdf.md"])
+        self.assertEqual(self.targets[-1], ["p1b3"])
+        self.assertTrue(self.exhausted(fresh))
+        trace = fresh / "review-exhaustion.json"
+        old = json.loads(trace.read_bytes())
+        old["passes"] = [p for p in old["passes"] if p[2] != "restore-prose.md"]
+        trace.write_bytes(layers._encode(old))
+        self.assertFalse(self.exhausted(fresh))
+        self.assertFalse(self.exhausted(self.unresolved([finding], fail="restore-prose.md")))
 
     def test_exhaustion_requires_complete_recovery_and_matching_evidence(self):
         self.assertFalse(self.exhausted(self.job))
@@ -359,6 +396,8 @@ class ReviewRetryTests(unittest.TestCase):
             if prompt == "audit-pdf.md":
                 report = {"checked_pages": [1], "checked_repairs": [], "verdict": "pass"}
                 return dict(report, source_sha256=doc["source_sha256"], findings=[])
+            if prompt == "classify-margin.md":
+                return {"exclusions": []}
             return {"assessments": []} if prompt == "understand.md" else {"repairs": []}
 
         with patch.object(layers, "_pass", side_effect=reply):

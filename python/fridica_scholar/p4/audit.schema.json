@@ -1,13 +1,27 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["verdict", "source_sha256", "manifest_sha256", "checked_pages", "checked_repairs", "findings"],
+  "required": ["verdict", "source_sha256", "manifest_sha256", "checked_pages", "checked_repairs", "cleared", "findings"],
   "properties": {
     "verdict": {"type": "string", "enum": ["pass", "review"]},
     "source_sha256": {"type": "string"},
     "manifest_sha256": {"type": "string"},
     "checked_pages": {"type": "array", "items": {"type": "integer"}},
     "checked_repairs": {"type": "array", "items": {"type": "string"}},
+    "cleared": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["page", "block_id", "issue", "reason"],
+        "properties": {
+          "page": {"type": "integer"},
+          "block_id": {"type": ["string", "null"]},
+          "issue": {"type": "string", "enum": ["geometry", "order", "visual", "table"]},
+          "reason": {"type": "string"}
+        }
+      }
+    },
     "findings": {
       "type": "array",
       "items": {

@@ -206,7 +206,10 @@ class ArticleTests(unittest.TestCase):
         self.passes.append(prompt.name)
         self.assertEqual(input, prompt.read_bytes())
         self.assertTrue(set(env) <= {"PATH", "HOME", "CODEX_HOME"})
-        self.assertEqual((cwd / "input.pdf").read_bytes(), self.source.read_bytes())
+        if prompt.name == "classify-margin.md":
+            self.assertFalse((cwd / "input.pdf").exists())
+        else:
+            self.assertEqual((cwd / "input.pdf").read_bytes(), self.source.read_bytes())
         self.assertEqual(list((cwd / "scratch").iterdir()), [])
         (cwd / "scratch/private").write_text("private")
         result = command[command.index("--output-last-message") + 1]
@@ -293,9 +296,15 @@ class ArticleTests(unittest.TestCase):
                 source_sha256=hashlib.sha256(self.source.read_bytes()).hexdigest(),
                 checked_pages=[1],
                 checked_repairs=list(self.changes),
+                cleared=[],
                 findings=findings,
             )
             reply.update(self.audit)
+        elif prompt.name == "classify-margin.md":
+            self.assertEqual(result, "margin.json")
+            self.assertEqual([b["id"] for b in json.loads(data)], ["p1b1"])
+            self.assertTrue((cwd / "p1b1-context.png").is_file())
+            reply.update(exclusions=self.repairs.get(prompt.name, []))
         elif prompt.name == "understand.md":
             self.assertEqual(result, "understanding.json")
             self.assessment_targets = json.loads((cwd / "targets.json").read_bytes())
@@ -304,8 +313,13 @@ class ArticleTests(unittest.TestCase):
             self.assertEqual(self.staged_evidence["source_sha256"], self.doc["source_sha256"])
             reply.update(assessments=self.repairs.get(prompt.name, []))
         else:
-            if prompt.name == "recover-sections.md":
-                self.assertEqual(result, "section-repair.json")
+            if prompt.name in ("recover-sections.md", "restore-prose.md", "proofread-text.md"):
+                self.assertEqual(
+                    result,
+                    "restoration.json"
+                    if prompt.name == "restore-prose.md"
+                    else "section-repair.json",
+                )
                 self.sections = json.loads((cwd / "sections.json").read_bytes())
                 self.assertEqual(self.sections["source_sha256"], self.doc["source_sha256"])
                 for region in self.sections["sections"]:
@@ -702,6 +716,36 @@ json.dump({{"is_error": False, "structured_output": reply}}, sys.stdout)
         self.assertEqual(self.audit_crops[0]["bbox_pt"], actual)
         self.assertEqual(doc["pages"][0]["blocks"][2]["bbox_pt"], actual)
 
+    def test_auditor_can_confirm_a_flag_already_resolved_by_a_checked_repair(self):
+        self.page.update(state="partial", issues=["geometry"])
+        self.blocks[2]["issues"] = ["geometry"]
+        self.save("partial")
+        self.repairs["recover-sections.md"] = [
+            dict(self.repair(2), bbox_pt=self.blocks[2]["bbox_pt"])
+        ]
+        entry = {"block_id": "p1b3", "page": 1, "issue": "geometry", "reason": "Box verified"}
+        self.audit = {"cleared": [entry]}
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            doc = article.repair_pdf(
+                self.source, self.job, self.output, allow_provider=True, sections_only=True
+            )
+        self.assertEqual(doc["pages"][0]["issues"], [])
+        self.assertNotIn(layers._VERIFIED, doc["producer"]["tools"])
+        for invalid in ([entry, entry], [dict(entry, issue="visual")], [dict(entry, block_id=None)]):
+            with self.subTest(invalid=invalid), self.assertRaises(ArticleError):
+                layers._clear_verified(doc, invalid, self.changes, set())
+
+    def test_repair_confirmation_cannot_clear_another_blocks_issue(self):
+        self.page.update(state="partial", issues=["geometry"])
+        self.blocks[3]["issues"] = ["geometry"]
+        changes = {"p1b3": {"page": 1, "original_issues": ["geometry"]}}
+        entry = {"block_id": "p1b3", "page": 1, "issue": "geometry", "reason": "Box verified"}
+        layers._clear_verified(self.doc, [entry], changes, set())
+        self.assertEqual(self.page["issues"], ["geometry"])
+        self.assertEqual(self.blocks[3]["issues"], ["geometry"])
+        with self.assertRaises(ArticleError):
+            layers._clear_verified(self.doc, [entry], changes, {1})
+
     def test_audit_restores_original_section_after_rejecting_adjusted_box(self):
         self.page.update(state="partial", issues=["geometry"])
         self.blocks[4]["issues"] = ["geometry"]
@@ -748,6 +792,268 @@ json.dump({{"is_error": False, "structured_output": reply}}, sys.stdout)
         self.assertEqual(proposal["pages"][0]["blocks"][4], self.blocks[4])
         self.assertEqual(proposal["pages"][0]["issues"], ["visual"])
         self.assertEqual(proposal["pages"][0]["state"], "partial")
+
+    def banner(self):
+        self.blocks[0]["content"]["text"] = "Publisher logo"
+        self.blocks[0]["issues"] = ["visual"]
+        self.page.update(state="partial", issues=["visual"])
+        self.save("partial")
+        self.repairs["classify-margin.md"] = [{"block_id": "p1b1", "reason": "Masthead"}]
+
+    def test_publisher_omission_requires_audit_and_retains_page(self):
+        self.banner()
+        self.audit.update(verdict="pass", findings=[])
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            doc = parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertEqual(self.passes, ["parse-pdf.md", "classify-margin.md", "audit-pdf.md"])
+        self.assertEqual(self.changes["p1b1"]["outside_article"], "Masthead")
+        self.assertEqual(self.audit_crops[0]["block_id"], "p1b1")
+        page = doc["pages"][0]
+        self.assertEqual(page["raster"], self.page["raster"])
+        self.assertEqual(page["blocks"][0]["content"], self.blocks[1]["content"])
+        self.assertEqual(len(page["blocks"]), len(self.blocks) - 1)
+        self.assertIn("fridica-scholar/audited-publisher-exclusion", doc["producer"]["tools"])
+        self.assertEqual(validate_bundle(self.output, source=self.source), doc)
+
+    def test_cover_thumbnail_with_unreadable_fine_print_can_clear_review(self):
+        self.banner()
+        cover = self.blocks[0]
+        cover["bbox_pt"] = [410, 6, 448, 50]
+        cover["content"]["text"] = "ISSN [unreadable]\nEditors\n" + "Journal editor\n" * 26
+        cover["issues"].append("unreadable")
+        self.page["issues"].append("unreadable")
+        self.save("partial")
+        self.audit.update(verdict="pass", findings=[])
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            doc = parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertEqual(self.passes, ["parse-pdf.md", "classify-margin.md", "audit-pdf.md"])
+        page = doc["pages"][0]
+        self.assertEqual(page["issues"], [])
+        self.assertEqual(page["raster"], self.page["raster"])
+        self.assertEqual(
+            [b["content"] for b in page["blocks"]], [b["content"] for b in self.blocks[1:]]
+        )
+        self.assertEqual(validate_bundle(self.output, source=self.source), doc)
+
+    def test_dense_margin_text_requires_a_small_box_above_a_known_title(self):
+        from fridica_scholar import regions
+
+        self.banner()
+        cover = self.blocks[0]
+        cover["content"]["text"] = "Journal editor\n" * 26
+        self.assertEqual(regions.targets(self.doc), [])  # Full-width running header.
+        cover["bbox_pt"] = [410, 6, 448, 54]
+        self.assertEqual(regions.targets(self.doc), [])  # Overlaps the title band.
+        cover["bbox_pt"] = [410, 6, 448, 50]
+        self.assertEqual(regions.targets(self.doc), ["p1b1"])
+        for role in ("author", "paragraph", "footnote", "footer"):
+            with patch.dict(cover["content"], role=role):
+                self.assertEqual(regions.targets(self.doc), [])
+        with patch.dict(self.blocks[1]["content"], role="heading"):
+            self.assertEqual(regions.targets(self.doc), [])
+        cover["content"]["text"] = "x" * 2049
+        self.assertEqual(regions.targets(self.doc), [])
+
+    def test_cover_mark_below_masthead_requires_a_small_box_above_title(self):
+        from fridica_scholar import regions
+
+        self.banner()
+        mark = self.blocks[0]
+        mark["content"].update(role="other", text="IN-89 [unreadable]")
+        self.page.update(width_pt=616, height_pt=795)
+        self.blocks[1]["bbox_pt"] = [106, 220, 465, 314]
+        mark["bbox_pt"] = [454, 84, 542, 187]
+        self.assertEqual(regions.targets(self.doc), ["p1b1"])
+        with patch.dict(self.page, number=2):
+            self.assertEqual(regions.targets(self.doc), [])
+        with patch.dict(mark["content"], role="header"):
+            self.assertEqual(regions.targets(self.doc), [])
+        with patch.dict(self.blocks[1], bbox_pt=[106, 180, 465, 314]):
+            self.assertEqual(regions.targets(self.doc), [])
+        for box in ([100, 84, 542, 187], [454, 84, 542, 200]):
+            with patch.dict(mark, bbox_pt=box):
+                self.assertEqual(regions.targets(self.doc), [])
+
+    def test_repeated_publisher_marks_use_small_batches_and_one_audit(self):
+        self.banner()
+        for i in range(8):
+            self.blocks.append(dict(self.blocks[0], id=f"p1b{i + 9}"))
+        self.save("partial")
+        groups = []
+
+        def respond(job, doc, data, prompt, context, timeout, cancel):
+            if prompt == "classify-margin.md":
+                groups.append(len(context))
+                return {"exclusions": [{"block_id": b, "reason": "Masthead"} for b in context]}
+            self.assertEqual(prompt, "audit-pdf.md")
+            self.assertEqual(len(context), 9)
+            return {
+                "verdict": "pass",
+                "findings": [],
+                "checked_pages": [1],
+                "checked_repairs": list(context),
+                "source_sha256": doc["source_sha256"],
+            }
+
+        with patch.object(layers, "_pass", side_effect=respond) as provider:
+            revision = layers.process(self.job, 60, None, resume=True)
+        self.assertEqual(groups, [8, 1])
+        self.assertEqual(provider.call_count, 3)
+        self.assertFalse(revision.partial)
+        revision.apply(self.job)
+        self.assertEqual(len(validate_bundle(self.job)["pages"][0]["blocks"]), 7)
+
+    def test_disputed_publisher_mark_is_kept(self):
+        self.banner()
+        self.audit.update(findings=[{"page": 1, "block_id": "p1b1", "issue": "visual"}])
+        with patch.object(subprocess, "run", side_effect=self.codex), self.assertRaises(ArticleError):
+            parse_pdf(self.source, self.output, allow_provider=True)
+        doc = validate_bundle(self.output, allow_partial=True)
+        self.assertEqual(doc["pages"][0]["blocks"], self.blocks)
+        self.assertNotIn("fridica-scholar/audited-publisher-exclusion", doc["producer"]["tools"])
+
+    def test_margin_check_cannot_drop_article_text_or_evidence(self):
+        from fridica_scholar import regions
+
+        self.banner()
+        self.blocks[1]["issues"] = ["visual"]
+        self.blocks[2]["issues"] = ["visual"]
+        self.assertEqual(regions.targets(self.doc), ["p1b1"])
+        with self.assertRaises(ArticleError):
+            regions.proposed({"exclusions": [{"block_id": "p1b2", "reason": "Logo"}]}, ["p1b1"])
+        self.blocks[1]["continues"] = "p1b1"
+        self.assertEqual(regions.targets(self.doc), [])
+        del self.blocks[1]["continues"]
+        self.blocks[4]["attributes"] = [{"sources": ["p1b1"]}]
+        self.assertEqual(regions.targets(self.doc), [])
+
+    def missing_prose(self):
+        block = self.blocks[2]
+        block["content"]["text"] = (
+            "Δ depends o[unreadable] liquid depth. It was natur[unreadable] assume this."
+        )
+        block["issues"] = ["unreadable"]
+        self.page.update(state="partial", issues=["unreadable"])
+        self.save("partial")
+        self.repairs["restore-prose.md"] = [
+            {
+                "block_id": block["id"],
+                "fills": [
+                    {"text": "n", "reason": "The verb depends takes the preposition on."},
+                    {
+                        "text": "al to",
+                        "reason": "The phrase natural to assume completes both fragments.",
+                    },
+                ],
+            }
+        ]
+        return block
+
+    def test_contextual_restore_runs_last_then_requires_independent_audit(self):
+        block = self.missing_prose()
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            doc = parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertEqual(
+            self.passes,
+            [
+                "parse-pdf.md",
+                "recover-text.md",
+                "recover-visual.md",
+                "recover-sections.md",
+                "restore-prose.md",
+                "audit-pdf.md",
+            ],
+        )
+        self.assertEqual(self.targets[-1], ["p1b3"])
+        self.assertEqual(self.changes["p1b3"]["original"], block["content"])
+        self.assertEqual(self.audit_crops[0]["block_id"], "p1b3")
+        new = doc["pages"][0]["blocks"][2]
+        self.assertEqual(
+            new["content"]["text"], "Δ depends on liquid depth. It was natural to assume this."
+        )
+        self.assertEqual(new["attributes"], self.changes["p1b3"]["restoration"])
+        restored = new["content"]["text"]
+        for attr in reversed(new["attributes"]):
+            offset = int(attr["name"].split(".")[1])
+            self.assertEqual(attr["status"], "inferred")
+            self.assertEqual(attr["sources"], ["p1b3"])
+            self.assertTrue(restored.startswith(attr["value"], offset))
+            restored = restored[:offset] + "[unreadable]" + restored[offset + len(attr["value"]) :]
+        self.assertEqual(restored, block["content"]["text"])
+        self.assertEqual(validate_bundle(self.output, source=self.source), doc)
+
+    def test_contextual_restore_veto_and_missing_coverage_revert_all_fills(self):
+        original = self.missing_prose()
+        for i, audit in enumerate(
+            [
+                {
+                    "verdict": "review",
+                    "findings": [{"page": 1, "block_id": "p1b3", "issue": "unreadable"}],
+                },
+                {"checked_repairs": []},
+                {"checked_pages": []},
+            ]
+        ):
+            self.audit = audit
+            out = self.output.with_name(f"attempt-{i}")
+            with (
+                patch.object(subprocess, "run", side_effect=self.codex),
+                self.assertRaisesRegex(ArticleError, "saved for review"),
+            ):
+                article.repair_pdf(
+                    self.source, self.job, out, allow_provider=True, sections_only=True
+                )
+            self.assertEqual(
+                self.passes[-3:], ["recover-sections.md", "restore-prose.md", "audit-pdf.md"]
+            )
+            self.assertEqual(
+                validate_bundle(out, allow_partial=True)["pages"][0]["blocks"][2], original
+            )
+
+    def test_contextual_restore_excludes_unsafe_targets_and_insertions(self):
+        from fridica_scholar import prose
+
+        block = self.missing_prose()
+        for text in (
+            "[unreadable]",
+            "The total is 4[unreadable] cm.",
+            "The value is x = [unreadable] plus more.",
+            "An observed value [unreadable][unreadable] is here.",
+            "An observed value " + "[unreadable] a " * 5,
+        ):
+            with patch.dict(block["content"], text=text):
+                self.assertFalse(prose.eligible(block))
+        for role in ("reference", "title", "author", "header"):
+            with patch.dict(block["content"], role=role):
+                self.assertFalse(prose.eligible(block))
+        with patch.dict(block, issues=["unreadable", "geometry"]):
+            self.assertFalse(prose.eligible(block))
+        self.assertFalse(prose.eligible(dict(self.blocks[3], issues=["unreadable"])))
+        fills = self.repairs["restore-prose.md"][0]["fills"]
+        for value in ("", "42", "a" * 25, "a b c d", "=", "−", "[unreadable]", "a\nb"):
+            with self.assertRaises(ArticleError):
+                prose.restore(block, [dict(fills[0], text=value), fills[1]])
+        for invalid in (fills[:1], fills + fills, [dict(fills[0], reason=" "), fills[1]]):
+            with self.assertRaises(ArticleError):
+                prose.restore(block, invalid)
+
+    def test_contextual_restore_skipped_after_visual_success(self):
+        block = self.missing_prose()
+        content = dict(
+            block["content"], text="Δ depends on liquid depth. It was natural to assume this."
+        )
+        self.repairs["recover-sections.md"] = [
+            {
+                "block_id": "p1b3",
+                "bbox_pt": None,
+                "content_json": json.dumps(content),
+                "evidence": "Printed words visible.",
+            }
+        ]
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            doc = article.repair_pdf(self.source, self.job, self.output, allow_provider=True)
+        self.assertNotIn("restore-prose.md", self.passes)
+        self.assertNotIn("attributes", doc["pages"][0]["blocks"][2])
 
     def test_damaged_reference_preserves_surrounding_text_and_scope(self):
         block = self.blocks[2]
@@ -1254,6 +1560,147 @@ json.dump({{"is_error": False, "structured_output": reply}}, sys.stdout)
         page = validate_bundle(self.output, allow_partial=True)["pages"][0]
         self.assertIn("order", page["issues"])
         self.assertEqual(page["state"], "partial")
+
+    def test_proofread_text_and_clear_separate_page_geometry(self):
+        block = self.blocks[2]
+        block["content"]["text"] = "Radiometry of a Lyrae at 4.78 μm."
+        block["issues"] = ["unreadable"]
+        self.page.update(state="partial", issues=["unreadable", "geometry"])
+        self.save("partial")
+        corrected = dict(block["content"], text="Radiometry of α Lyrae at 4.78 μm.")
+        self.repairs["proofread-text.md"] = [
+            dict(self.repair(2), content_json=json.dumps(corrected), bbox_pt=None)
+        ]
+        self.audit.update(verdict="pass", findings=[], cleared=[
+            {"page": 1, "block_id": None, "issue": "geometry", "reason": "All boxes aligned."}
+        ])
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            doc = parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertEqual(self.passes[-2:], ["proofread-text.md", "audit-pdf.md"])
+        self.assertTrue(self.changes["p1b3"]["proofread"])
+        self.assertEqual(len(self.audit_crops), 1)
+        self.assertEqual(doc["pages"][0]["blocks"][2]["content"], corrected)
+        self.assertEqual(doc["pages"][0]["issues"], [])
+
+    def test_proofreading_cannot_rewrite_measurements_or_reconstruct_gaps(self):
+        from fridica_scholar import prose
+
+        b = self.blocks[2]
+        b["issues"] = ["unreadable"]
+        b["content"]["text"] = "Temperature −2.5 K"
+        for text in ("Temperature 2.5 K", "Temperature −2.6 K", "Completely rewritten temperature −2.5 K"):
+            with self.subTest(text=text), self.assertRaises(ArticleError):
+                prose.check_proofread(b, dict(b["content"], text=text))
+        b["content"]["text"] = "Temper[unreadable]ure −2.5 K"
+        self.assertFalse(prose.proofreadable(b))
+
+    def test_explicit_page_clearance_preserves_every_block(self):
+        self.page.update(state="partial", issues=["order"])
+        self.save("partial")
+        self.audit = {
+            "verdict": "pass", "findings": [],
+            "cleared": [{"page": 1, "block_id": None, "issue": "order",
+                         "reason": "Caption follows the same plot across the column break."}],
+        }
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            doc = parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertEqual(doc["pages"][0]["state"], "ok")
+        self.assertEqual(doc["pages"][0]["blocks"], self.blocks)
+        self.assertIn(layers._VERIFIED, doc["producer"]["tools"])
+        self.assertEqual(validate_bundle(self.output, source=self.source), doc)
+
+    def test_layout_clearance_is_bound_to_exact_page_block_and_issue(self):
+        self.page.update(state="partial", issues=["geometry"])
+        for block in self.blocks[1:3]:
+            block["issues"] = ["geometry"]
+        first = {"page": 1, "block_id": "p1b2", "issue": "geometry", "reason": "Extra padding"}
+        for entries in (
+            [first, first], [dict(first, block_id=None)], [dict(first, block_id="p1b4")],
+            [dict(first, page=2)], [dict(first, issue="order")], [dict(first, reason=" ")],
+        ):
+            with self.subTest(entries=entries), self.assertRaises(ArticleError):
+                layers._clear_verified(self.doc, entries, {}, set())
+        with self.assertRaises(ArticleError):
+            layers._clear_verified(self.doc, [first], {}, {1})
+        layers._clear_verified(self.doc, [first], {}, set())
+        self.assertEqual(self.blocks[1]["issues"], [])
+        self.assertEqual(self.blocks[2]["issues"], ["geometry"])
+        self.assertEqual(self.page["issues"], ["geometry"])
+        self.assertEqual(self.page["state"], "partial")
+
+    def test_layout_clearance_cannot_hide_incomplete_science(self):
+        for issue in ("math", "table", "unreadable", "limit", "tool", "visual"):
+            self.page.update(state="partial", issues=[issue])
+            self.blocks[2]["issues"] = [issue]
+            self.blocks[2]["content"]["text"] = "The coefficient is [unreadable]."
+            clearance = {"page": 1, "block_id": "p1b3", "issue": issue, "reason": "Padding"}
+            with self.subTest(issue=issue), self.assertRaises(ArticleError):
+                layers._clear_verified(self.doc, [clearance], {}, set())
+
+    def test_verified_table_requires_complete_grid_and_specific_block(self):
+        self.page.update(state="partial", issues=["table"])
+        block = self.blocks[5]
+        block["issues"] = ["table"]
+        entry = {"page": 1, "block_id": block["id"], "issue": "table",
+                 "reason": "Every value agrees with the headers and printed row."}
+        for ident in (None, self.blocks[4]["id"]):
+            with self.subTest(ident=ident), self.assertRaises(ArticleError):
+                layers._clear_verified(self.doc, [dict(entry, block_id=ident)], {}, set())
+        for value in (None, "[unreadable]"):
+            with (
+                patch.dict(block["content"]["cells"][4], {"text": value}),
+                self.assertRaises(ArticleError),
+            ):
+                layers._clear_verified(self.doc, [entry], {}, set())
+        self.save("partial")
+        self.audit.update(verdict="pass", findings=[], cleared=[entry])
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            doc = parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertEqual(doc["pages"][0]["state"], "ok")
+        self.assertEqual(doc["pages"][0]["blocks"][5]["content"], block["content"])
+
+    def test_table_realignment_requires_screenshot_and_preserves_values(self):
+        self.page.update(state="partial", issues=["table"])
+        table = self.blocks[5]
+        table["issues"] = ["table"]
+        cells = table["content"]["cells"]
+        cells[10]["text"] = ""
+        edit = dict(self.repair(5), bbox_pt=None)
+        moved = json.loads(edit["content_json"])
+        moved["cells"][10]["text"], moved["cells"][7]["text"] = "65", ""
+        edit["content_json"] = json.dumps(moved)
+        with self.assertRaises(ArticleError):
+            layers._propose(self.doc, [edit], ["p1b6"])
+        proposed, _, changes = layers._propose(self.doc, [edit], ["p1b6"], screenshots=True)
+        self.assertEqual(proposed["pages"][0]["blocks"][5]["content"], moved)
+        self.assertEqual(changes["p1b6"]["original"], table["content"])
+        for index, text in [(10, "56"), (8, ""), (0, "Incorrect")]:
+            with patch.dict(moved["cells"][index], {"text": text}):
+                edit["content_json"] = json.dumps(moved)
+                with self.assertRaises(ArticleError):
+                    layers._propose(self.doc, [edit], ["p1b6"], screenshots=True)
+
+    def test_figure_cover_requires_classification_before_omission(self):
+        from fridica_scholar import regions
+
+        self.banner()
+        self.blocks[0].update(
+            bbox_pt=[410, 6, 448, 50],
+            content={"kind": "figure", "labels": ["ISSN [unreadable]"],
+                     "caption": None, "description": None},
+        )
+        self.blocks[0]["issues"].append("unreadable")
+        self.page["issues"].append("unreadable")
+        self.save("partial")
+        for field in ("caption", "description"):
+            with patch.dict(self.blocks[0]["content"], {field: "Figure 1"}):
+                self.assertEqual(regions.targets(self.doc), [])
+        self.audit.update(verdict="pass", findings=[])
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            doc = parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertEqual(self.passes, ["parse-pdf.md", "classify-margin.md", "audit-pdf.md"])
+        self.assertIn(regions.OMITTED, doc["producer"]["tools"])
+        self.assertEqual(doc["pages"][0]["raster"], self.page["raster"])
 
     def test_incomplete_or_invalid_audit_discards_proposed_repairs(self):
         self.repairs["recover-text.md"] = [self.damaged_equation()]

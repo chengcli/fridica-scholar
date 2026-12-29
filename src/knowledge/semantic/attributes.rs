@@ -45,12 +45,59 @@ fn duplicates_content(candidate: &str, content: &Value) -> bool {
         .any(|text| text.trim() == candidate.trim())
 }
 
+// Restored prose may be indexed after audit. Its inferred fragments must
+// still identify exact, nonoverlapping spans in the displayed paragraph.
+fn valid_restoration(block: &Value, attrs: &[Value]) -> bool {
+    let content = &block["content"];
+    if block["method"] != "mixed"
+        || !matches!(content["role"].as_str(), Some("paragraph" | "abstract"))
+        || attrs.len() > 4
+    {
+        return false;
+    }
+    let text = content["text"].as_str().unwrap();
+    let mut end = 0;
+    let mut letters = text.chars().filter(|c| c.is_alphabetic()).count();
+    for attr in attrs {
+        let Some(offset) = attr["name"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("restoration."))
+            .and_then(|s| s.parse::<usize>().ok())
+        else {
+            return false;
+        };
+        let Some(fill) = attr["value"].as_str() else {
+            return false;
+        };
+        if attr["status"] != "inferred"
+            || attr["sources"].as_array().unwrap().len() != 1
+            || attr["sources"][0] != block["id"]
+            || offset < end
+            || fill.len() > 24
+            || !fill.bytes().all(|c| c.is_ascii_alphabetic() || c == b' ')
+            || fill.contains("  ")
+            || !(1..=3).contains(&fill.split_whitespace().count())
+            || !text.chars().skip(offset).take(fill.len()).eq(fill.chars())
+        {
+            return false;
+        }
+        end = offset + fill.len() + 1;
+        letters -= fill.bytes().filter(|c| c.is_ascii_alphabetic()).count();
+    }
+    letters >= 12
+}
+
 pub(super) fn valid_block(block: &Value, blocks: &HashMap<&str, &Value>) -> bool {
     let content = &block["content"];
     let kind = content["kind"].as_str().unwrap();
     let reference = kind == "text" && content["role"] == "reference" && block["method"] == "manual";
     if has_marker(content, reference) {
         return false;
+    }
+    if kind == "text" {
+        if let Some(attrs) = block["attributes"].as_array() {
+            return valid_restoration(block, attrs);
+        }
     }
     let mut names = HashSet::new();
     for attr in block["attributes"].as_array().into_iter().flatten() {

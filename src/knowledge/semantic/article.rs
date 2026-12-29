@@ -368,6 +368,34 @@ mod tests {
     }
 
     #[test]
+    fn prose_insertions_preserve_inferred_spans_in_search_evidence() {
+        let mut doc = uncertain_article();
+        let block = &mut doc["pages"][0]["blocks"][2];
+        block["method"] = json!("mixed");
+        block["content"]["text"] = json!("Δ depends on liquid depth.");
+        block["attributes"] = json!([
+            {"name":"restoration.11","status":"inferred","value":"n","sources":["p1b3"],
+             "reason":"A preposition connects depends and liquid depth."}
+        ]);
+        let mut region = json!({});
+        attributes::project(block, &mut region, &mut String::new());
+        assert_eq!(region["attributes"], block["attributes"]);
+        assert!(accepted(&doc));
+        for (path, bad) in [
+            ("/attributes/0/name", "restoration.10"),
+            ("/attributes/0/value", "m"),
+            ("/attributes/0/status", "observed"),
+            ("/attributes/0/sources/0", "p1b2"),
+            ("/content/role", "reference"),
+            ("/method", "native"),
+        ] {
+            let mut invalid = doc.clone();
+            *invalid["pages"][0]["blocks"][2].pointer_mut(path).unwrap() = json!(bad);
+            assert!(!accepted(&invalid), "{path}");
+        }
+    }
+
+    #[test]
     fn evidence_preserves_hypotheses_but_search_and_quotes_do_not() {
         let doc = uncertain_article();
         assert!(validate_attributes(&doc));
