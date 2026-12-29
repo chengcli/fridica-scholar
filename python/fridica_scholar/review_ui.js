@@ -296,6 +296,7 @@ function updateAction() {
         : (Object.keys(sent).length ? "Your corrections replace the extracted text of those regions. " : "")
             + (ignored.size ? "Ignored content is left out of the index and the rest is accepted as extracted. "
             : "The extracted content matches the source. This clears the flags and saves the paper for indexing. ")
+            + (paper.index_repair ? "Scholar will check the library and index this repair automatically. Notes stay local. " : "")
             + "Nothing is sent to the agent.";
     const choice = el("decision").elements.action.value;
     const request = choice === "retry" || choice === "accept";
@@ -354,9 +355,13 @@ function select(id, place = 0) {
     el("count").textContent = queue.length;
     const rest = items.length - queue.length;
     const waiting = items.filter(item => item.waiting).length;
+    const embedding = items.filter(item => item.indexing === "embedding").length;
+    const held = items.filter(item => item.indexing === "held").length;
     el("internal").hidden = !rest;
     el("internal").textContent = plural(rest, "other paper is", "other papers are")
-        + " handled automatically." + (waiting ? " " + waiting + " waiting for another attempt." : "");
+        + " outside human review." + (waiting ? " " + waiting + " waiting for another attempt." : "")
+        + (embedding ? " " + embedding + " awaiting indexing confirmation." : "")
+        + (held ? " " + held + " held locally. Check Scholar and the Zotero attachments." : "");
     const list = el("papers");
     list.replaceChildren(...shown.map(item => {
         const button = document.createElement("button");

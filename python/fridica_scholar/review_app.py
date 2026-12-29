@@ -103,12 +103,9 @@ class App:
         if auto_retry and not allow_provider:
             raise ValueError("Automatic recovery requires provider permission")
         self.folder = review.jobs_folder(folder)
-        self.indexer = None
-        if index_repairs is not None:
-            from .review_index import RepairIndex
+        from .review_index import RepairIndex
 
-            # A reviewer's own acceptance needs no provider, so neither does sending it.
-            self.indexer = RepairIndex(self.folder, index_repairs)
+        self.indexer = RepairIndex.configured(self.folder, index_repairs)
         self.read_job = read_job
         self.provider = allow_provider
         # Name the selected agent CLI once. An unknown choice stops the review at startup.
@@ -141,6 +138,13 @@ class App:
     def _item(self, case):
         item = review_cases.state(self.folder, case)
         item["index_repair"] = bool(self.indexer and self.indexer.matches(case))
+        if self.indexer and case.job in self.indexer.refused:
+            item.update(
+                indexing="held",
+                reason="Indexing could not be verified. Check the Scholar connection and Zotero attachment.",
+            )
+        elif self.indexer and case.job in self.indexer.pending:
+            item.update(indexing="embedding", reason="Waiting for Scholar to confirm indexing.")
         if case.key in self.failed:
             # The reviewer sees only their own queue. Return what they asked for and did not get.
             item.update(
@@ -429,7 +433,7 @@ class App:
                 else:
                     task = self._next()
                     if task is None:
-                        self.lock.wait(timeout=10)
+                        self.lock.wait(timeout=1 if self.indexer and self.indexer.backlog else 10)
                         try:
                             if (self.folder / "review.html").stat().st_mtime_ns != self.stamp:
                                 self.refresh = True
