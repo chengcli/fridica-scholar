@@ -249,6 +249,8 @@ fridica-scholar import --batch "$BATCH" --allow-provider
 
 To use Claude Code instead, add `--provider claude` after checking that
 [Anthropic may receive the PDFs](../../docs/p4/README.md#choose-the-provider).
+For [local OpenCode with LM Studio](../../docs/p4/README.md#local-opencode-with-lm-studio),
+add `--provider opencode`. Imports still upload validated bundles to Scholar.
 
 Keep Zotero and the private connection open. The companion uses four local
 parser threads by default. Each handles one approved PDF at a time,

@@ -9,7 +9,11 @@ installs, secrets or other data. Write temporary work only in scratch/.
 Compute source_sha256 from input.pdf and manifest_sha256 from document.json.
 Independently compare EVERY physical page against its supplied PNG and
 transcription. Render original pages yourself, suppress annotations and
-check the page count, orientation, page numbers, missing or duplicated
+check the page count.
+
+## Verify each page
+
+Check orientation, page numbers, missing or duplicated
 content, real blanks, column order, boxes and paragraph continuations.
 Check figures and legends, tables, captions, equation signs, units and
 exponents, including on previously repaired pages and pages marked clear.

@@ -110,8 +110,8 @@ paper only after recovery and audit leave unresolved issues. A reviewer
 can request a retry and [index repairs from selected batches](p4/README.md#index-repairs-from-selected-batches).
 The companion keeps the original partial for comparison.
 
-PDF parsing can run on [Codex or Claude Code](p4/README.md#choose-the-provider)
-with the same instructions, validation and audit. Compare their partial
+PDF parsing can run on [Codex, Claude Code or local OpenCode](p4/README.md#choose-the-provider)
+with the same bundle validation and audit requirements. Compare their partial
 rates and uncertainty on the same reviewed pages before mixing providers
 in a relevance evaluation.
 

@@ -62,8 +62,8 @@ Codex CLI chooses available tools, including OCR when installed, following
 [these instructions](../../python/fridica_scholar/p4/parse-pdf.md).
 **Codex's configured provider may receive article content.** Scholar stores
 page images that can reproduce the paper. Only proceed for material approved
-for this provider and destination. For local-only parsing supply another
-producer's compatible bundle.
+for this provider and destination. For local parsing use
+[OpenCode with LM Studio](#local-opencode-with-lm-studio) or supply a compatible bundle.
 
 ### Choose the provider
 
@@ -89,13 +89,13 @@ counts against the account's usage. Claude runs Opus 5.6
 interactive settings. Set `SCHOLAR_CLAUDE_MODEL` to another model name or
 alias, or `SCHOLAR_CLAUDE_EFFORT` to `low`, `high`, `xhigh` or `max`.
 
-Both providers get the same instructions, schemas, validation and
-independent audit. A rerun skips indexed jobs and reuses saved parses, so
+All providers use the same bundle schema, validation and independent audit.
+A rerun skips indexed jobs and reuses saved parses, so
 only PDFs without a parse go to the newly selected provider.
 
 When the provider refuses work for a reason no paper can change, such as an
 exhausted usage limit or a lost sign-in, the import stops and prints the
-provider's own message. Papers already with the agent may still finish.
+provider error. Papers already with the agent may still finish.
 The rest are reported as skipped with the reason `provider_unavailable`,
 the result carries the message under `stopped`, and the command exits with
 status 1. The import also stops when the provider gives up on eight papers
@@ -110,6 +110,45 @@ sandbox cannot start. Linux needs `bubblewrap` and `socat` for it. Scholar
 forwards only `HOME`, `PATH`, `USER`, `LOGNAME` and `CLAUDE_CONFIG_DIR`.
 An `ANTHROPIC_API_KEY` in your shell never reaches the CLI or its tools,
 so sign-in comes from the CLI's own credential store.
+
+#### Local OpenCode with LM Studio
+
+Install OpenCode on the parser machine and start LM Studio's local server
+on port 1234. Load a model that supports vision and tool calls. From the
+checkout, install the PDF and MCP dependencies and test a local parse
+with a fresh output directory.
+
+```sh
+python -m pip install '.[pdf,agent]'
+opencode --standalone models lmstudio
+fridica-scholar parse docs/p4/example/input.pdf ./local-example --provider opencode --allow-provider
+fridica-scholar validate ./local-example --pdf docs/p4/example/input.pdf
+```
+
+Tested with OpenCode 2.6.7 and `lmstudio/qwen/qwen4-35b-a3b`, the default
+for this provider. To choose another local model set `SCHOLAR_OPENCODE_MODEL`
+to its full `lmstudio/...` ID. Scholar starts a standalone session with a
+temporary home for each page and pass. It selects LM Studio for both model
+settings, ignores the interactive account and disables sharing. A failed
+local call never switches to a cloud parser.
+
+Scholar renders each page without annotations. OpenCode gets its image,
+relevant context and read-only [MCP tools](https://opencode.ai/docs/mcp-servers/)
+bound to that page. The model must call `scholar_native_text` for positioned
+lines, even on scans. It can call `scholar_crop` to magnify a region and
+`scholar_ocr` when Tesseract is on PATH. Other tools, including shell and web
+access, are disabled. The manifest's `producer.tools` records completed
+extraction tools. Scholar computes hashes, validates the structured result
+and requests a fresh audit for every page and repair. Missing audit coverage
+leaves the bundle partial. Dense pages and many recovery images can exceed
+a local model's context. Check a representative sample before a large batch.
+
+Use `SCHOLAR_PDF_PROVIDER=opencode` or pass `--provider opencode` to
+`parse`, `repair`, `import`, `import-pdf` or `review --serve`. Local `parse`
+requires no database. Imports still upload accepted bundles and page images
+to Scholar. Server-side DOI lookup and the embedding worker are separate.
+
+### Import a Zotero job
 
 With one pending job in a standard Zotero profile, run the following command.
 

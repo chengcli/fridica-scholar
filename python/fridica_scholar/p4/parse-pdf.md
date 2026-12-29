@@ -55,6 +55,9 @@ annotation overlays. If they cannot be separated, stop for review.
   Render the visible crop after rotation, normally at 144 dpi. Use the same
   frame for the raster and every coordinate. Record actual pixel dimensions
   and lowercase SHA-256 of the saved PNG bytes. Do not rescale one axis alone.
+
+## Transcribe each page
+
 - Store page dimensions in physical points (72 per inch). Each `bbox_pt`
   is `[left, top, right, bottom]` in those points, origin at the displayed
   top left, increasing down and right. Enclose all relevant ink, including

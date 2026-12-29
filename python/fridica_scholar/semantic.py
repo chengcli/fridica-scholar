@@ -45,7 +45,7 @@ COMMANDS = {
     "import-pdf": "Offer a matched PDF from another reference manager to a private library",
     "review": "Rebuild the private Zotero review report or start an interactive local review",
     "check-zotero": "Check a local Zotero export without uploading",
-    "parse": "Extract, repair and independently audit a local PDF with Codex or Claude Code CLI",
+    "parse": "Extract, repair and independently audit a local PDF with Codex, Claude Code or OpenCode",
     "repair": "Retry unresolved blocks and audit a partial bundle in a new directory",
     "validate": "Check a local article bundle",
     "upload": "Send a validated article to Scholar",

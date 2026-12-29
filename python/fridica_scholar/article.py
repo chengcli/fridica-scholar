@@ -382,8 +382,8 @@ def _remaining_parse_files(bundle, status):
 
 
 # Each agent CLI gets a fresh session, no user configuration, memory, subagents
-# or web tools, and a sandbox that can write only inside its job directory.
-_PROVIDERS = {"codex": "Codex", "claude": "Claude"}
+# or web tools. OpenCode only has read-only tools scoped to one PDF page.
+_PROVIDERS = {"codex": "Codex", "claude": "Claude", "opencode": "OpenCode"}
 _PROVIDER_ENV = "SCHOLAR_PDF_PROVIDER"
 # Pin the defaults so a batch never depends on the account's interactive settings.
 _CODEX_MODEL = "gpt-6.3-astra"
@@ -416,7 +416,7 @@ _selected = None
 
 def _provider():
     name = _selected or os.environ.get(_PROVIDER_ENV, "").strip().lower() or "codex"
-    _require(name in _PROVIDERS, "Unknown PDF provider. Choose codex or claude")
+    _require(name in _PROVIDERS, "Unknown PDF provider. Choose codex, claude or opencode")
     return name
 
 
@@ -426,7 +426,9 @@ def select_provider(name=None) -> str:
     None restores the default: SCHOLAR_PDF_PROVIDER when set, otherwise codex.
     """
     global _selected
-    _require(name is None or name in _PROVIDERS, "Unknown PDF provider. Choose codex or claude")
+    _require(
+        name is None or name in _PROVIDERS, "Unknown PDF provider. Choose codex, claude or opencode"
+    )
     _selected = name
     return _provider()
 
@@ -564,6 +566,10 @@ def _capture(job, reply, result):
 
 def _execute(job, timeout, *, cancel=None, prompt_name="parse-pdf.md", result="receipt"):
     provider = _provider()
+    if provider == "opencode":
+        from . import opencode_pdf
+
+        return opencode_pdf.execute(job, timeout, cancel, prompt_name, result)
     # Claude answers on stdout. Codex writes its result file and reports errors on stderr.
     with tempfile.TemporaryFile() as reply:
         claude = provider == "claude"

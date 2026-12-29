@@ -107,6 +107,7 @@ jobs:
           python -m unittest discover -s tests -p test_agent.py -v
           fridica-scholar validate docs/p4/example --pdf docs/p4/example/input.pdf
           python -m unittest discover -s tests -p test_article.py -v
+          python -m unittest discover -s tests -p test_opencode_pdf.py -v
           python -m unittest discover -s tests -p test_evidence.py -v
           python -m unittest discover -s tests -p test_progress.py -v
           python -m unittest discover -s tests -p test_embedding.py -v
