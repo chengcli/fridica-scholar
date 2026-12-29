@@ -407,6 +407,7 @@ def _clear_verified(doc, cleared, changes, disputed):
         return
     pages = doc["pages"]
     targets = {}
+    seen = set()
     for entry in cleared:
         number, ident, issue = entry["page"], entry["block_id"], entry["issue"]
         _require(
@@ -417,8 +418,11 @@ def _clear_verified(doc, cleared, changes, disputed):
             and 0 < len(entry["reason"].strip()) <= 1024,
             "Invalid layout clearance",
         )
+        key = number, ident, issue
+        _require(key not in seen, "Duplicate layout clearance")
+        seen.add(key)
         page = pages[number - 1]
-        _require(page["raster"] and page["state"] == "partial", "No page evidence")
+        _require(page["raster"] and page["state"] in ("ok", "partial"), "No page evidence")
         if ident is None:
             _require(
                 page["blocks"] and not any(issue in b["issues"] for b in page["blocks"]),
@@ -429,14 +433,26 @@ def _clear_verified(doc, cleared, changes, disputed):
             region = next((b for b in page["blocks"] if b["id"] == ident), None)
             _require(
                 region
-                and ident not in changes
                 and (issue != "table" or complete_table(region))
                 and not _unresolved(region, allow_reference_damage=True),
                 "Invalid layout region",
             )
-        key = number, ident, issue
-        _require(issue in region["issues"] and key not in targets, "Unexpected layout clearance")
+            if ident in changes:
+                # The auditor can mention a flag already resolved by a checked
+                # screenshot repair. Acknowledging it must not remove any flags.
+                change = changes[ident]
+                _require(
+                    change.get("page") == number
+                    and issue in change.get("original_issues", ())
+                    and "outside_article" not in change
+                    and not region["issues"],
+                    "Clearance does not match the checked repair",
+                )
+                continue
+        _require(page["state"] == "partial" and issue in region["issues"], "Unexpected layout clearance")
         targets[key] = region
+    if not targets:
+        return
     for (_, _, issue), region in targets.items():
         region["issues"].remove(issue)
     for number, _, issue in targets:

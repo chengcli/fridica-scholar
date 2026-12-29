@@ -716,6 +716,36 @@ json.dump({{"is_error": False, "structured_output": reply}}, sys.stdout)
         self.assertEqual(self.audit_crops[0]["bbox_pt"], actual)
         self.assertEqual(doc["pages"][0]["blocks"][2]["bbox_pt"], actual)
 
+    def test_auditor_can_confirm_a_flag_already_resolved_by_a_checked_repair(self):
+        self.page.update(state="partial", issues=["geometry"])
+        self.blocks[2]["issues"] = ["geometry"]
+        self.save("partial")
+        self.repairs["recover-sections.md"] = [
+            dict(self.repair(2), bbox_pt=self.blocks[2]["bbox_pt"])
+        ]
+        entry = {"block_id": "p1b3", "page": 1, "issue": "geometry", "reason": "Box verified"}
+        self.audit = {"cleared": [entry]}
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            doc = article.repair_pdf(
+                self.source, self.job, self.output, allow_provider=True, sections_only=True
+            )
+        self.assertEqual(doc["pages"][0]["issues"], [])
+        self.assertNotIn(layers._VERIFIED, doc["producer"]["tools"])
+        for invalid in ([entry, entry], [dict(entry, issue="visual")], [dict(entry, block_id=None)]):
+            with self.subTest(invalid=invalid), self.assertRaises(ArticleError):
+                layers._clear_verified(doc, invalid, self.changes, set())
+
+    def test_repair_confirmation_cannot_clear_another_blocks_issue(self):
+        self.page.update(state="partial", issues=["geometry"])
+        self.blocks[3]["issues"] = ["geometry"]
+        changes = {"p1b3": {"page": 1, "original_issues": ["geometry"]}}
+        entry = {"block_id": "p1b3", "page": 1, "issue": "geometry", "reason": "Box verified"}
+        layers._clear_verified(self.doc, [entry], changes, set())
+        self.assertEqual(self.page["issues"], ["geometry"])
+        self.assertEqual(self.blocks[3]["issues"], ["geometry"])
+        with self.assertRaises(ArticleError):
+            layers._clear_verified(self.doc, [entry], changes, {1})
+
     def test_audit_restores_original_section_after_rejecting_adjusted_box(self):
         self.page.update(state="partial", issues=["geometry"])
         self.blocks[4]["issues"] = ["geometry"]

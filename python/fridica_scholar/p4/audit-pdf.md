@@ -33,7 +33,9 @@ article. Prior flags are questions to investigate. After checking the
 original, put each verified harmless geometry, order, visual or table flag in
 cleared with its exact page, block_id, issue and a short evidence-based
 reason. Use null only for a page issue absent from all blocks on that page.
-Do not repeat a block clearance for its page summary. Return [] when none.
+Do not repeat a block clearance for its page summary. List a verified
+repair in checked_repairs only. Reserve cleared for flags still present
+in document.json after repairs. Return [] when none.
 
 - Allow small box offsets, padding, or a shared caption outside a plot or table
   box when the full graphic, caption text and association are preserved.
