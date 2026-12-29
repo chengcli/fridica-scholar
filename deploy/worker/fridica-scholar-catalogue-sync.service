@@ -1,0 +1,12 @@
+[Unit]
+Description=Copy ready Scholar indexes from one verified trusted library
+After=fridica-scholar-p4-postgres.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/fridica-scholar/p4
+EnvironmentFile=%h/.local/share/fridica-scholar/p4/config/catalogue-sync.env
+ExecStart=/usr/bin/env psql -Xqw -v account_id=${ACCOUNT_ID} -v manager=${MANAGER} -v external_library=${EXTERNAL_LIBRARY} -v apply=true -f catalogue-sync/sync_catalogue.psql
+UMask=0077
+NoNewPrivileges=true
+TimeoutStartSec=150

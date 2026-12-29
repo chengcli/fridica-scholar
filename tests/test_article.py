@@ -1659,6 +1659,97 @@ json.dump({{"is_error": False, "structured_output": reply}}, sys.stdout)
         self.assertEqual(doc["pages"][0]["state"], "ok")
         self.assertEqual(doc["pages"][0]["blocks"][5]["content"], block["content"])
 
+    def test_sparse_table_changes_need_exact_coordinates_and_independent_audit(self):
+        self.page.update(state="partial", issues=["table"])
+        block = self.blocks[5]
+        block["issues"] = ["table"]
+        cell = block["content"]["cells"][8]
+        correction = {
+            "row": cell["row"], "column": cell["column"], "before": "0.85", "after": "0.65",
+        }
+        cell["text"] = "0.85"
+        self.save("partial")
+
+        def edit(*rows):
+            return dict(self.repair(5), bbox_pt=None, content_json=json.dumps({"corrections": rows}))
+
+        for rows in (
+            (), (correction, correction), (dict(correction, before="0.2"),),
+            (dict(correction, column=999),), (dict(correction, row=True),),
+            (dict(correction, after=""),), (dict(correction, after="[unreadable]"),),
+        ):
+            with self.subTest(rows=rows), self.assertRaises(ArticleError):
+                layers._propose(self.doc, [edit(*rows)], ["p1b6"], screenshots=True)
+        with self.assertRaises(ArticleError):
+            layers._propose(self.doc, [edit(correction)], ["p1b6"])
+        self.repairs["recover-sections.md"] = [edit(correction)]
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            doc = parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertEqual(self.changes["p1b6"]["original"], block["content"])
+        self.assertEqual(self.audit_crops[0]["block_id"], "p1b6")
+        self.assertTrue(self.audit_crops[0]["technical"])
+        self.assertEqual(doc["pages"][0]["blocks"][5]["content"]["cells"][8]["text"], "0.65")
+        self.assertEqual(cell["text"], "0.85")
+
+    def test_trimming_duplicate_prose_requires_exact_following_blocks_and_audit(self):
+        self.page.update(state="partial", issues=["table"])
+        block = self.blocks[5]
+        block["issues"] = ["table"]
+        table = block["content"]
+        paragraph = self.blocks[6]["content"]
+        paragraph["text"] = "The cloud fraction is measured for each latitude band. " * 4
+        table["rows"] = 5
+        table["cells"].append({
+            "row": 5, "column": 1, "column_span": 3, "role": "data", "text": paragraph["text"],
+        })
+        self.save("partial")
+        edit = dict(self.repair(5), content_json='{"trim_after_row":4}', bbox_pt=None)
+        with self.assertRaises(ArticleError):
+            layers._propose(self.doc, [edit], ["p1b6"])
+        with patch.dict(paragraph, text="Unrelated text"), self.assertRaises(ArticleError):
+            layers._propose(self.doc, [edit], ["p1b6"], screenshots=True)
+        with (
+            patch.dict(table["cells"][-1], text=paragraph["text"] + " −1"),
+            self.assertRaises(ArticleError),
+        ):
+            layers._propose(self.doc, [edit], ["p1b6"], screenshots=True)
+        self.repairs["recover-sections.md"] = [edit]
+        self.audit.update(
+            verdict="review", findings=[{"page": 1, "block_id": "p1b6", "issue": "table"}]
+        )
+        with patch.object(subprocess, "run", side_effect=self.codex), self.assertRaises(ArticleError):
+            parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertEqual(self.changes["p1b6"]["table_operation"], {"trim_after_row": 4})
+        saved = validate_bundle(self.output, allow_partial=True)
+        self.assertEqual(saved["pages"][0]["blocks"][5], block)
+
+    def test_adjacent_pairs_are_derived_from_printed_values_only(self):
+        self.page.update(state="partial", issues=["table"])
+        block = self.blocks[5]
+        block["issues"] = ["table"]
+        cells = block["content"]["cells"]
+        cells[3].update(text="−7\n−20\n−27\n−33", role="data", row_span=3)
+        del cells[9], cells[6]
+        edit = dict(self.repair(5), content_json='{"paired_column":1}', bbox_pt=None)
+        proposed, _, _ = layers._propose(self.doc, [edit], ["p1b6"], screenshots=True)
+        result = proposed["pages"][0]["blocks"][5]["content"]["cells"]
+        self.assertEqual([c["text"] for c in result[3::3]], ["−7, −20", "−20, −27", "−27, −33"])
+        self.assertEqual([c for c in result if c["column"] > 1],
+                         [c for c in cells if c["column"] > 1])
+        for invalid in ("1\n2\n3", "1\n2\n3\n?", "1\n2\n3\n4\n5"):
+            with patch.dict(cells[3], text=invalid), self.assertRaises(ArticleError):
+                layers._propose(self.doc, [edit], ["p1b6"], screenshots=True)
+
+    def test_equation_gets_independent_high_resolution_crop_after_text_repair(self):
+        self.repairs["recover-text.md"] = [self.damaged_equation()]
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            parse_pdf(self.source, self.output, allow_provider=True)
+        region, = self.audit_crops
+        self.assertEqual(region["block_id"], "p1b4")
+        detail = region["detail"]
+        left, _, right, _ = detail["bbox_pt"]
+        self.assertAlmostEqual(detail["width_px"], min(3600, (right - left) * 600 / 72), delta=2)
+
     def test_table_realignment_requires_screenshot_and_preserves_values(self):
         self.page.update(state="partial", issues=["table"])
         table = self.blocks[5]

@@ -70,6 +70,12 @@ article { overflow-wrap:anywhere }
 #ignore button { flex:1; font-size:.86rem; padding:.4rem .5rem }
 #ignore button[aria-pressed=true] { background:var(--ink); color:white; border-color:var(--ink) }
 #ignore p { margin-top:.45rem; font-size:.82rem }
+#cells { margin:.7rem 0; border-radius:8px; background:var(--pale); padding:.75rem }
+#cells label { display:block; margin:.65rem 0 .2rem; font-size:.88rem; font-weight:600 }
+#cells input[type=text] { width:100%; border-color:var(--teal) }
+#cells .blank { margin-top:.25rem; font-size:.82rem; font-weight:400 }
+#cells input[type=checkbox] { accent-color:var(--teal); vertical-align:middle }
+#cells input:disabled { background:transparent }
 #editRegion { width:100%; margin-top:.5rem; font-size:.86rem; padding:.4rem .5rem }
 #editor { width:100%; min-height:9rem; margin:.48rem 0 0; font:1.05rem/1.5 Georgia,serif; border-color:var(--teal) }
 .badge.off { background:#e4e7e4; color:var(--muted) }
@@ -192,6 +198,7 @@ textarea { width:100%; resize:vertical; display:block; min-height:4.2rem; margin
             <legend>Decision for this paper</legend>
             <div id="ignore" hidden>
               <div class="eyebrow" id="ignoreLabel"></div>
+              <div id="cells" hidden></div>
               <div class="flex">
                 <button type="button" id="ignoreRegion" aria-pressed="false"></button>
                 <button type="button" id="ignorePage" aria-pressed="false"></button>

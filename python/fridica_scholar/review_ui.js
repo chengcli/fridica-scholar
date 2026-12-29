@@ -19,9 +19,16 @@ const corrected = flag => !!flag && !left(flag) && edits.has(flag.block);
 const unread = value => /\[unreadable\]/i.test(value);
 // What a decision sends: corrections that say something new about a region that stays.
 function corrections() {
-    return Object.fromEntries(paper.flags.filter(flag => corrected(flag)
-        && edits.get(flag.block).trim() && edits.get(flag.block) !== flag.text)
-        .map(flag => [flag.block, edits.get(flag.block)]));
+    const sent = {};
+    for (const flag of paper.flags) {
+        if (left(flag)) continue;
+        const value = edits.get(flag.block);
+        if (value?.trim() && value !== flag.text) sent[flag.block] = value;
+        for (const cell of flag.cells || []) {
+            if (edits.has(cell.key)) sent[cell.key] = edits.get(cell.key);
+        }
+    }
+    return sent;
 }
 
 function text(tag, value, cls = "") {
@@ -110,10 +117,44 @@ function listRegions() {
     el("flag").selectedIndex = Math.min(index, paper.flags.length - 1);
 }
 
+function cellEditors() {
+    const panel = el("cells");
+    panel.replaceChildren();
+    panel.hidden = left(region) || !region?.cells?.length;
+    if (panel.hidden) return;
+    panel.append(text("strong", "Correct unreadable cells"),
+        text("p", "Use the printed values, including signs, exponents and units."));
+    for (const cell of region.cells) {
+        const label = text("label", `Row ${cell.row} · Column ${cell.column}`);
+        const input = document.createElement("input");
+        const blank = document.createElement("input");
+        blank.type = "checkbox";
+        blank.checked = edits.get(cell.key) === "";
+        const printed = text("label", "", "blank");
+        printed.append(blank, " Blank in the original");
+        Object.assign(input, {
+            id: cell.key, type: "text", maxLength: 8000, autocomplete: "off", spellcheck: false,
+            value: edits.get(cell.key) ?? cell.text ?? "", placeholder: "Enter printed value",
+            disabled: blank.checked,
+        });
+        label.htmlFor = input.id;
+        input.oninput = blank.onchange = () => {
+            input.disabled = blank.checked;
+            if (blank.checked) edits.set(cell.key, "");
+            else if (input.value.trim() && input.value !== cell.text) edits.set(cell.key, input.value);
+            else edits.delete(cell.key);
+            el("status").textContent = "Unsaved changes";
+            updateAction();
+        };
+        panel.append(label, input, printed);
+    }
+}
+
 function ignoreTools() {
     const page = pageKey(region), whole = ignored.has(page);
     el("ignore").hidden = !paper.ignorable || paper.readonly || !page;
     el("ignoreLabel").textContent = (region?.block ? "Selected region · page " : "Whole page ") + region?.page;
+    cellEditors();
     el("ignoreRegion").hidden = !region?.block || whole;
     el("ignoreRegion").setAttribute("aria-pressed", ignored.has(region?.block));
     el("ignoreRegion").textContent = ignored.has(region?.block) ? "Region ignored · undo" : "Ignore this region";
@@ -206,7 +247,7 @@ function decisions() {
         }
     }
     add("replace", "Needs a better PDF", "Keep this paper on hold while I replace the source in Zotero.");
-    add("open", paper.decision === "open" ? "Leave open" : "Reopen review", "Keep a note without a decision.");
+    add("open", paper.decision === "open" ? "Leave open" : "Reopen review", "Save corrections and notes locally as a draft.");
     chosen = el("decision").elements.action.value;
     el("actions").hidden = !!paper.readonly;
     el("note").value = paper.note || "";
@@ -225,7 +266,11 @@ function nothingLeft() {
 // readable correction. These are what hold "Accept and next" back.
 function openBlockers() {
     const sent = corrections();
+    const filled = new Set(paper.flags.filter(flag => flag.cells?.length
+        && flag.cells.every(cell => cell.key in sent && !unread(sent[cell.key])))
+        .map(flag => flag.block));
     return paper.blockers.filter(key => !ignored.has(key) && !ignored.has(key.split("b")[0])
+        && !filled.has(key)
         && (!(key in sent) || unread(sent[key])));
 }
 
@@ -245,7 +290,8 @@ function updateAction() {
     el("accept").disabled = !paper.acceptable || open.length > 0 || empty;
     el("acceptHint").textContent = scan ? "Unavailable for a PDF that needs a new scan or export."
         : !paper.acceptable ? "Unavailable while content is missing or unreadable in the extraction. Request a retry or replace the PDF."
-        : open.length ? "Unavailable while a region with missing or unreadable content remains. Correct its text, ignore it if it is outside the article, or request a retry."
+        : open.length ? "Still unresolved on " + open.map(key => key.replace(/^p(\d+)(?:b(\d+))?$/, (_, p, b) =>
+            "page " + p + (b ? ", block " + b : ""))).join(" · ") + ". Correct missing content, ignore material outside the article or request a retry."
         : empty ? "Unavailable because nothing would be left to index. Undo an ignore, or replace the PDF if no page belongs to the article."
         : (Object.keys(sent).length ? "Your corrections replace the extracted text of those regions. " : "")
             + (ignored.size ? "Ignored content is left out of the index and the rest is accepted as extracted. "
@@ -254,16 +300,19 @@ function updateAction() {
     const choice = el("decision").elements.action.value;
     const request = choice === "retry" || choice === "accept";
     const immediate = canRetry && request;
-    el("save").textContent = !immediate ? "Save decision"
+    el("save").textContent = choice === "open" ? "Save draft" : !immediate ? "Save decision"
         : choice === "accept" ? "Save and request audit" : "Save and request retry";
     // A retry of a paper with every page left out has nothing to check.
-    el("save").disabled = request && empty && paper.flags.every(left);
+    const invalid = Object.entries(sent).some(([key, value]) => key.includes(":") && unread(value));
+    el("save").disabled = (request && empty && paper.flags.every(left)) || ((request || choice === "open") && invalid);
     el("policy").textContent = paper.readonly ? paper.note || "No further review needed."
         : immediate && paper.index_repair ? `${provider} will check the paper. Scholar will upload successful repairs for indexing. Notes stay local.`
         : immediate ? `This sends article content to ${provider}. Repairs and notes stay local.`
         : request ? "Saved locally for later processing. This action does not start a retry or index the paper."
         : "Decisions are saved locally. Zotero attachments stay unchanged.";
-    if (el("save").disabled) {
+    if (invalid) {
+        el("policy").textContent = "Replace the unreadable marker or clear the cell input to leave it unresolved.";
+    } else if (el("save").disabled) {
         el("policy").textContent = "Nothing would be left for the agent to check. Undo an ignore, or choose to replace the PDF.";
     } else if ((ignored.size || Object.keys(sent).length) && !paper.readonly) {
         el("policy").textContent += request ? " Ignored content is left out and corrections are applied before the agent checks the rest."
@@ -389,7 +438,7 @@ async function decide(decision) {
     el("status").textContent = "Saving…";
     try {
         const data = { id, version, decision, note };
-        if (["approve", "retry", "accept"].includes(decision)) {
+        if (["approve", "retry", "accept", "open"].includes(decision)) {
             if (ignored.size) data.ignore = [...ignored];
             if (Object.keys(corrections()).length) data.edit = corrections();
         }

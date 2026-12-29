@@ -161,7 +161,12 @@ assessment and sometimes a second audit. All use the same provider permission.
    the article title may contain a miniature journal cover. Scholar checks
    up to 2,048 characters in these boxes because the cover may list editors
    and issue details in tiny print. This includes a first-page graphic
-   above the title with no caption, description or evidence links. Each classifier call sees at most
+   above the title with no caption, description or evidence links.
+   On the first page, Scholar can send two kinds of flagged header panels
+   directly to the auditor. A logo beside the journal homepage must match
+   its publisher domain. A cover thumbnail on the other side must repeat
+   the journal name in the center. Both must sit entirely above the title.
+   Other candidates go to the margin classifier. Each classifier call sees at most
    eight blocks and their local crops, up to 64 blocks per pass. The auditor checks
    each proposed omission against the whole page before Scholar removes
    the block. A disputed page retains its original blocks. Article text,
@@ -179,8 +184,14 @@ assessment and sometimes a second audit. All use the same provider permission.
    captions, and can isolate individual panels or rows. A box can change
    only for a geometry flag. The auditor gets fresh screenshots at the
    proposed location on the same page.
-   Reading order, continuation links, table structure and page images stay
-   fixed. Missing renders, page-only failures and incorrect reading order
+   For equations, inline mathematics and tables, detail crops target 600 DPI
+   within the 3,600-pixel limit. Cell corrections must match the exact old
+   text at a unique grid position. Scholar can expand a merged column of
+   overlapping, bracketed pairs from the original values. It can also
+   remove trailing rows that duplicate consecutive prose and equations
+   already transcribed below the table. Both operations require screenshot
+   evidence and an independent check of the original and resulting grids.
+   Other structural edits, missing renders and incorrect reading order
    require review or a fresh extraction.
    For a paragraph or abstract flagged unreadable despite a full transcription,
    [proofread the text](../../python/fridica_scholar/p4/proofread-text.md)
@@ -304,6 +315,17 @@ text replaces that region's extraction, its method becomes `manual`, and
 the manifest records `fridica-scholar/human-corrected`. A correction with
 no placeholder left makes acceptance available again. Review notes stay
 private and never reach the provider, so a note cannot correct a region.
+
+For a table, select the flagged page and use **Correct unreadable cells**
+in the decision panel. Match each row and column to the original, including
+header rows in the count. Enter the printed value with signs and exponents.
+Select **Blank in the original** only for an intentionally empty cell.
+Leaving an input empty keeps the cell unresolved. Corrections preserve the
+other values, merged cells, headers and caption.
+
+Use **Leave open** and **Save draft** to keep partial corrections locally.
+Return to the paper to finish the remaining regions. **Accept and next**
+becomes available once all blocking issues are resolved.
 
 For automatic recovery of existing and newly reported partials, keep
 Zotero open and run this command instead. It permits the
@@ -655,6 +677,14 @@ for hit in result["results"]:
 - The server applies the grant and paper filters before ranking. Confirmed
   authorship, year, collection and tag rules follow the metadata API. An exact
   DOI, bibcode or arXiv match stays first.
+- Lexical search keeps strict matching for short keyword queries. For questions
+  with 3–24 distinct indexed words, it drops common English words and looks
+  for word variants using alphabetic English stem prefixes of at least four
+  letters. Numbers remain literal. A metadata record or evidence region must
+  match at least two distinct terms, or the sole remaining term. Matches in
+  different regions cannot satisfy this threshold together. Ranking rewards
+  coverage, terms that are rare among the eligible papers and metadata matches.
+  This uses the existing PostgreSQL text index without re-embedding.
 - Each paper gets one vote per list from full-text, article, evidence and
   optionally style retrieval. Reciprocal rank fusion uses the first 50 papers
   per list and sums `1 / (60 + rank)` with UUID tie breaks. Missing encoders,
@@ -703,6 +733,28 @@ appendices, merged cells, near duplicates and multiple layouts. Compare
 lexical, text and visual retrieval with reranking on and off on held-out
 paper families. Track Recall@10, nDCG@10, correct page and region, load
 time, p50/p95 latency, peak VRAM, pages per minute and bytes per paper.
+
+### Measure retrieval for known papers
+
+Use the account token `SCHOLAR_LIBRARY_TOKEN` and a matching indexed profile.
+Prepare a private JSON array with one expected DOI for each distinct query,
+for example `[{"query":"How does convection start?","doi":"10.1000/example"}]`.
+Verify that every target is available to the account before measuring.
+
+```sh
+python scripts/evaluate_retrieval.py cases.json --model "$ENCODER" \
+  --dimensions 1024 --device cuda:1 --reranker "$RERANKER"
+```
+
+The script reports ranks in input order, Recall@10, nDCG@10, median and p95
+search time. Add `--include-rankings` to save each query, elapsed time and
+all returned titles, DOIs, ranks and scores in the JSON output. The result
+arrays preserve API order, including an empty array when nothing matched.
+Omit `--reranker` for lexical and hybrid results alone.
+The optional reranker runs after the encoder closes and uses cached query
+vectors. Its timing excludes query encoding. All timings exclude model load.
+A fallback during model evaluation stops the run. Keep the cases and ranks
+private when they reveal library membership or research interests.
 
 ## Reproduce the checks
 

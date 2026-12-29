@@ -95,6 +95,39 @@ def _link(db, paper, link, people, profiles, owners, counts):
     counts["links"] += 1
 
 
+def _append_references(db, update, by_doi, approved, failed_citing):
+    """Extend one reviewed edition using only verified, directed edges."""
+    doi = update["doi"]
+    pid = by_doi.get(doi)
+    refs = set(update["citation_dois"])
+    if not pid or not refs or any((doi, ref) not in approved for ref in refs):
+        raise _Conflict("unreviewed_reference")
+    if pid in failed_citing:
+        raise _Conflict("failed_citation")
+    article = db.catalogue_article(doi)
+    if article["doi"] != doi:
+        raise _Conflict("stale_doi")
+    if refs.issubset(article["citation_dois"]):
+        return False
+    if article["revision"] != update["expected_revision"]:
+        raise _Conflict("changed_edition")
+    current = {c["cited"] for c in db.citations(pid) if c["citing"] == pid}
+    if any(by_doi.get(ref) not in current for ref in refs):
+        raise _Conflict("missing_citation")
+    journal = article["journal"]
+    payload = {key: article[key] for key in ("doi", "title", "year", "preprint_doi")}
+    db.curate_article({
+        **payload,
+        "journal": {k: v for k, v in journal.items() if k != "id"} if journal else None,
+        "author_orcids": [a["orcid"] for a in article["authors"]],
+        "citation_dois": sorted(refs.union(article["citation_dois"])),
+        "expected_revision": update["expected_revision"],
+        "evidence": "Append reviewed references corroborated by multiple providers. "
+                    "See directed citation evidence in the trusted workspace.",
+    })
+    return True
+
+
 def apply_plan(db, plan):
     """Count new writes and report skipped plan indices. A partial run can be replayed."""
     result = dict.fromkeys(
@@ -191,4 +224,13 @@ def apply_plan(db, plan):
                 result["articles"] += 1
         except (LibraryError, _Conflict) as error:
             skip("articles", index, error)
+    if "reference_appends" in plan:
+        result["reference_appends"] = 0
+        approved = {(e.get("citing_doi"), e.get("cited_doi")) for e in plan["citations"]}
+        for index, update in enumerate(plan["reference_appends"]):
+            try:
+                if _append_references(db, update, by_doi, approved, failed_citing):
+                    result["reference_appends"] += 1
+            except (LibraryError, _Conflict) as error:
+                skip("reference_appends", index, error)
     return result

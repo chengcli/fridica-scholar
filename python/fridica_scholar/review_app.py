@@ -25,21 +25,27 @@ def _allowed(case, choice, ignore=(), edit=None):
     if item["readonly"]:
         return False
     edit = edit or {}
+    tables = {
+        f["block"]: {cell["key"] for cell in f["cells"]} for f in item["flags"] if f.get("cells")
+    }
     if ignore or edit:
         # A reviewer may leave out or correct only what this review showed them.
         shown = {f["block"] or f"p{f['page']}" for f in item["flags"] if f["page"]}
         shown.update(f"p{f['page']}" for f in item["flags"] if f["page"])
         editable = {f["block"] for f in item["flags"] if f["text"] is not None}
+        cells = set().union(*tables.values())
         if (
             not item["ignorable"]
-            or choice not in ("approve", "retry", "accept")
+            or choice not in ("approve", "retry", "accept", "open")
             or len(set(ignore)) != len(ignore)
             or not shown.issuperset(ignore)
-            or not editable.issuperset(edit)
-            or any(region in ignore or region.split("b")[0] in ignore for region in edit)
+            or not (editable | cells).issuperset(edit)
+            or any(key.split(":")[0] in ignore or key.split("b")[0] in ignore for key in edit)
             or not all(
-                text.strip() and len(text) <= review_retry.MAX_TEXT and "\0" not in text
-                for text in edit.values()
+                (text.strip() or (key in cells and text == ""))
+                and len(text) <= review_retry.MAX_TEXT and "\0" not in text
+                and (key not in cells or "[unreadable]" not in text.lower())
+                for key, text in edit.items()
             )
         ):
             return False
@@ -50,6 +56,7 @@ def _allowed(case, choice, ignore=(), edit=None):
     if choice == "approve":
         left = {*ignore}
         read = {region for region, text in edit.items() if "[unreadable]" not in text.lower()}
+        read.update(block for block, keys in tables.items() if keys <= read)
         return item["acceptable"] and all(
             region in left or region.split("b")[0] in left or region in read
             for region in item["blockers"]
@@ -152,6 +159,8 @@ class App:
             self.auto
             and case.new_passes
             and item["decision"] == "open"
+            and not item["readonly"]
+            and not (item["edit"] or item["ignore"])
             and not _spent(self.folder, case)
         ):
             item.update(group="agent", reason="Waiting for another automated check.")
@@ -299,7 +308,10 @@ class App:
             if used >= review_retry.TRIES or (best and best[0] <= used):
                 continue
             decision = review_cases.state(self.folder, case)
-            if decision["decision"] != "open" or decision["readonly"]:
+            if (
+                decision["decision"] != "open" or decision["readonly"]
+                or decision["edit"] or decision["ignore"]
+            ):
                 continue
             # Papers nobody has tried yet go first.
             best = used, case, decision["version"]
@@ -343,6 +355,7 @@ class App:
                     "prose": True,
                     "margin": True,
                     "cover": True,
+                    "masthead": True,
                     "layout": True,
                     "grid_or_contour": True,
                     "proofread": True,
@@ -362,7 +375,7 @@ class App:
                     allow_provider=self.provider,
                     still_current=current,
                     recheck=automatic and case.new_passes in (
-                        ("layout",), ("grid_or_contour",), ("proofread",)
+                        ("layout",), ("grid_or_contour",), ("proofread",), ("masthead",)
                     ),
                     **changes,
                 )

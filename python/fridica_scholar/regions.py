@@ -1,5 +1,6 @@
 """Bounded publisher checks and shared removal of verified non-article regions."""
 
+import re
 from copy import deepcopy
 
 from .article import _require
@@ -74,6 +75,66 @@ def targets(doc):
             ):
                 selected.append(block["id"])
     return selected[:64]
+
+
+def masthead(doc, candidates):
+    """Propose matching side panels of a journal homepage strip for independent audit."""
+    if not candidates:
+        return {}
+    page = doc["pages"][0]
+    blocks = page["blocks"]
+    title = min(
+        (b["bbox_pt"][1] for b in blocks if b["content"].get("role") == "title"),
+        default=0,
+    )
+    headers = [
+        b for b in blocks
+        if b["content"].get("role") == "header"
+        and b["bbox_pt"][3] <= min(title, page["height_pt"] * 0.22)
+    ]
+    links = []
+    for header in headers:
+        match = re.fullmatch(
+            r"journal homepage\s*:\s*(?:https?://)?(?:www\.)?([a-z]+)\.\w+/\S+",
+            header["content"]["text"].strip(), re.IGNORECASE,
+        )
+        if match and not header["issues"]:
+            links.append((header["bbox_pt"], match[1].casefold()))
+    if len(links) != 1:
+        return {}
+    (left, top, right, bottom), publisher = links[0]
+    # The center of the strip gives an independent spelling of the journal name.
+    names = set()
+    for header in headers:
+        x, y, end, base = header["bbox_pt"]
+        if not header["issues"] and left <= x < (left + right) / 2 < end <= right and base <= top:
+            names.add((header["content"]["text"].strip().casefold(), y))
+
+    edits = {}
+    for block in headers:
+        if block["id"] not in candidates:
+            continue
+        x, y, end, base = block["bbox_pt"]
+        if not (
+            end - x <= page["width_pt"] * 0.25
+            and base - y <= page["height_pt"] * 0.16
+            and y <= top and base >= bottom
+        ):
+            continue
+        text = block["content"]["text"].strip().casefold()
+        name, _, detail = text.partition("\n")
+        if end <= left and text == publisher:
+            reason = "Isolated logo matches the publisher in the journal homepage URL."
+        elif (
+            x >= right and name
+            and re.fullmatch(r"[a-z\s&-]*", detail.replace("[unreadable]", ""))
+            and any(name == journal and y <= start for journal, start in names)
+        ):
+            reason = "Cover thumbnail repeats the journal name beside its homepage."
+        else:
+            continue
+        edits[block["id"]] = {"outside_article": reason}
+    return edits
 
 
 def retry_key(doc):

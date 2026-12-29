@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for newly indexed Scholar imports every five minutes
+
+[Timer]
+OnActiveSec=30s
+OnUnitInactiveSec=5min
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target

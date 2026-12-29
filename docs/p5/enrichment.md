@@ -3,7 +3,8 @@
 Use the Python distribution of `fridica-scholar` with a trusted curator
 credential. This command can create profiles, confirm author positions,
 record directed references and publish verified facts to the shared
-catalogue. It skips editions already published. Use the
+catalogue. For published editions it can append newly verified references
+after review. Use the
 [correction workflow](corrections.md) for existing decisions.
 
 ## Preview the evidence
@@ -39,6 +40,11 @@ sections before approving publication.
 - **citations** includes only directed references between verified
   editions in this inventory, corroborated by two or more providers.
   Coverage depends on deposited references.
+- **reference_appends** groups new citations by previously published edition.
+  Review the target DOIs and expected revision alongside the citation evidence.
+  Apply checks the directed links again and preserves every existing reference,
+  author, journal and edition field. A changed revision blocks new writes.
+  References already in the trusted graph are excluded from new proposals.
 - **held and provider_errors** explain unresolved decisions and missing
   responses. A hold on a person or journal can coexist with verified
   edition metadata. Source names without sufficient evidence retain

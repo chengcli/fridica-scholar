@@ -56,3 +56,21 @@ class EnrichmentServiceTests(ServiceFixture):
                 repeat = preview(db, root)
                 for field in ("people", "links", "citations", "articles"):
                     self.assertEqual(repeat[field], 0)
+
+                # Newly corroborated reverse edge on an already curated edition.
+                prior = db.catalogue_article(second["doi"])
+                b["crossref"]["reference"] = [{"DOI": first["doi"]}]
+                b["openalex"]["referenced_works"] = [a["openalex"]["id"]]
+                update = preview(db, root)
+                self.assertEqual(update["articles"], 0)
+                self.assertEqual(update["reference_appends"], 1)
+                report = apply_reviewed(db, root, update["sha256"])
+                self.assertEqual(report["conflicts"], [])
+                self.assertEqual(report["citations"], 1)
+                self.assertEqual(report["reference_appends"], 1)
+                self.assertEqual(
+                    db.catalogue_article(second["doi"]),
+                    {**prior, "revision": prior["revision"] + 1, "citation_dois": [first["doi"]]},
+                )
+                self.assertFalse(any(apply_reviewed(db, root, update["sha256"]).values()))
+                self.assertEqual(preview(db, root)["reference_appends"], 0)

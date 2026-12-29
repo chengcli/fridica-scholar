@@ -23,6 +23,10 @@ page orientation.
   If the order actually needs changing, leave the block unresolved.
 - Separate equation rows. Check each bar, sign, index, exponent, unit and
   printed label against both the text and LaTeX. Keep printed errors.
+  For inline math align every disputed glyph with its neighbors at 600 DPI.
+  Compare baseline height, stroke direction and repeated symbols in the
+  same font. Check the subscript or superscript separately from the base.
+  A derivation can suggest a reading but cannot verify a missing mark.
 - Inspect each figure panel, axis, legend and scale. Check tables by row
   and column, including headers, merged cells, blanks and significant zeros.
   Check side-by-side groups independently against the printed baselines.
@@ -46,9 +50,34 @@ literal [unreadable] with [damaged reference] and preserve every other
 character exactly. Never apply this exception to an in-text citation,
 footnote, caption or scientific content.
 
+For a table flag, compare printed row baselines with the grid in document.json.
+When the structure is correct and a few cells need correction, prefer a
+compact content_json object of the form
+{"corrections":[{"row":3,"column":2,"before":"1.8","after":"1.6"}]}.
+Use existing one-based cell coordinates, including the anchor for a merged
+cell. Copy before exactly (null for a missing cell). Give after as a string.
+Report every change once, including both ends of any move. The rest of
+the table is preserved automatically. Submit only after checking the full
+grid.
+
+Two structural errors have dedicated corrections. Use one only after
+inspecting the printed grid and explaining the evidence in the repair.
+* When rows after the printed table duplicate the following paragraphs
+  and equations already transcribed on this page, use {"trim_after_row":N}
+  with the last genuine grid row including headers. Verify the bottom rule,
+  count the printed rows and check every retained value. Preserve gaps in
+  printed case numbering. Never trim a continuation, note or unique value.
+* When braces in the leading column visibly join successive pairs of numbers
+  to individual rows, use {"paired_column":1}. This expands each merged
+  numeric list A,B,C,D into the pairs A,B and B,C and C,D, in printed order.
+  Check every brace, sign and baseline. A merged label alone is insufficient.
+
+For other structural errors or unreadable cells, omit the table.
+For other repairs use the full content object.
+
 Return manifest_sha256 computed from the exact bytes of document.json and
 a repairs array. Each listed ID may have at most one repair. Supply its
-block_id, complete replacement content encoded as a JSON string in
+block_id, complete replacement content or table corrections encoded as a JSON string in
 content_json, and evidence specifying the page, crop coordinates and visible detail
 that supports the decision. Preserve kind, role, table grid and all legible
 content. Repeat unchanged content only after verifying it in full.

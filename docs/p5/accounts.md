@@ -346,3 +346,48 @@ helper refuses active grants, private memberships and live leases. It
 deletes the selected parses, receipts, pages and generations. Other scopes,
 catalogue identities and the private removal history remain. Apply the
 same retention decisions to stored backups and restores.
+
+### Keep an adopted trusted library in sync
+
+For an ongoing trusted import, the optional owner-operated timer copies new
+completed indexes to the catalogue. Enable it only when **all future audited
+imports in that manager library are authorized for sharing**. Private clients
+already use the account API directly. Keep mixed ownership, restricted files
+or a library requiring individual approval on the reviewed manifest workflow.
+
+Use the same owner connection as the initial transfer. First rehearse against
+the existing account assignment. The script rolls back unless explicitly
+given `apply=true`.
+
+```sh
+psql -Xqw -v account_id="$ACCOUNT_ID" -v manager=zotero \
+  -v external_library="$EXTERNAL_LIBRARY" -v apply=false \
+  -f docs/p5/sync_catalogue.psql
+```
+
+The script locks the assignment, checks the attachment, source metadata,
+DOI, grants, reservations, completeness and configured profile, and calls
+the checked batch transfer in copy mode. A missing private source and its
+index commit together. A removed item, changed source or competing index
+stays untouched. The script copies at most ten articles per run. Already
+shared DOIs are skipped. The trusted originals stay available.
+
+To schedule the check on a systemd user host, install the four SQL helpers
+(`adopt_library.sql`, `adopt_parse.sql`, `adopt_batch.sql`, `sync_catalogue.sql`)
+and `sync_catalogue.psql` under
+`~/.local/share/fridica-scholar/p4/catalogue-sync/`. Use a private
+`config/catalogue-sync.env` in the same p4 directory with `ACCOUNT_ID`,
+`MANAGER`, `EXTERNAL_LIBRARY` and libpq connection settings such as
+`PGSERVICE` and `PGPASSFILE`. Protect these files and the SQL directory from
+other users. Install both `deploy/worker/fridica-scholar-catalogue-sync.*`
+units in `~/.config/systemd/user/` and start the timer.
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now fridica-scholar-catalogue-sync.timer
+journalctl --user -u fridica-scholar-catalogue-sync.service
+```
+
+Investigate recurring `conflict`, `ambiguous`, `invalid` or `deferred`
+outcomes before changing an assignment. Disable the timer before an
+ownership change or finalizing a legacy transfer.

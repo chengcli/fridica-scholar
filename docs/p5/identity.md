@@ -202,5 +202,6 @@ after reimporting a source or restoring a backup.
 | P5.3 · Correct mistakes | Preview merges and splits with every affected paper, position and decision. Require curator evidence, preserve old UUIDs as traceable redirects for merges, and support reversal. Keep the original source entries and decision history. | Split two namesakes and reverse a mistaken merge. Restore every prior assignment and citation, reject stale decisions and never reuse a UUID. |
 | P5.4 · Verify database integrity | Compare assignments, unresolved positions and evidence across sync, migration and restore. | Each entry retains its UUID, position, contributor data and any verified person link after restore. |
 
-[Provider searches, article inspection and client views](../p6/README.md#delivery-order)
-belong to P6. New evidence can inform a later curation decision.
+The [research history plan](../p6/README.md#delivery-order) assigns provider
+searches to P6 and article inspection and client views to P7. New evidence
+can inform a later curation decision.

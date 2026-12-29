@@ -54,7 +54,7 @@ def preview(db, workspace, **options):
         "sha256": digest,
         **{
             k: len(plan[k])
-            for k in ("people", "links", "citations", "articles", "held")
+            for k in ("people", "links", "citations", "articles", "reference_appends", "held")
         },
         "journals": len(
             {row["journal"]["issn_l"] for row in plan["articles"] if row["journal"]}

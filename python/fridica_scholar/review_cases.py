@@ -4,7 +4,7 @@ import hashlib
 import json
 import os
 from dataclasses import dataclass, field
-from itertools import groupby
+from itertools import groupby, islice
 from operator import itemgetter
 from pathlib import Path
 
@@ -24,7 +24,8 @@ def record(folder, key):
             "ignore": [],
             "edit": {},
         }
-    data = json.loads(article._read(path, 16384), object_pairs_hook=article._object)
+    # Escaping non-ASCII symbols when saving a decision can triple its UTF-8 size.
+    data = json.loads(article._read(path, 32768), object_pairs_hook=article._object)
     if (
         data["format"] != FORMAT
         or data["id"] != key
@@ -351,16 +352,38 @@ def _present(item, doc, manifest, reason):
         if len(_blocked) >= 4096:
             _blocked.clear()
         blockers = review_retry.blocking(doc)
-        _blocked[manifest] = blockers, review_retry.acceptable(doc, blockers)
+        acceptable = review_retry.acceptable(doc, blockers)
+        if not acceptable:
+            # A document consisting solely of a table cannot be accepted by
+            # omitting the table. Probe its structure with the missing cells filled.
+            probe = {
+                key: "" for page in doc["pages"] for b in page["blocks"]
+                for key, _ in islice(review_retry.missing_cells(b), 65)
+            }
+            acceptable = bool(probe) and review_retry.acceptable(doc, edit=probe)
+        _blocked[manifest] = blockers, acceptable
     blockers, acceptable = _blocked[manifest]
-    # Offer the whole text of a flagged region, so a correction replaces all of it.
+    # Offer only missing cells for tables. Other corrections replace a whole field.
     # An equation the parser left unreadable can be corrected from its LaTeX; a figure
     # the parser could not read is offered as its labels, one line per label.
     texts = {}
+    flags = {flag["block"]: flag for flag in item["flags"]}
     for page in doc["pages"]:
         for block in page["blocks"]:
+            if block["id"] not in flags:
+                continue
             content = block["content"]
             kind = content["kind"]
+            if kind == "table":
+                cells = [
+                    {"key": key, "row": cell["row"], "column": cell["column"], "text": cell["text"]}
+                    for key, cell in islice(review_retry.missing_cells(block), 65)
+                ]
+                if len(cells) > 64:
+                    flags[block["id"]]["guidance"] = "More than 64 unreadable cells. Request a new extraction."
+                elif cells:
+                    flags[block["id"]]["cells"] = sorted(cells, key=itemgetter("row", "column"))
+                continue
             if kind == "figure":
                 labels = content.get("labels") or []
                 if any("[unreadable]" in label.lower() for label in labels):
