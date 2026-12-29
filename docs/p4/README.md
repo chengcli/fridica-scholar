@@ -179,8 +179,14 @@ assessment and sometimes a second audit. All use the same provider permission.
    captions, and can isolate individual panels or rows. A box can change
    only for a geometry flag. The auditor gets fresh screenshots at the
    proposed location on the same page.
-   Reading order, continuation links, table structure and page images stay
-   fixed. Missing renders, page-only failures and incorrect reading order
+   For equations, inline mathematics and tables, detail crops target 600 DPI
+   within the 3,600-pixel limit. Cell corrections must match the exact old
+   text at a unique grid position. Scholar can expand a merged column of
+   overlapping, bracketed pairs from the original values. It can also
+   remove trailing rows that duplicate consecutive prose and equations
+   already transcribed below the table. Both operations require screenshot
+   evidence and an independent check of the original and resulting grids.
+   Other structural edits, missing renders and incorrect reading order
    require review or a fresh extraction.
    For a paragraph or abstract flagged unreadable despite a full transcription,
    [proofread the text](../../python/fridica_scholar/p4/proofread-text.md)
@@ -703,6 +709,25 @@ appendices, merged cells, near duplicates and multiple layouts. Compare
 lexical, text and visual retrieval with reranking on and off on held-out
 paper families. Track Recall@10, nDCG@10, correct page and region, load
 time, p50/p95 latency, peak VRAM, pages per minute and bytes per paper.
+
+### Measure retrieval for known papers
+
+Use the account token `SCHOLAR_LIBRARY_TOKEN` and a matching indexed profile.
+Prepare a private JSON array with one expected DOI for each distinct query,
+for example `[{"query":"How does convection start?","doi":"10.1000/example"}]`.
+Verify that every target is available to the account before measuring.
+
+```sh
+python scripts/evaluate_retrieval.py cases.json --model "$ENCODER" \
+  --dimensions 1024 --device cuda:1 --reranker "$RERANKER"
+```
+
+The script reports ranks in input order, Recall@10, nDCG@10, median and p95
+search time. Omit `--reranker` for lexical and hybrid results alone.
+The optional reranker runs after the encoder closes and uses cached query
+vectors. Its timing excludes query encoding. All timings exclude model load.
+A fallback during model evaluation stops the run. Keep the cases and ranks
+private when they reveal library membership or research interests.
 
 ## Reproduce the checks
 

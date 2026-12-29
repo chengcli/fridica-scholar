@@ -127,6 +127,9 @@ HTML and file paths out of the dashboard feed.
 | P4.3 · Embed | Embed only articles whose [paper UUID maps to a published or arXiv DOI](p4/storage.md#resolve-an-article-uuid-to-its-doi). Preserve visual and writing style, individual evidence and whole-article vectors with local text and vision-language encoders. | No silent truncation. A model change or newly synced DOI reuses the accepted parse. Measure GPU memory, throughput and storage. |
 | P4.4 · Retrieve | Combine exact identifiers, lexical search and vector retrieval. Optionally rerank evidence with a local vision-language model. | Measure Recall@10, nDCG@10, evidence locations and latency. Preserve exact IDs and lexical fallback. |
 
+Use the [known-paper evaluation](p4/README.md#measure-retrieval-for-known-papers)
+to compare lexical, hybrid and reranked results on the same queries. Check
+table and equation accuracy separately against the source pages.
 Start the pilot with authorized synthetic and openly licensed material.
 Enable private papers only after content grants, cancellation, deletion
 and backup recovery have passed their checks.
@@ -144,7 +147,9 @@ The [catalogue identities](p5/catalogue.md#catalogue-identities)
 extend curation to DOI-bearing editions and journals.
 Operators can [review and apply enrichment plans](p5/enrichment.md)
 for the trusted collection and [transfer verified indexes in batches](p5/accounts.md#transfer-indexes-in-batches)
-to private accounts. Recheck held claims when new evidence arrives.
+to private accounts. For an assigned trusted library, operators can
+[schedule copy-only catch-up](p5/accounts.md#keep-an-adopted-trusted-library-in-sync)
+for newly completed indexes. Recheck held claims when new evidence arrives.
 
 | Phase | Deliverable |
 | --- | --- |

@@ -30,7 +30,8 @@ def _render():
             box = pymupdf.Rect(section["bbox_pt"])
             # Include ink outside tight text boxes and reserve room above and
             # below for captions, neighboring equations and table notes.
-            for label, pad, zoom in (("detail", 6, 5), ("context", 108, 2)):
+            zoom_detail = 600 / 72 if section.get("technical") else 5
+            for label, pad, zoom in (("detail", 6, zoom_detail), ("context", 108, 2)):
                 clip = (box + (-pad, -pad, pad, pad)) & bounds
                 scale = min(zoom, 3600 / max(clip.width, clip.height))
                 image = page.get_pixmap(
@@ -77,7 +78,7 @@ def _run(script, work, cancel):
                 child.kill()
 
 
-def capture(root, doc, targets, stage, *, cancel=None):
+def capture(root, doc, targets, stage, *, cancel=None, technical=()):
     """Stage detail and context PNGs with their locations on displayed PDF pages."""
     from .article import _MAX_FILE, _read, _require
 
@@ -97,6 +98,10 @@ def capture(root, doc, targets, stage, *, cancel=None):
                     "page_size_pt": [page["width_pt"], page["height_pt"]],
                     "bbox_pt": block["bbox_pt"],
                     "kind": block["content"]["kind"],
+                    "technical": (
+                        ident in technical or "math" in block.get("issues", ())
+                        or block["content"]["kind"] in ("equation", "table")
+                    ),
                     "role": block["content"].get("role"),
                 }
             )

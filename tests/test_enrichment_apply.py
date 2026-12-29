@@ -77,6 +77,38 @@ class ApplyTests(unittest.TestCase):
         self.db.citations.return_value = [EDGE]
         self.assertEqual(apply_plan(self.db, self.plan)["articles"], 1)
 
+    def test_append_preserves_other_references_and_requires_current_review(self):
+        doi, ref = ARTICLE["doi"], "10.1000/q"
+        edge = dict(EDGE, citing_doi=doi, cited_doi=ref)
+        update = {"doi": doi, "expected_revision": 2, "citation_dois": [ref]}
+        self.plan.update(
+            people=[], links=[], articles=[], citations=[edge], reference_appends=[update]
+        )
+        self.db.paper.side_effect = lambda pid: {"doi": self.plan["inventory"][pid]}
+        self.db.citations.return_value = [edge]
+        self.db.catalogue_article.side_effect = None
+        self.db.catalogue_article.return_value = {
+            "doi": doi, "revision": 3, "title": "Reviewed", "year": 2010,
+            "authors": [], "journal": None, "preprint_doi": None,
+            "citation_dois": ["10.1000/old"],
+        }
+        result = apply_plan(self.db, self.plan)
+        self.assertEqual(result["conflicts"][0]["reason"], "changed_edition")
+        update["expected_revision"] = 3
+        self.db.citations.side_effect = [[edge], []]
+        result = apply_plan(self.db, self.plan)
+        self.assertEqual(result["conflicts"][0]["reason"], "missing_citation")
+        self.db.citations.side_effect = None
+        update["citation_dois"].append("10.1000/unapproved")
+        result = apply_plan(self.db, self.plan)
+        self.assertEqual(result["conflicts"][0]["reason"], "unreviewed_reference")
+        self.db.curate_article.assert_not_called()
+        update["citation_dois"].pop()
+        self.assertEqual(apply_plan(self.db, self.plan)["reference_appends"], 1)
+        payload = self.db.curate_article.call_args.args[0]
+        self.assertEqual(payload["citation_dois"], ["10.1000/old", ref])
+        self.assertEqual(payload["title"], "Reviewed")
+
     def test_new_profile_suggestion_and_directed_citation(self):
         self.db.citations.return_value = [{"citing": "q", "cited": "p"}]
         self.db.paper.side_effect = [

@@ -263,9 +263,24 @@ def build_plan(papers, sources, authors, citations, catalogue=()):
         if j:
             for code in j["issns"]:
                 owners[code].add(j["issn_l"])
-    published = {a["doi"] for a in catalogue}
+    published = {a["doi"]: a for a in catalogue}
+    plan["reference_appends"] = []
     for doi, rows in records.items():
         if doi in published:
+            article = published[doi]
+            # Only newly proposed edges. Do not restore a previously removed
+            # catalogue reference merely because the trusted graph retains it.
+            missing = sorted(
+                ref for ref in references[doi]
+                if (works[doi]["id"], works[ref]["id"]) not in edges
+                and ref not in article["citation_dois"]
+            )
+            if missing:
+                plan["reference_appends"].append({
+                    "doi": doi,
+                    "expected_revision": article["revision"],
+                    "citation_dois": missing,
+                })
             continue
         primary = "crossref" if "crossref" in rows else "openalex"
         meta = rows[primary]

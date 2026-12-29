@@ -8,7 +8,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import article, prose, regions, uncertainty
+from . import article, prose, regions, table_repair, uncertainty
 from .article import (
     _MAX_BYTES,
     _MAX_FILE,
@@ -107,6 +107,7 @@ def _pass(job, doc, data, prompt, context, timeout, cancel):
             stage(name, _resource(name))
         needs_crops = prompt in (*_SCREENSHOT_PASSES, _UNDERSTAND, prose.PROMPT, regions.PROMPT)
         crops = context if needs_crops else []
+        technical = set()
         if audit:
             # A displaced box can point at an entirely different line. Give
             # the auditor a fresh render at each proposed location.
@@ -118,10 +119,24 @@ def _pass(job, doc, data, prompt, context, timeout, cancel):
                 or "restoration" in change
                 or "outside_article" in change
             ]
+            # Include technical checks even if an earlier layer proposed the
+            # edit or left the grid unchanged. Preserve the existing crop budget.
+            for page in doc["pages"]:
+                for block in page["blocks"]:
+                    ident = block["id"]
+                    change = context.get(ident, {})
+                    flags = change.get("original_issues", block["issues"])
+                    kind = block["content"]["kind"]
+                    if page["raster"] and (
+                        {"table", "math"} & set(flags) or (change and kind in ("table", "equation"))
+                    ):
+                        technical.add(ident)
+                        if len(crops) < 16 and ident not in crops:
+                            crops.append(ident)
         if crops:
             from . import sections
 
-            sections.capture(root, doc, crops, stage, cancel=cancel)
+            sections.capture(root, doc, crops, stage, cancel=cancel, technical=technical)
             if prompt == regions.PROMPT:
                 # Only the local renderer needs the PDF for this small classification.
                 pdf_path = root / "input.pdf"
@@ -326,6 +341,13 @@ def _propose(doc, repairs, targets, *, screenshots=False, restore=False, proofre
                 block.update(content=content, attributes=attributes, issues=[], method="mixed")
                 continue
             content = json.loads(edit["content_json"], object_pairs_hook=article._object)
+            operation = None
+            if screenshots and isinstance(content, dict) and "table" in block["issues"]:
+                if set(content) == {"corrections"}:
+                    content = table_repair.correct_cells(block, content["corrections"])
+                elif set(content) in ({"trim_after_row"}, {"paired_column"}):
+                    operation = content
+                    content = table_repair.rebuild(page, ident, old, operation)
             _require(
                 isinstance(content, dict)
                 and content.get("kind") == old["kind"]
@@ -347,6 +369,10 @@ def _propose(doc, repairs, targets, *, screenshots=False, restore=False, proofre
                 # inspect independent repairs elsewhere in the article.
                 continue
             changes[ident] = {"original": old, "evidence": edit["evidence"]}
+            if operation:
+                changes[ident]["table_operation"] = operation
+            if "math" in block["issues"] and not screenshots:
+                changes[ident]["original_issues"] = block["issues"]
             if proofread:
                 prose.check_proofread(block, content)
                 changes[ident]["proofread"] = True
@@ -374,6 +400,11 @@ def _propose(doc, repairs, targets, *, screenshots=False, restore=False, proofre
         article._blocks(page, previous)
         for block in page["blocks"]:
             if change := changes.get(block["id"]):
+                if operation := change.get("table_operation"):
+                    # Recheck against the final page, including other proposed edits.
+                    expected = table_repair.rebuild(page, block["id"], change["original"], operation)
+                    _require(expected == block["content"], "Invalid table operation")
+                    continue
                 _require(
                     _preserves_content(
                         change["original"], block["content"],

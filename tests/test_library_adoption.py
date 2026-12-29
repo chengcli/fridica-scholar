@@ -197,6 +197,69 @@ class LibraryAdoptionTests(ServiceFixture):
         )
         return row
 
+    def sync(self, account, limit=10, *, rollback=False, **options):
+        definitions = "".join(
+            (ROOT / "docs/p5" / f"{name}.sql").read_text()
+            for name in ("adopt_library", "adopt_parse", "adopt_batch", "sync_catalogue")
+        )
+        return self.sql(
+            "BEGIN;\n" + definitions
+            + "\nSELECT outcome FROM pg_temp.scholar_sync_catalogue("
+            ":'account_id', 'zotero', 'users/42', :'limit');\n"
+            + ("ROLLBACK;" if rollback else "COMMIT;"),
+            account_id=account["id"],
+            limit=limit,
+            **options,
+        ).splitlines()
+
+    def test_sync_attaches_new_sources_and_skips_incomplete_indexes_atomically(self):
+        alice, bob = self.accounts
+        with self.server(accounts=self.accounts) as url:
+            first = Library(url, self.curator).import_paper(record("ABC12345", "one"))
+        self.adopt(alice["id"])
+        with self.server(accounts=self.accounts) as url:
+            second = Library(url, self.curator).import_paper(
+                record("DEF12345", "two", doi="10.1234/moon")
+            )
+        self.fixture_parse("ABC12345", first["id"], "10.1234/planet")
+        self.fixture_parse("DEF12345", second["id"], "10.1234/moon")
+        self.sync(bob, error="No verified adoption")
+        self.sync(alice, 0, error="Choose a copy limit")
+        self.assertEqual(self.sync(alice, 1, rollback=True), ["copied"])
+        self.assertEqual(self.sql("SELECT count(*) FROM scholar_parses;"), "2")
+        self.sql("UPDATE scholar_generations SET ready=false,lease=gen_random_uuid();")
+        self.assertEqual(self.sync(alice), ["deferred", "deferred"])
+        self.assertEqual(self.sql("SELECT count(*) FROM scholar_sources;"), "1")
+        self.sql("UPDATE scholar_generations SET ready=true,lease=NULL;")
+        self.assertEqual(self.sync(alice, 1), ["copied"])
+        self.assertEqual(self.sync(alice), ["copied"])
+        self.assertEqual(self.sync(alice), [])
+        self.assertEqual(self.sql("SELECT count(*) FROM scholar_sources;"), "2")
+        self.assertEqual(self.sql("SELECT count(*) FROM scholar_parses;"), "4")
+        self.assertEqual(self.sql("SELECT count(*) FROM scholar_vectors;"), "4")
+        self.assertEqual(self.sql("SELECT count(*) FROM scholar_parse_receipts;"), "2")
+        self.assertEqual(
+            self.sql("SELECT count(*) FROM scholar_source_names n "
+                     "JOIN scholar_byline_entries b ON b.id=n.id;"), "4"
+        )
+
+    def test_sync_does_not_resurrect_or_override_private_choices(self):
+        alice = self.accounts[0]
+        with self.server(accounts=self.accounts) as url:
+            first = Library(url, self.curator).import_paper(record("ABC12345", "one"))
+        self.adopt(alice["id"])
+        self.fixture_parse("ABC12345", first["id"], "10.1234/planet")
+        self.sql("UPDATE scholar_sources SET detached_at=now();")
+        self.assertEqual(self.sync(alice), ["conflict"])
+        self.sql("UPDATE scholar_sources SET detached_at=NULL; "
+                 "UPDATE scholar_library_items SET removed_at=now();")
+        self.assertEqual(self.sync(alice), ["invalid"])
+        self.sql("UPDATE scholar_library_items SET removed_at=NULL; "
+                 "INSERT INTO scholar_content_grants(library_id,article_id,reuse_scope) "
+                 "SELECT library_id,article_id,library_id FROM scholar_library_items;")
+        self.assertEqual(self.sync(alice), ["conflict"])
+        self.assertEqual(self.sql("SELECT count(*) FROM scholar_parses;"), "1")
+
     def test_copy_catchup_and_finalize_verified_parses(self):
         alice, bob = self.accounts
         with self.server(accounts=self.accounts) as url:

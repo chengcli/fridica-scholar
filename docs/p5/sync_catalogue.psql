@@ -1,0 +1,19 @@
+\set ON_ERROR_STOP on
+\if :{?apply}
+\else
+\set apply false
+\endif
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '120s';
+\ir adopt_library.sql
+\ir adopt_parse.sql
+\ir adopt_batch.sql
+\ir sync_catalogue.sql
+SELECT outcome,count(*) FROM pg_temp.scholar_sync_catalogue(
+    :'account_id', :'manager', :'external_library') GROUP BY outcome ORDER BY outcome;
+\if :apply
+COMMIT;
+\else
+ROLLBACK;
+\endif
