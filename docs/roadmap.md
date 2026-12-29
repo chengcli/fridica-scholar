@@ -130,6 +130,7 @@ HTML and file paths out of the dashboard feed.
 Use the [known-paper evaluation](p4/README.md#measure-retrieval-for-known-papers)
 to compare lexical, hybrid and reranked results on the same queries. Check
 table and equation accuracy separately against the source pages.
+See [P8](#p8--speed-up-search-and-reranking) for the performance plan.
 Start the pilot with authorized synthetic and openly licensed material.
 Enable private papers only after content grants, cancellation, deletion
 and backup recovery have passed their checks.
@@ -164,21 +165,55 @@ Correct a mistaken assignment and restore the database. Verify each UUID,
 ORCID, unresolved entry, citation and decision against its source. An
 unresolved name is a valid outcome.
 
-### P6 · Trace how a research direction evolved
+### P6 · Build and expand a research history
 
 The [research history guide](p6/README.md) describes how Scholar uses
-curated records. **P6.0 already works in this checkout.** The remaining
-analysis and client work follows the P5 curation milestones.
+curated records. **P6.0 already works in this checkout.** P6.1 extends
+the local history with searches for missing works and references.
 
 | Phase | Deliverable |
 | --- | --- |
 | P6.0 · Local history | Read confirmed papers, dates, source topics, saved citations and adjacent works through Rust, HTTP and Python. |
 | P6.1 · Expand coverage | Resume bounded searches for older works and missing references. Keep provider observations separate from verified records. |
-| P6.2 · Interpret changes | Propose foundations, branches and convergence. Store supporting evidence, limitations and review decisions. |
-| P6.3 · Inspect evidence | Retrieve authorized P4 passages, figures, equations and tables on demand. |
-| P6.4 · Clients and rollout | Add Zotero navigation and read-only MCP tools. Verify that saved analyses survive recovery. |
 
-**Acceptance test.** For a curated author history, follow each narrative
-claim back to its supporting papers, identify a deliberately omitted
-reference and explain why it was suggested. Label uncertain interpretations
-and missing coverage. A byline alone must never create a career event.
+**Acceptance test.** Interrupt and resume a search. Identify a deliberately
+omitted reference, show which papers cited it and verify that importing it
+resolves the reference to a single paper UUID.
+
+### P7 · Interpret and share a research history
+
+Use the history assembled in P6 to [explain changes in research direction](p6/README.md#p70--explain-and-review-a-transition).
+
+| Phase | Deliverable |
+| --- | --- |
+| P7.0 · Interpret changes | Propose foundations, branches and convergence. Store supporting evidence, limitations and review decisions. |
+| P7.1 · Inspect evidence | Retrieve authorized P4 passages, figures, equations and tables on demand. |
+| P7.2 · Clients and rollout | Add Zotero navigation and read-only MCP tools. Verify that saved analyses survive recovery. |
+
+**Acceptance test.** Trace each claim to its supporting papers in both
+clients. Label uncertain interpretations and missing coverage. Verify that
+private evidence stays restricted after a restore. A byline alone must
+never create a career event.
+
+### P8 · Speed up search and reranking
+
+**Planned.** Target a median response time under **5 seconds for hybrid
+search** and under **10 seconds for search with multimodal reranking**.
+Measure both from query submission to ranked results with models loaded,
+including query encoding. Report p95 latency and cold starts separately.
+
+| Phase | Deliverable |
+| --- | --- |
+| P8.0 · Profile | Time query encoding, database retrieval, evidence transfer, image decoding and cropping, and GPU inference separately. Record candidate and region counts per query. |
+| P8.1 · Batch inference | Score regions from multiple papers in one GPU batch. Bound batches by available memory and verify that scores map back to the correct papers and regions. |
+| P8.2 · Reuse pages | Fetch evidence with bounded concurrency. Decode each page once per query and reuse it for all crops within the same authorized document revision. |
+| P8.3 · Select the reranker | Use text-only reranking for textual queries and multimodal reranking for queries that need visual evidence. Keep an explicit choice of mode. |
+| P8.4 · Use both GPUs | Distribute independent batches across two GPUs when available. Compare latency and throughput against the single-GPU path. |
+| P8.5 · Rerank selectively | In automatic mode, rerank only when the hybrid ranking is uncertain. Calibrate the decision on held-out queries and record when and why reranking ran. |
+
+**Acceptance test.** Repeat the [known-paper benchmark](p4/README.md#measure-retrieval-for-known-papers)
+after each change with the same catalogue snapshot, queries and hardware.
+Compare full rankings, top-1 and top-3 hit rates, Recall@10, nDCG@10 and
+correct page and region matches for textual and visual queries separately.
+Verify that exact DOI matches and library permissions are preserved. Count
+the multimodal target only on queries that actually ran the multimodal model.
