@@ -1664,7 +1664,9 @@ json.dump({{"is_error": False, "structured_output": reply}}, sys.stdout)
         block = self.blocks[5]
         block["issues"] = ["table"]
         cell = block["content"]["cells"][8]
-        correction = dict(row=cell["row"], column=cell["column"], before="0.85", after="0.65")
+        correction = {
+            "row": cell["row"], "column": cell["column"], "before": "0.85", "after": "0.65",
+        }
         cell["text"] = "0.85"
         self.save("partial")
 
@@ -1697,17 +1699,20 @@ json.dump({{"is_error": False, "structured_output": reply}}, sys.stdout)
         paragraph = self.blocks[6]["content"]
         paragraph["text"] = "The cloud fraction is measured for each latitude band. " * 4
         table["rows"] = 5
-        table["cells"].append(dict(row=5, column=1, column_span=3, role="data",
-                                   text=paragraph["text"]))
+        table["cells"].append({
+            "row": 5, "column": 1, "column_span": 3, "role": "data", "text": paragraph["text"],
+        })
         self.save("partial")
         edit = dict(self.repair(5), content_json='{"trim_after_row":4}', bbox_pt=None)
         with self.assertRaises(ArticleError):
             layers._propose(self.doc, [edit], ["p1b6"])
         with patch.dict(paragraph, text="Unrelated text"), self.assertRaises(ArticleError):
             layers._propose(self.doc, [edit], ["p1b6"], screenshots=True)
-        with patch.dict(table["cells"][-1], text=paragraph["text"] + " −1"):
-            with self.assertRaises(ArticleError):
-                layers._propose(self.doc, [edit], ["p1b6"], screenshots=True)
+        with (
+            patch.dict(table["cells"][-1], text=paragraph["text"] + " −1"),
+            self.assertRaises(ArticleError),
+        ):
+            layers._propose(self.doc, [edit], ["p1b6"], screenshots=True)
         self.repairs["recover-sections.md"] = [edit]
         self.audit.update(
             verdict="review", findings=[{"page": 1, "block_id": "p1b6", "issue": "table"}]
