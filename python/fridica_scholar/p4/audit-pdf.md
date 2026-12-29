@@ -19,6 +19,10 @@ evidence. Check the page location and edges of each corrected box against
 the displayed page. Compare the original coordinates in changes.json with
 the new detail and context crops. Check the new box covers the correct
 section and identifies the intended content unambiguously.
+For a proofread block inspect the fresh screenshots in sections.json.
+Independently read every disputed glyph and verify the full paragraph
+against the page. Preserve original printing errors. Reject speculative
+copyediting or a reading supported solely by the embedded OCR layer.
 Reject missing regions, guesses presented as facts, altered scientific details,
 unresolved issues and literal [unreadable] placeholders. For a damaged
 figure or equation identify the actual block in findings so it can be
@@ -33,6 +37,11 @@ Do not repeat a block clearance for its page summary. Return [] when none.
 
 - Allow small box offsets, padding, or a shared caption outside a plot or table
   box when the full graphic, caption text and association are preserved.
+  A caption printed on the facing page may be stored once with the plate
+  it describes. Verify the caption and association across both pages.
+  For a whole-page geometry flag check all boundaries and coverage, then
+  clear it with a null block_id if intact. Localize any actual defect to
+  its block in findings whenever possible.
   Reject clipped scientific material or a box pointing to the wrong region.
 - Follow the actual reading flow. Accept equivalent column breaks, float
   placement, running headers, line wraps and hyphenation. Reject swapped

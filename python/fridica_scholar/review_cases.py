@@ -86,6 +86,28 @@ _GUIDANCE = {
 }
 
 
+def _guidance(issue, page, block=None):
+    if issue == "geometry" and block is None:
+        if page["raster"] and page["blocks"]:
+            return (
+                "Check the whole page. The outlines show all detected regions. "
+                "Look for clipped text, missing content or boxes that cross columns. "
+                "The audit did not identify a specific region."
+            )
+        return "Check the layout in the original PDF. No region boundaries are available."
+    if (
+        issue == "unreadable"
+        and block
+        and block["content"]["kind"] == "text"
+        and not layers._has_placeholder(block["content"])
+    ):
+        return (
+            "The parser supplied text but could not verify the entire transcription. "
+            "Compare the highlighted text with the extraction, especially symbols and spelling."
+        )
+    return _GUIDANCE[issue]
+
+
 def _excerpt(content):
     if content["kind"] == "figure":
         parts = [content["caption"], content["description"], ", ".join(content["labels"])]
@@ -143,12 +165,18 @@ class Case:
     def flag(self, guidance, issues, *, page=None, block=None, excerpt=""):
         number = page["number"] if page else None
         box = image = None
+        outlines = []
         if page and page["raster"]:
             image = f"page/{self.key}/{number}"
             self.evidence[str(number)] = page["raster"]["sha256"]
+            dims = [page["width_pt"], page["height_pt"]] * 2
             if block:
-                dims = [page["width_pt"], page["height_pt"]] * 2
                 box = [x / d for x, d in zip(block["bbox_pt"], dims)]
+            elif "geometry" in issues:
+                outlines = [
+                    [round(x / d, 6) for x, d in zip(b["bbox_pt"], dims)]
+                    for b in page["blocks"]
+                ]
         self.item["flags"].append(
             {
                 "page": number,
@@ -160,6 +188,7 @@ class Case:
                 "text": None,
                 "image": image,
                 "box": box,
+                "outlines": outlines,
             }
         )
 
@@ -254,14 +283,14 @@ def article_case(job, source, doc, metadata, link, manifest, *, repaired=False):
             elif issues:
                 covered.update(issues)
                 case.flag(
-                    " ".join(_GUIDANCE[i] for i in issues),
+                    " ".join(_guidance(i, page, block) for i in issues),
                     issues,
                     page=page,
                     block=block,
                     excerpt=_excerpt(block["content"]),
                 )
         if remaining := [i for i in page["issues"] if i not in covered]:
-            case.flag(" ".join(_GUIDANCE[i] for i in remaining), remaining, page=page)
+            case.flag(" ".join(_guidance(i, page) for i in remaining), remaining, page=page)
         if not page["raster"]:
             item["reimport"] = True
     if repaired:

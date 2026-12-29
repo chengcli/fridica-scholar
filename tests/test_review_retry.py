@@ -62,6 +62,13 @@ class ReviewRetryTests(unittest.TestCase):
             self.page["issues"] = ["visual", issue]
             self.assertFalse(review_retry.can_recheck(self.doc))
             self.page["blocks"][2]["issues"] = [issue]
+            if issue == "unreadable":
+                self.assertTrue(review_retry.can_recheck(self.doc))
+                self.assertEqual(review_retry.recheck_key(self.doc), "proofread")
+                with patch.dict(self.page["blocks"][2]["content"], {"text": "A [unreadable] gap."}):
+                    self.assertFalse(review_retry.can_recheck(self.doc))
+                self.page["blocks"][2]["issues"] = []
+                continue
             self.assertFalse(review_retry.can_recheck(self.doc))
             self.page["blocks"][2]["issues"] = []
         self.page["issues"] = ["visual"]

@@ -22,7 +22,8 @@ _RECOVERABLE = {"unreadable", "math", "table", "visual"}
 _SECTIONS = "recover-sections.md"
 _UNDERSTAND = "understand.md"
 _MAX_ASSESSMENTS = 64
-_RECOVERY = (regions.PROMPT, "recover-text.md", "recover-visual.md", _SECTIONS, prose.PROMPT)
+_SCREENSHOT_PASSES = (_SECTIONS, prose.PROOFREAD)
+_RECOVERY = (regions.PROMPT, "recover-text.md", "recover-visual.md", *_SCREENSHOT_PASSES, prose.PROMPT)
 _DAMAGED = "[damaged reference]"
 _FAILURES = (ValueError, OSError, OverflowError, RecursionError)
 _PENDING = "fridica-scholar/audit-pending"
@@ -69,7 +70,7 @@ def _pass(job, doc, data, prompt, context, timeout, cancel):
     """Each process sees fresh evidence, never a previous agent's scratch files."""
     audit = prompt == "audit-pdf.md"
     result = "audit" if audit else "repair"
-    if prompt == _SECTIONS:
+    if prompt in _SCREENSHOT_PASSES:
         result = "section-repair"
     elif prompt == prose.PROMPT:
         result = "restoration"
@@ -104,7 +105,8 @@ def _pass(job, doc, data, prompt, context, timeout, cancel):
         stage("changes.json" if audit else "targets.json", _encode(context))
         for name in (prompt, "document.schema.json", result + ".schema.json"):
             stage(name, _resource(name))
-        crops = context if prompt in (_SECTIONS, _UNDERSTAND, prose.PROMPT, regions.PROMPT) else []
+        needs_crops = prompt in (*_SCREENSHOT_PASSES, _UNDERSTAND, prose.PROMPT, regions.PROMPT)
+        crops = context if needs_crops else []
         if audit:
             # A displaced box can point at an entirely different line. Give
             # the auditor a fresh render at each proposed location.
@@ -112,6 +114,7 @@ def _pass(job, doc, data, prompt, context, timeout, cancel):
                 ident
                 for ident, change in context.items()
                 if "geometry" in change.get("original_issues", [])
+                or "proofread" in change
                 or "restoration" in change
                 or "outside_article" in change
             ]
@@ -151,12 +154,13 @@ def _pass(job, doc, data, prompt, context, timeout, cancel):
 def _recovery_targets(doc, prompt):
     if prompt == regions.PROMPT:
         return regions.targets(doc)
-    if prompt == prose.PROMPT:
+    if prompt in (prose.PROMPT, prose.PROOFREAD):
+        eligible = prose.proofreadable if prompt == prose.PROOFREAD else prose.eligible
         return [
             block["id"]
             for page in doc["pages"]
             for block in page["blocks"]
-            if prose.eligible(block)
+            if eligible(block)
         ]
     return _targets(doc, screenshots=prompt == _SECTIONS)
 
@@ -298,7 +302,7 @@ def _reference_exception(block, content):
     )
 
 
-def _propose(doc, repairs, targets, *, screenshots=False, restore=False):
+def _propose(doc, repairs, targets, *, screenshots=False, restore=False, proofread=False):
     """Accept only complete content replacements for explicitly flagged blocks."""
     proposed = deepcopy(doc)
     changes = {}
@@ -343,6 +347,9 @@ def _propose(doc, repairs, targets, *, screenshots=False, restore=False):
                 # inspect independent repairs elsewhere in the article.
                 continue
             changes[ident] = {"original": old, "evidence": edit["evidence"]}
+            if proofread:
+                prose.check_proofread(block, content)
+                changes[ident]["proofread"] = True
             if screenshots:
                 changes[ident].update(
                     page=page["number"],
@@ -554,9 +561,9 @@ def process(
         data = _encode(doc)
     baseline = deepcopy(doc)
     changes = {}
-    prompts = (regions.PROMPT, _SECTIONS, prose.PROMPT) if sections_only else _RECOVERY
+    prompts = (regions.PROMPT, *_SCREENSHOT_PASSES, prose.PROMPT) if sections_only else _RECOVERY
     if recheck:
-        prompts = (regions.PROMPT, _SECTIONS)
+        prompts = (regions.PROMPT, *_SCREENSHOT_PASSES)
         tables = {
             b["id"] for p in doc["pages"] for b in p["blocks"]
             if "table" in b["issues"] and complete_table(b)
@@ -586,7 +593,8 @@ def process(
                     doc,
                     reply["repairs"],
                     targets,
-                    screenshots=prompt == _SECTIONS,
+                    screenshots=prompt in _SCREENSHOT_PASSES,
+                    proofread=prompt == prose.PROOFREAD,
                     restore=prompt == prose.PROMPT,
                 )
                 changes.update(new)

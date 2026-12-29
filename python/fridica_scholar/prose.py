@@ -1,13 +1,46 @@
 """Constrain contextual restoration to short gaps in otherwise legible prose."""
 
 import re
+from difflib import SequenceMatcher
 from itertools import pairwise
 
 from .article import _require
 
 PROMPT = "restore-prose.md"
+PROOFREAD = "proofread-text.md"
 _GAP = "[unreadable]"
 _MATH = set("0123456789=+−±×÷<>≈≤≥∼^_{}\\$")
+
+
+def proofreadable(block):
+    """An intact but disputed transcription, distinct from an explicit gap."""
+    content = block["content"]
+    return (
+        block["issues"] == ["unreadable"]
+        and "attributes" not in block
+        and content["kind"] == "text"
+        and content["role"] in ("paragraph", "abstract")
+        and 0 < len(content["text"]) <= 8000
+        and _GAP not in content["text"].lower()
+        and "[damaged reference]" not in content["text"].lower()
+    )
+
+
+def check_proofread(block, content):
+    """Limit proofreading to small, local glyph corrections."""
+    original = block["content"]
+    text = content.get("text")
+    _require(
+        proofreadable(block) and isinstance(text, str) and content == {**original, "text": text}
+        and abs(len(text) - len(original["text"])) <= 12,
+        "Invalid transcription correction",
+    )
+    edits = 0
+    for tag, a, b, c, d in SequenceMatcher(None, original["text"], text).get_opcodes():
+        if tag != "equal":
+            delta = original["text"][a:b] + text[c:d]
+            edits += max(b - a, d - c)
+            _require(delta.isalpha() and edits <= 12, "Expected small letter corrections")
 
 
 def eligible(block):

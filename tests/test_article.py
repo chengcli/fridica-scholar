@@ -313,7 +313,7 @@ class ArticleTests(unittest.TestCase):
             self.assertEqual(self.staged_evidence["source_sha256"], self.doc["source_sha256"])
             reply.update(assessments=self.repairs.get(prompt.name, []))
         else:
-            if prompt.name in ("recover-sections.md", "restore-prose.md"):
+            if prompt.name in ("recover-sections.md", "restore-prose.md", "proofread-text.md"):
                 self.assertEqual(
                     result,
                     "restoration.json"
@@ -1510,6 +1510,39 @@ json.dump({{"is_error": False, "structured_output": reply}}, sys.stdout)
         page = validate_bundle(self.output, allow_partial=True)["pages"][0]
         self.assertIn("order", page["issues"])
         self.assertEqual(page["state"], "partial")
+
+    def test_proofread_text_and_clear_separate_page_geometry(self):
+        block = self.blocks[2]
+        block["content"]["text"] = "Radiometry of a Lyrae at 4.78 μm."
+        block["issues"] = ["unreadable"]
+        self.page.update(state="partial", issues=["unreadable", "geometry"])
+        self.save("partial")
+        corrected = dict(block["content"], text="Radiometry of α Lyrae at 4.78 μm.")
+        self.repairs["proofread-text.md"] = [
+            dict(self.repair(2), content_json=json.dumps(corrected), bbox_pt=None)
+        ]
+        self.audit.update(verdict="pass", findings=[], cleared=[
+            {"page": 1, "block_id": None, "issue": "geometry", "reason": "All boxes aligned."}
+        ])
+        with patch.object(subprocess, "run", side_effect=self.codex):
+            doc = parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertEqual(self.passes[-2:], ["proofread-text.md", "audit-pdf.md"])
+        self.assertTrue(self.changes["p1b3"]["proofread"])
+        self.assertEqual(len(self.audit_crops), 1)
+        self.assertEqual(doc["pages"][0]["blocks"][2]["content"], corrected)
+        self.assertEqual(doc["pages"][0]["issues"], [])
+
+    def test_proofreading_cannot_rewrite_measurements_or_reconstruct_gaps(self):
+        from fridica_scholar import prose
+
+        b = self.blocks[2]
+        b["issues"] = ["unreadable"]
+        b["content"]["text"] = "Temperature −2.5 K"
+        for text in ("Temperature 2.5 K", "Temperature −2.6 K", "Completely rewritten temperature −2.5 K"):
+            with self.subTest(text=text), self.assertRaises(ArticleError):
+                prose.check_proofread(b, dict(b["content"], text=text))
+        b["content"]["text"] = "Temper[unreadable]ure −2.5 K"
+        self.assertFalse(prose.proofreadable(b))
 
     def test_explicit_page_clearance_preserves_every_block(self):
         self.page.update(state="partial", issues=["order"])

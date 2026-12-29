@@ -9,7 +9,7 @@ from copy import deepcopy
 from pathlib import Path
 from uuid import uuid4
 
-from . import article, layers, regions, uncertainty, zotero
+from . import article, layers, prose, regions, uncertainty, zotero
 from .article import _require
 
 _TRACE = "review-exhaustion.json"
@@ -95,7 +95,9 @@ def tries(path, *, new_passes=()):
 
 
 def recheck_key(doc):
-    """Give older table and contour cases one attempt with the targeted checks."""
+    """Give older cases one attempt with the applicable targeted checks."""
+    if layers._recovery_targets(doc, prose.PROOFREAD):
+        return "proofread"
     for page in doc["pages"]:
         for block in page["blocks"]:
             if "table" in block["issues"] or (block["issues"] and layers.contour_figure(block)):
@@ -113,6 +115,8 @@ def can_recheck(doc):
         for block in page["blocks"]:
             if block["id"] in margins:
                 covered.update(block["issues"])
+            elif prose.proofreadable(block):
+                covered.add("unreadable")
             elif (
                 "table" in block["issues"]
                 and set(block["issues"]) <= layers._LAYOUT | {"table"}

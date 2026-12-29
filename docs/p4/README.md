@@ -182,6 +182,12 @@ assessment and sometimes a second audit. All use the same provider permission.
    Reading order, continuation links, table structure and page images stay
    fixed. Missing renders, page-only failures and incorrect reading order
    require review or a fresh extraction.
+   For a paragraph or abstract flagged unreadable despite a full transcription,
+   [proofread the text](../../python/fridica_scholar/p4/proofread-text.md)
+   against the original glyphs and crops. This pass can verify the existing
+   reading or correct up to 12 letters in a block of at most 8,000 characters.
+   It cannot change numbers, punctuation, spacing or signs. An independent
+   auditor checks the paragraph again before publication.
 6. [Restore short prose gaps](../../python/fridica_scholar/p4/restore-prose.md)
    where direct reading failed. The model checks the surrounding paragraphs,
    visible word fragments, screenshots and repeated phrasing. It can supply
@@ -263,11 +269,16 @@ none waits where nobody sees it.
 With automatic recovery enabled, older papers that exhausted their retries
 can get one additional check for presentation flags and possible publisher
 marks. A separate bounded upgrade also covers complete flagged table grids
-and figures with contour labels. The agent can recheck table alignment
-against screenshots and isolate uncertain contour labels before auditing
-the entire paper. Only a
-complete pass replaces the review task. An inconclusive check leaves the
+and figures with contour labels. Older unverified paragraphs can receive
+one proofreading pass. Only a complete audit replaces the review task.
+An inconclusive check leaves the
 original task available and does not start another retry cycle.
+
+**Unverified text** means the parser supplied a transcription but could
+not verify every character. A literal `[unreadable]` marks a gap. For a
+whole-page geometry flag the viewer outlines every detected region so
+you can check for omissions and overlaps. Use **Hide outlines** to see
+the underlying page. A flag tied to one block highlights just that block.
 
 Choose **Accept and next** when the extracted content matches the source.
 Scholar clears the flags, saves a complete copy and opens the next paper.

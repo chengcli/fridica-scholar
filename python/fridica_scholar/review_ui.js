@@ -83,15 +83,28 @@ function displayImage() {
     position(image, 0, 0, 1, 1);
     position(el("box"), x, y, right - x, bottom - y);
     el("box").hidden = !box;
+    el("outlines").replaceChildren(...(region.outlines || []).map(([x, y, right, bottom]) => {
+        const outline = document.createElement("div");
+        position(outline, x, y, right - x, bottom - y);
+        return outline;
+    }));
+    el("toggleOutlines").hidden = !el("outlines").childElementCount;
+    showOutlines(!el("toggleOutlines").hidden);
     el("frame").hidden = false;
     el("zoom").hidden = !box;
     el("zoom").textContent = zoom ? "Show full page" : "Focus on region";
 }
 
+function showOutlines(visible) {
+    el("outlines").hidden = !visible;
+    el("toggleOutlines").textContent = visible ? "Hide outlines" : "Show outlines";
+}
+
 function listRegions() {
     const index = Math.max(0, el("flag").selectedIndex);
     el("flag").replaceChildren(...paper.flags.map((flag, i) => text("option", [
-        (i + 1) + "/" + paper.flags.length, flag.page ? "Page " + flag.page : "PDF scan", flag.kind, flag.block,
+        (i + 1) + "/" + paper.flags.length, flag.page ? "Page " + flag.page : "PDF scan",
+        flag.kind === "page" ? "whole page" : flag.kind, flag.block,
         left(flag) ? "ignored" : corrected(flag) ? "corrected" : "",
     ].filter(Boolean).join(" · "))));
     el("flag").selectedIndex = Math.min(index, paper.flags.length - 1);
@@ -100,7 +113,7 @@ function listRegions() {
 function ignoreTools() {
     const page = pageKey(region), whole = ignored.has(page);
     el("ignore").hidden = !paper.ignorable || paper.readonly || !page;
-    el("ignoreLabel").textContent = "Selected region · page " + region?.page;
+    el("ignoreLabel").textContent = (region?.block ? "Selected region · page " : "Whole page ") + region?.page;
     el("ignoreRegion").hidden = !region?.block || whole;
     el("ignoreRegion").setAttribute("aria-pressed", ignored.has(region?.block));
     el("ignoreRegion").textContent = ignored.has(region?.block) ? "Region ignored · undo" : "Ignore this region";
@@ -115,7 +128,9 @@ function ignoreTools() {
     el("excerptLabel").textContent = editing ? "Corrected text" : "Extracted content";
     if (editing && el("editor").value !== edits.get(region.block)) el("editor").value = edits.get(region.block);
     el("badges").replaceChildren(
-        ...(region?.issues || []).map(issue => text("span", issue, "badge")),
+        ...(region?.issues || []).map(issue => text("span",
+            issue === "unreadable" && region.kind === "text" && region.text && !unread(region.text)
+                ? "unverified text" : issue, "badge")),
         ...(left(region) ? [text("span", "ignored", "badge off")] : []),
         ...(editing ? [text("span", "corrected", "badge off")] : []));
 }
@@ -159,7 +174,7 @@ function showRegion(index) {
     el("evidence").hidden = !local(region?.image);
     if (el("evidence").hidden) return;
     link("page", region.image, true);
-    el("frame").hidden = el("zoom").hidden = el("imageError").hidden = true;
+    el("frame").hidden = el("zoom").hidden = el("toggleOutlines").hidden = el("imageError").hidden = true;
     zoom = false;
     const image = el("image");
     image.alt = "Source page " + region.page + (region.block ? ", region " + region.block : "");
@@ -424,6 +439,7 @@ el("flag").onchange = () => showRegion(el("flag").selectedIndex);
 el("back").onclick = () => showRegion(el("flag").selectedIndex - 1);
 el("forward").onclick = () => showRegion(el("flag").selectedIndex + 1);
 el("zoom").onclick = () => { zoom = !zoom; displayImage(); };
+el("toggleOutlines").onclick = () => showOutlines(el("outlines").hidden);
 el("ignoreRegion").onclick = () => toggle(region?.block);
 el("ignorePage").onclick = () => toggle(pageKey(region));
 el("editRegion").onclick = correct;

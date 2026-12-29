@@ -345,6 +345,7 @@ class App:
                     "cover": True,
                     "layout": True,
                     "grid_or_contour": True,
+                    "proofread": True,
                 }
                 zotero._write_json(path, claim)
         binding = (case.job, case.source, case.pdf_hash, case.manifest)
@@ -360,7 +361,9 @@ class App:
                     accept=choice == "accept",
                     allow_provider=self.provider,
                     still_current=current,
-                    recheck=automatic and case.new_passes in (("layout",), ("grid_or_contour",)),
+                    recheck=automatic and case.new_passes in (
+                        ("layout",), ("grid_or_contour",), ("proofread",)
+                    ),
                     **changes,
                 )
             except article.ProviderUnavailable:

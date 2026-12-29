@@ -79,6 +79,8 @@ article { overflow-wrap:anywhere }
 figure { position:relative; overflow:hidden; background:#fff; border:1px solid var(--line); border-radius:5px }
 img { display:block; position:absolute }
 #box { position:absolute; outline:2px solid #008274; background:rgba(0,132,110,.045); box-shadow:0 0 0 100vw rgba(20,47,50,.08) }
+#outlines { position:absolute; inset:0; pointer-events:none }
+#outlines div { position:absolute; outline:1px solid #008274; background:rgba(0,132,110,.045) }
 #excerpt { white-space:pre-wrap; max-height:15rem; overflow:auto; font:1.05rem/1.5 Georgia,serif; margin-top:.48rem }
 #transcription { margin-top:1.15rem; border-top:1px solid var(--line); padding-top:.95rem }
 fieldset,legend { min-width:0; border:0; padding:0 }
@@ -170,9 +172,13 @@ textarea { width:100%; resize:vertical; display:block; min-height:4.2rem; margin
           <div id="evidence" hidden>
             <div class="flex between sub" id="imageTools">
               <a id="page" target="_blank" rel="noreferrer">Open page ↗</a>
+              <button id="toggleOutlines" aria-controls="outlines" hidden>Hide outlines</button>
               <button id="zoom">Show full page</button>
             </div>
-            <figure id="frame"><img id="image" alt=""><div id="box"></div></figure>
+            <figure id="frame">
+              <img id="image" alt=""><div id="box"></div>
+              <div id="outlines" aria-hidden="true" hidden></div>
+            </figure>
             <p id="imageError" class="sub" hidden>Page preview unavailable. Refresh to check for an updated copy.</p>
           </div>
           <div id="transcription">

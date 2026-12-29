@@ -51,7 +51,8 @@ class ReviewAppTests(unittest.TestCase):
     def flag(self, issue, index=4):
         page = self.doc["pages"][0]
         page.update(state="partial", issues=[issue])
-        page["blocks"][index]["issues"] = [issue]
+        if index is not None:
+            page["blocks"][index]["issues"] = [issue]
         raw = json.dumps(self.doc).encode()
         (self.bundle / "out/document.json").write_bytes(raw)
         receipt = {
@@ -125,6 +126,49 @@ class ReviewAppTests(unittest.TestCase):
             path.write_bytes(b"changed")
             with self.assertRaises(ValueError):
                 self.app.get("/" + route)
+
+    def test_whole_page_geometry_shows_actual_boundaries_without_flagging_every_block(self):
+        page = self.doc["pages"][0]
+        page["blocks"][4]["issues"] = []
+        self.flag("geometry", index=2)
+        (specific,) = self.load()["flags"]
+        self.assertEqual(specific["block"], "p1b3")
+        self.assertTrue(specific["box"])
+        self.assertFalse(specific["outlines"])
+        page["blocks"][2]["issues"] = []
+        self.flag("geometry", index=None)
+        (whole,) = self.load()["flags"]
+        self.assertIsNone(whole["box"])
+        self.assertEqual(whole["block"], "")
+        self.assertEqual(len(whole["outlines"]), len(page["blocks"]))
+        self.assertEqual(whole["outlines"][2], [round(x, 6) for x in specific["box"]])
+        self.assertIn("whole page", whole["guidance"])
+        self.assertNotIn("highlighted area", whole["guidance"])
+
+    def test_low_confidence_transcription_and_literal_gaps_have_distinct_guidance(self):
+        blocks = self.doc["pages"][0]["blocks"]
+        blocks[4]["issues"] = []
+        self.flag("unreadable", index=2)
+        (uncertain,) = self.load()["flags"]
+        self.assertIn("could not verify", uncertain["guidance"])
+        blocks[2]["content"]["text"] = "Magnitude of [unreadable] Lyrae."
+        self.flag("unreadable", index=2)
+        (gap,) = self.load()["flags"]
+        self.assertIn("missing or damaged", gap["guidance"])
+
+    def test_older_transcription_gets_one_proofread_and_preserves_card_on_failure(self):
+        self.doc["pages"][0]["blocks"][4]["issues"] = []
+        self.flag("unreadable", index=2)
+        task = self.spent_layout()
+        self.assertEqual(task[0].new_passes, ("proofread",))
+        with (
+            patch.object(zotero, "check_source"),
+            patch.object(layers, "_pass", side_effect=self.unresolved) as agent,
+        ):
+            self.assertIsNone(self.app._recover(*task))
+        self.assertEqual([c.args[3] for c in agent.call_args_list], ["proofread-text.md", "audit-pdf.md"])
+        self.assertEqual(self.load(allow_provider=True, auto_retry=True)["id"], task[0].key)
+        self.assertIsNone(self.app._next())
 
     def test_provider_requires_opt_in_and_reopening_cancels_a_queued_retry(self):
         with self.assertRaises(ValueError):
