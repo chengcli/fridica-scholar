@@ -251,6 +251,7 @@ pub(super) fn router(db: Store) -> Router {
         .route("/v1/library/sources/{id}", delete(items::detach))
         .route("/v1/inventory", get(items::inventory))
         .route("/v1/authors", get(items::authors))
+        .route("/v1/authors/{id}/profile", get(items::profile))
         .route("/v1/papers/{id}/bylines", get(items::bylines))
         .route("/v1/papers/{id}/citations", get(items::citations))
         .route("/v1/events/{id}", get(items::history))

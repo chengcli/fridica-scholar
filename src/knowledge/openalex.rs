@@ -279,6 +279,40 @@ impl<'a> OpenAlex<'a> {
     }
 }
 
+/// One author record with the institutions OpenAlex associates with the person
+/// by year. Only the profile's own OpenAlex ID or verified ORCID is sent.
+pub(super) async fn author_record(author: &Author) -> Result<Option<Value>> {
+    let key = std::env::var("SCHOLAR_OPENALEX_API_KEY").unwrap_or_default();
+    let provider = OpenAlex::new(ORIGIN, &key)?;
+    let path = match (&author.openalex_id, &author.orcid) {
+        (Some(id), _) => format!("authors/{id}"),
+        (None, Some(orcid)) => format!("authors/orcid:{orcid}"),
+        _ => return Ok(None),
+    };
+    provider
+        .get(&path, &[("select", "id,orcid,affiliations")])
+        .await
+}
+
+/// One page of the works OpenAlex lists for an author, with the fields a
+/// publication list needs. Only the OpenAlex author ID is sent.
+pub(super) async fn works_page(author: &str, cursor: &str) -> Result<Option<Value>> {
+    let key = std::env::var("SCHOLAR_OPENALEX_API_KEY").unwrap_or_default();
+    let provider = OpenAlex::new(ORIGIN, &key)?;
+    let filter = format!("authorships.author.id:{}", id(author, 'A')?);
+    let params = [
+        ("filter", filter.as_str()),
+        ("sort", "publication_date:desc"),
+        ("per_page", "200"),
+        (
+            "select",
+            "id,doi,ids,title,publication_year,type,primary_location,best_oa_location",
+        ),
+        ("cursor", cursor),
+    ];
+    provider.get("works", &params).await
+}
+
 pub(super) async fn scan_page(
     author: &Author,
     seeds: &[String],

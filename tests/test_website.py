@@ -327,6 +327,158 @@ class WebsiteTests(unittest.TestCase):
         self.client.papers.return_value = [self.paper] * 21
         self.assertEqual(self.private.study(author, 20)["next"], 40)
 
+    def test_private_profile_sends_career_facts_without_curator_fields(self):
+        author, link, student = uid(), uid(), uid()
+        post = {
+            "id": uid(), "author_id": author, "revision": 3, "evidence": "Private curator note",
+            "institution": {"id": uid(), "name": "University of Example", "ror": "00jmfr291"},
+            "kind": "faculty", "title": "Associate Professor", "start_year": 2019,
+            "current_as_of": "2026-11-30", "status": "accepted", "source": "position",
+        }
+        self.client.profile.return_value = {
+            "author": {"id": author, "name": "Mira Chen"},
+            "identifiers": [{"scheme": "orcid", "value": "0000", "status": "accepted", "evidence": "x"}],
+            "current": post,
+            "positions": [post],
+            "reported_institutions": [],
+            "publications": {"confirmed": 2, "first_year": 2016, "last_year": 2021, "by_year": []},
+            "lineage": {
+                "mentors": [{"id": link, "kind": "doctoral_advisor", "status": "accepted",
+                             "person": {"name": "Ruth Okafor"},
+                             "training": {"position_id": uid(), "institution": "Example Tech",
+                                          "start_year": 2006, "end_year": 2011,
+                                          "status": "accepted"}}],
+                "trainees": [{"id": uid(), "kind": "postdoctoral_mentor", "status": "corroborated",
+                              "person": {"id": student, "name": "Sam Park", "orcid": "1"},
+                              "training": None}],
+            },
+            "sections": [
+                {"section": "employment", "state": "current", "checked_at": "2026-11-30",
+                 "reason": "acknowledged: Curator note", "detail": {"accepted": 1}},
+            ],
+        }
+        self.http = self.serve(website.server(self.private, Mock(), public=self.guest))
+        prefix = self.http.prefix
+        self.request("/profile", 404, {"author": author})
+        self.request(prefix + "profile", 400, {"author": "not a uuid"})
+        raw = self.request(prefix + "profile", data={"author": author})
+        card = json.loads(raw)
+        self.client.profile.assert_called_once_with(author)
+        self.assertEqual(card["current"]["institution"], "University of Example")
+        self.assertEqual(card["positions"][0]["ror"], "00jmfr291")
+        self.assertEqual(card["publications"], {"confirmed": 2, "first_year": 2016, "last_year": 2021})
+        self.assertEqual(
+            card["sections"],
+            [{"section": "employment", "state": "current", "checked_at": "2026-11-30"}],
+        )
+        # A mentor outside this library is a name. A listed student can be selected.
+        self.assertEqual(
+            card["lineage"],
+            {"mentors": [{"name": "Ruth Okafor", "id": None, "kind": "doctoral_advisor",
+                          "status": "accepted", "year": 2011, "institution": "Example Tech"}],
+             "trainees": [{"name": "Sam Park", "id": student, "kind": "postdoctoral_mentor",
+                           "status": "corroborated", "year": None, "institution": None}]},
+        )  # fmt: skip
+        for private in (b"Private curator note", b"revision", post["id"].encode(), b"Curator note",
+                        link.encode(), b"position_id"):
+            self.assertNotIn(private, raw)
+        # An unknown author or an older service has no card. Other failures surface.
+        self.client.profile.side_effect = LibraryError(403, "Forbidden")
+        self.assertEqual(self.request(prefix + "profile", data={"author": author}), b"null")
+        self.client.profile.side_effect = LibraryError(409, "Changed")
+        self.request(prefix + "profile", 409, {"author": author})
+        with self.assertRaises(PermissionError):
+            self.guest.profile(author)
+
+    def test_dashboard_shows_profile_progress_only_through_a_curator_connection(self):
+        self.client.me.return_value = {"library_id": self.library}
+        self.client.inventory.return_value = {}
+        self.client.papers.return_value = []
+        self.assertIsNone(Dashboard(self.client, None).read()["profiles"])
+        curator = Mock()
+        run = {"id": uid(), "state": "paused", "reason": "budget", "step": 2, "requests": 20,
+               "updated_at": "2026-12-30T00:00:00Z"}
+        curator.profile_queue.return_value = [
+            {
+                "author": {"id": uid(), "name": "Mira Chen", "orcid": "0000-0002-1825-0097"},
+                "sections": {"employment": "review", "identity": "current"},
+                "waiting": {"corroborated": 1, "reported": 2, "conflicting": 0, "identifiers": 1},
+                "run": run,
+            },
+            {"author": {"id": uid(), "name": "A. Lee", "orcid": None}, "sections": None,
+             "waiting": {"corroborated": 0, "reported": 0, "conflicting": 0, "identifiers": 0},
+             "run": None},
+        ]
+        dash = Dashboard(self.client, None, curator)
+        first, second = dash.read()["profiles"]
+        self.assertEqual(
+            first,
+            {
+                "name": "Mira Chen",
+                "orcid": "0000-0002-1825-0097",
+                "sections": [
+                    ["identity", "current"], ["sources", "empty"], ["employment", "review"],
+                    ["education", "empty"], ["publications", "empty"], ["corpus", "empty"],
+                    ["lineage", "empty"],
+                ],
+                "waiting": {"corroborated": 1, "reported": 2, "conflicting": 0, "identifiers": 1},
+                "run": {"state": "paused", "reason": "budget", "step": 2, "requests": 20},
+            },
+        )
+        self.assertIsNone(second["run"])
+        # A short cache keeps the five-second refresh from querying every time.
+        dash.read()
+        curator.profile_queue.assert_called_once()
+        # A lost curator connection hides the panel and leaves the rest working.
+        dash.profiles_until = 0
+        curator.profile_queue.side_effect = LibraryError(503, "Unavailable")
+        self.assertIsNone(dash.read()["profiles"])
+
+    def test_profile_client(self):
+        library = Library(token="fixture")
+        library._request = Mock()
+        library.profile(self.item)
+        library._request.assert_called_with("GET", f"authors/{self.item}/profile")
+        library.decide_identifier(
+            "google_scholar", "abcDEF123_-x", "accepted", expected_revision=1, evidence="Seen"
+        )
+        library._request.assert_called_with(
+            "PUT",
+            "identifiers/google_scholar/abcDEF123_-x",
+            {"status": "accepted", "expected_revision": 1, "evidence": "Seen"},
+        )
+        library.start_profile_run(self.item, sources=["orcid"], requests=5)
+        library._request.assert_called_with(
+            "POST", f"authors/{self.item}/profile-runs", {"sources": ["orcid"], "requests": 5}
+        )
+        library.advance_profile_run(self.item, 2)
+        library._request.assert_called_with("POST", f"profile-runs/{self.item}", {"step": 2})
+        library.cancel_profile_run(self.item)
+        library._request.assert_called_with("POST", f"profile-runs/{self.item}", "cancel")
+        library.accept_profile_facts(
+            self.item, evidence="Agree", positions=[{"id": self.item, "expected_revision": 1}]
+        )
+        library._request.assert_called_with(
+            "POST",
+            f"authors/{self.item}/profile-facts",
+            {"positions": [{"id": self.item, "expected_revision": 1}], "identifiers": [],
+             "evidence": "Agree"},
+        )
+        library.add_position(self.item, "Example Tech", "doctoral", evidence="Thesis", end_year=2011)
+        path, body = library._request.call_args.args[1:]
+        self.assertEqual(path, f"authors/{self.item}/positions")
+        self.assertEqual((body["kind"], body["end_year"], body["start_year"]), ("doctoral", 2011, None))
+        library.decide_position(self.parse, "rejected", expected_revision=2, evidence="Namesake")
+        library._request.assert_called_with(
+            "PUT", f"positions/{self.parse}",
+            {"status": "rejected", "expected_revision": 2, "evidence": "Namesake"},
+        )
+        library.add_identifier(self.item, "mgp", "12345", evidence="Genealogy page")
+        library._request.assert_called_with(
+            "POST", f"authors/{self.item}/identifiers",
+            {"scheme": "mgp", "value": "12345", "evidence": "Genealogy page"},
+        )
+
     def test_evidence_is_ranked_bounded_and_specific_to_the_query(self):
         self.hit["evidence"] = [
             self.region,

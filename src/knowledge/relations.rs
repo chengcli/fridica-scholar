@@ -1,7 +1,7 @@
 use super::{ingest::clean, Error, Result, Store};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use sqlx::types::Json;
+use sqlx::{types::Json, PgConnection};
 use std::sync::LazyLock;
 use uuid::Uuid;
 
@@ -40,6 +40,47 @@ pub struct Affiliation {
     pub details: AffiliationInput,
 }
 
+/// Accept a bare ROR ID or its URL. The identifier decides institution identity.
+pub(super) fn normalize_ror(ror: &mut String) -> Result<()> {
+    static ID: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new("^0[0-9a-hjkmnp-tv-z]{6}[0-9]{2}$").unwrap());
+    clean(ror, 128, "ROR")?;
+    *ror = ror
+        .strip_prefix("https://ror.org/")
+        .unwrap_or(ror)
+        .to_ascii_lowercase();
+    if !ID.is_match(ror) {
+        return Err(Error::Invalid("invalid ROR identifier".into()));
+    }
+    Ok(())
+}
+
+/// Reuse the institution with this name and ROR ID, or create it. A name never
+/// merges with a different ROR ID.
+pub(super) async fn institution(
+    conn: &mut PgConnection,
+    name: &str,
+    ror: Option<&str>,
+) -> Result<Uuid> {
+    sqlx::query(
+        "INSERT INTO scholar_institutions(id,name,ror) VALUES ($1,$2,$3)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(Uuid::new_v4())
+    .bind(name)
+    .bind(ror)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query_scalar(
+        "SELECT id FROM scholar_institutions WHERE name=$1 AND ror IS NOT DISTINCT FROM $2",
+    )
+    .bind(name)
+    .bind(ror)
+    .fetch_optional(conn)
+    .await?
+    .ok_or_else(|| Error::Conflict("ROR belongs to a different institution".into()))
+}
+
 fn relation_error(error: sqlx::Error) -> Error {
     if error
         .as_database_error()
@@ -62,16 +103,7 @@ impl AffiliationInput {
             clean(group, 512, "research group")?;
         }
         if let Some(ror) = &mut self.ror {
-            static ID: LazyLock<Regex> =
-                LazyLock::new(|| Regex::new("^0[0-9a-hjkmnp-tv-z]{6}[0-9]{2}$").unwrap());
-            clean(ror, 128, "ROR")?;
-            *ror = ror
-                .strip_prefix("https://ror.org/")
-                .unwrap_or(ror)
-                .to_ascii_lowercase();
-            if !ID.is_match(ror) {
-                return Err(Error::Invalid("invalid ROR identifier".into()));
-            }
+            normalize_ror(ror)?;
         }
         if !(1..=9999).contains(&self.start_year)
             || self
@@ -164,23 +196,7 @@ impl Store {
         // The FK alone also accepts a retired profile. Serialize with a merge
         // before inserting any facts or refreshing its suggestions.
         super::discovery::locked_author(&mut tx, author).await?;
-        sqlx::query(
-            "INSERT INTO scholar_institutions(id,name,ror) VALUES ($1,$2,$3)
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(Uuid::new_v4())
-        .bind(&input.institution)
-        .bind(&input.ror)
-        .execute(&mut *tx)
-        .await?;
-        let institution: Uuid = sqlx::query_scalar(
-            "SELECT id FROM scholar_institutions WHERE name=$1 AND ror IS NOT DISTINCT FROM $2",
-        )
-        .bind(&input.institution)
-        .bind(&input.ror)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(|| Error::Conflict("ROR belongs to a different institution".into()))?;
+        let institution = institution(&mut tx, &input.institution, input.ror.as_deref()).await?;
         let inserted = sqlx::query(
             "INSERT INTO scholar_affiliations(author_id,institution_id,start_year,end_year,
                                               department,research_group,evidence)

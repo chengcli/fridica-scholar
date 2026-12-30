@@ -238,6 +238,52 @@ pub(super) async fn authors(
     Ok(Json(rows))
 }
 
+/// Accepted catalogue facts about a verified author of an article in this
+/// library. Curator evidence, pending facts and other libraries stay private.
+pub(super) async fn profile(
+    State(db): State<Store>,
+    Extension(p): Extension<Principal>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>> {
+    let mut tx = p.begin(&db).await?;
+    let years: Vec<Option<i32>> = sqlx::query_scalar(
+        "SELECT r.year FROM scholar_library_records r
+         WHERE EXISTS (SELECT FROM jsonb_array_elements(r.authors) a WHERE (a->>'id')::uuid=$1)
+         ORDER BY r.year NULLS LAST, r.id",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    if years.is_empty() {
+        return Err(Error::NotFound);
+    }
+    // Like the private author list, disclose the ORCID and no other profile detail.
+    let sqlx::types::Json(author) =
+        sqlx::query_scalar::<_, sqlx::types::Json<crate::knowledge::Author>>(
+            "SELECT jsonb_build_object('id',id,'name',name,'orcid',orcid,'openalex_id',NULL,
+                'aliases','[]'::jsonb,'revision',revision)
+         FROM scholar_authors WHERE id=$1 AND redirect_to IS NULL",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(Error::NotFound)?;
+    let (identifiers, positions) = crate::knowledge::profile::facts(&mut tx, &author, true).await?;
+    let sections = crate::knowledge::profile::progress(&mut tx, id, true).await?;
+    let lineage = crate::knowledge::profile::trained(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(Json(crate::knowledge::profile::assemble(
+        json!({"id":author.id,"name":author.name,"orcid":author.orcid,
+               "aliases":[],"revision":author.revision}),
+        identifiers,
+        positions,
+        crate::knowledge::profile::publications(years.into_iter()),
+        vec![],
+        sections,
+        lineage,
+    )))
+}
+
 async fn related(db: Store, p: Principal, id: Uuid, statement: &str) -> Result<Json<Vec<Value>>> {
     let mut tx = p.begin(&db).await?;
     record(&mut tx, id).await?;
@@ -326,6 +372,93 @@ mod tests {
             .execute(&pool)
             .await?;
         assert_eq!(summary(alice).await?["indexed"], 0);
+        Ok(())
+    }
+
+    #[sqlx::test]
+    #[ignore = "requires PostgreSQL"]
+    async fn a_private_profile_lists_accepted_facts_for_this_librarys_authors(
+        pool: sqlx::PgPool,
+    ) -> Result<()> {
+        let db = Store::from_pool(pool.clone());
+        let config = json!([
+            {"id":Uuid::new_v4(),"token":"a".repeat(32)},
+            {"id":Uuid::new_v4(),"token":"b".repeat(32)},
+        ]);
+        let accounts = provision(&db, &config.to_string(), |_| false).await?;
+        let alice = accounts.identify(&[b'a'; 32]).unwrap();
+        let bob = accounts.identify(&[b'b'; 32]).unwrap();
+        let author = Uuid::new_v4();
+        for statement in [
+            "INSERT INTO scholar_authors(id,name,orcid,openalex_id)
+               VALUES ($1,'Mira Chen','0000-0002-1825-0097','A1234567890')",
+            "INSERT INTO scholar_articles(doi,revision,title,year)
+               VALUES ('10.1000/test',1,'Winds',2021)",
+            "INSERT INTO scholar_article_authors(article_id,author_id,verified_orcid,ordinal)
+               SELECT id,$1,'0000-0002-1825-0097',1 FROM scholar_articles",
+            "INSERT INTO scholar_library_items(library_id,article_id,metadata)
+               SELECT $2,id,'{}' FROM scholar_articles",
+            "INSERT INTO scholar_institutions(id,name) VALUES (gen_random_uuid(),'Example Tech')",
+            "INSERT INTO scholar_positions(author_id,institution_id,kind,start_year,status,evidence,
+                   decided_at)
+               SELECT $1,id,'doctoral',2006,'accepted','Private curator note',now()
+               FROM scholar_institutions",
+            "INSERT INTO scholar_positions(author_id,institution_id,kind,start_year,status)
+               SELECT $1,id,'faculty',2019,'reported' FROM scholar_institutions",
+            "INSERT INTO scholar_person_ids(author_id,scheme,value,status)
+               VALUES ($1,'mgp','12345','reported')",
+            // Her advisor is in no article of this library. Her student is.
+            "INSERT INTO scholar_authors(id,name,orcid) VALUES
+               ('00000000-0000-0000-0000-0000000000a1','Ruth Okafor','0000-0001-5109-3700'),
+               ('00000000-0000-0000-0000-0000000000a2','Sam Park','0000-0002-9079-593X'),
+               ('00000000-0000-0000-0000-0000000000a3','Avery Lee',NULL)",
+            "INSERT INTO scholar_article_authors(article_id,author_id,verified_orcid,ordinal)
+               SELECT id,'00000000-0000-0000-0000-0000000000a2','0000-0002-9079-593X',2
+               FROM scholar_articles",
+            "INSERT INTO scholar_mentorships(mentor_id,mentee_id,kind,status,evidence,decided_at)
+               VALUES ('00000000-0000-0000-0000-0000000000a1',$1,'doctoral_advisor','accepted',
+                       'Private curator note',now()),
+                      ($1,'00000000-0000-0000-0000-0000000000a2','doctoral_advisor',
+                       'corroborated','Stated by the mentee and the mentor',NULL),
+                      ('00000000-0000-0000-0000-0000000000a3',$1,'postdoctoral_mentor',
+                       'reported','Stated by the mentee',NULL)",
+        ] {
+            sqlx::query(statement)
+                .bind(author)
+                .bind(alice.library)
+                .execute(&pool)
+                .await?;
+        }
+        let read = |p| profile(State(db.clone()), Extension(p), Path(author));
+        let Json(seen) = read(alice).await?;
+        assert_eq!(
+            seen["identifiers"],
+            json!([{"scheme":"orcid","value":"0000-0002-1825-0097","status":"accepted"}])
+        );
+        let positions = seen["positions"].as_array().unwrap();
+        assert_eq!(positions.len(), 1);
+        assert_eq!(positions[0]["kind"], "doctoral");
+        assert!(positions[0].get("evidence").is_none());
+        assert_eq!(
+            seen["publications"]["by_year"],
+            json!([{"year":2021,"count":1}])
+        );
+        assert_eq!(seen["author"]["aliases"], json!([]));
+        // The advisor is a name. The reported mentor is not shown at all.
+        let mentors = seen["lineage"]["mentors"].as_array().unwrap();
+        assert_eq!(mentors.len(), 1);
+        assert_eq!(mentors[0]["person"], json!({"name":"Ruth Okafor"}));
+        assert_eq!(mentors[0]["status"], "accepted");
+        assert_eq!(mentors[0]["training"]["institution"], "Example Tech");
+        assert!(mentors[0].get("evidence").is_none() && mentors[0].get("revision").is_none());
+        let student = &seen["lineage"]["trainees"][0];
+        assert_eq!(student["person"]["name"], "Sam Park");
+        assert_eq!(
+            student["person"]["id"],
+            "00000000-0000-0000-0000-0000000000a2"
+        );
+        assert_eq!(student["status"], "corroborated");
+        assert!(matches!(read(bob).await, Err(Error::NotFound)));
         Ok(())
     }
 }

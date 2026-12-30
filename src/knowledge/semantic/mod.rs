@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 mod article;
 mod attributes;
+mod corpus;
 mod jobs;
 mod processing;
 mod search;
@@ -220,6 +221,11 @@ pub(super) fn router(db: Store, grants: Grants) -> Router {
         .route("/v1/content/jobs/{lease}/vectors", put(jobs::batch))
         .route("/v1/content/jobs/{lease}/finish", post(jobs::finish))
         .route("/v1/search/semantic", post(search::search))
+        .route("/v1/content/authors/{id}/corpus", get(corpus::manifest))
+        .route(
+            "/v1/content/authors/{id}/corpus/passages",
+            get(corpus::read),
+        )
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(middleware::from_fn_with_state(grants, authorize))
         .with_state(db)

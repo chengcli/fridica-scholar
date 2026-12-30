@@ -7,7 +7,9 @@ the papers and their links. P6.1 expands discovery. P6.2 and P6.3 add the
 [unified website](website.md) for public search and human work on the
 database. [Run the site](website.md#start-the-local-website) with a private reader account.
 The [design preview](website.html) illustrates the screens with
-sample data. P7 covers interpretation, detailed evidence and client support.
+sample data. P7 builds a [research profile](../p7/README.md) for each
+indexed person. Interpretation, detailed evidence and client support
+follow as P7.6.
 The site runs locally through P8. [P9](website.md#phase-9--aws-deployment)
 moves it to AWS.
 
@@ -95,7 +97,7 @@ coverage and a way to select seeds. Never silently widen the search.
 
 Consider this fictional history. Solid arrows are saved citations
 available in P6.0. Dashed arrows represent missing references reported
-by P6.1. Interpreting these patterns is planned for P7.0.
+by P6.1. Interpreting these patterns is planned for P7.6.
 
 ```mermaid
 flowchart RL
@@ -126,9 +128,10 @@ and limitations. A citation alone cannot establish influence or agreement.
 | P6.1 · Expand coverage | Add persistent checkpoints and reference observations. Fetch older works and one hop of references on explicit request. | An interrupted scan resumes without duplicate records. An omitted work appears with its citing sources and resolves to one UUID on import. |
 | P6.2 · [Public search](website.md#public-search) | Connect a single search box to the P4 ranking pipeline over the public catalogue. | Match benchmark order for the same corpus and settings. Trace every excerpt to an authorized source passage. |
 | P6.3 · [Processing dashboard](website.md#one-processing-dashboard) | Combine imports, automatic recovery, review decisions and indexing on one authenticated page. | Resolve a flagged article in place. Verify one ready index after a disconnect and no cross-library data exposure. |
-| P7.0 · Interpret changes | Save reproducible runs, proposals, support and review history. Expose missing coverage and changed evidence. | The fictional example yields the expected proposals. A stale acceptance fails and an unchanged rejection survives a rebuild. |
-| P7.1 · Inspect evidence | Resolve authorized P4 passages, equations, figures and tables on demand. | Replacing a parse invalidates its old locations. Metadata-only results remain identical with article access disabled. |
-| P7.2 · Clients and rollout | Add Zotero navigation and read-only MCP tools. Rehearse migration and restore, then pilot the same history on the target host. | Two clients report the same UUIDs, paths and decisions after restart and restore. Unauthorized clients see no private evidence. |
+| P7.0–P7.5 · [Research profile](../p7/README.md#delivery-order) | Identifiers, positions, traced sources, writing corpus and lineage for an indexed person. P7.0 is available. | A merge and its undo preserve every profile row. A namesake's source stays unbound. |
+| P7.6 · Interpret changes | Save reproducible runs, proposals, support and review history. Expose missing coverage and changed evidence. | The fictional example yields the expected proposals. A stale acceptance fails and an unchanged rejection survives a rebuild. |
+| P7.6 · Inspect evidence | Resolve authorized P4 passages, equations, figures and tables on demand. | Replacing a parse invalidates its old locations. Metadata-only results remain identical with article access disabled. |
+| P7.6 · Clients and rollout | Add Zotero navigation and read-only MCP tools. Rehearse migration and restore, then pilot the same history on the target host. | Two clients report the same UUIDs, paths and decisions after restart and restore. Unauthorized clients see no private evidence. |
 
 ## P6.0 · Read the local history
 
@@ -236,7 +239,8 @@ is required for a change to authorship or citations.
 
 Keep discovery progress and interpretations separate from curated records.
 The first three tables ship in [migration 0013](../../migrations/0013_discovery_runs.sql).
-P7 tables remain proposals. All names carry the `scholar_` prefix.
+P7.6 tables remain proposals. All names carry the `scholar_` prefix.
+The research profile has [its own tables](../p7/README.md#postgresql-changes).
 The existing `scholar_jobs` queue only handles metadata indexing.
 
 | Phase and table | Key and durable state |
@@ -244,10 +248,10 @@ The existing `scholar_jobs` queue only handles metadata indexing.
 | P6.1 · `discovery_runs` | UUID primary key, author FK and revision, seed fingerprint, provider, query and budgets, state, counts, lease expiry, retry time and stop reason. |
 | P6.1 · `discovery_pages` | UUID primary key, run FK and `UNIQUE(run_id, operation, subject_id, input_cursor)`. Subject is an author or seed UUID. Store a non-null first-page marker, response digest, next cursor and completion status per stream. |
 | P6.1 · `reference_observations` | UUID primary key, page FK, citing paper FK, normalized target scheme and value, source record and provider position. Resolve the target and citation status on each read. Deduplicate within each page. Never allocate a placeholder paper for a missing target. |
-| P7.0 · `evolution_runs` | UUID primary key, author FK, selection, rules version, input digest, coverage, creation time and publication state. Link the discovery runs used. |
-| P7.0 · `evolution_papers` | Primary key of run and paper FKs. Save role, authorship revision when applicable, and the dated metadata and source labels used for that snapshot. |
-| P7.0 · `evolution_claims` and `evolution_support` | Each claim has a UUID, run FK, kind, stable signature, explanation and limitations. Support rows reference a claim and its run papers, citation pairs or observation IDs, with the values used and their role as support or counterevidence. |
-| P7.0 · `evolution_decisions` | Append one row per author, claim signature and revision. Store disposition, actor, reason, source claim FK and time. Require a unique revision and an audit event in the same transaction. |
+| P7.6 · `evolution_runs` | UUID primary key, author FK, selection, rules version, input digest, coverage, creation time and publication state. Link the discovery runs used. |
+| P7.6 · `evolution_papers` | Primary key of run and paper FKs. Save role, authorship revision when applicable, and the dated metadata and source labels used for that snapshot. |
+| P7.6 · `evolution_claims` and `evolution_support` | Each claim has a UUID, run FK, kind, stable signature, explanation and limitations. Support rows reference a claim and its run papers, citation pairs or observation IDs, with the values used and their role as support or counterevidence. |
+| P7.6 · `evolution_decisions` | Append one row per author, claim signature and revision. Store disposition, actor, reason, source claim FK and time. Require a unique revision and an audit event in the same transaction. |
 
 Index due scans by state and retry time, unresolved references by scheme
 and value, citing papers by UUID, runs by author and publication time, and
@@ -263,9 +267,11 @@ duplicate page is a no-op. Use bounded backoff for transient errors and
 resume expired leases from the last commit. Show partial coverage on cancel
 or quota exhaustion. Never infer completeness from an empty retry queue.
 
-## P7.0 · Explain and review a transition
+## P7.6 · Explain and review a transition
 
-The [website extension](website.md#phase-7--research-history) uses these
+This work follows the [research profile](../p7/README.md), whose dated
+positions and lineage give a branch its context. The
+[website extension](website.md#phase-7--research-profile) uses these
 decisions in the same review queue as P6, with a distinct task type.
 
 Start with deterministic rules over dated, confirmed papers and curated
@@ -294,7 +300,7 @@ input or competing decisions. Accepting a narrative never modifies an
 authorship, affiliation or citation. Keep undetermined proposals available
 for inspection without generating a mandatory human task.
 
-## P7.1 · Inspect private evidence
+## P7.6 · Inspect private evidence
 
 Retrieve supporting units only when requested through the
 [P4 content service](../p4/storage.md). The first version resolves them
@@ -322,7 +328,7 @@ Any resulting identity decision goes through [P5 review](../p5/identity.md).
   Defer saving private interpretations until scoped storage and deletion
   tests cover every derived record.
 
-## P7.2 · Deliver and verify
+## P7.6 · Deliver and verify
 
 Proposed routes use the existing authenticated Scholar API. Implement the
 rules once in Rust. Python, Zotero and Fridica consume the same answers.

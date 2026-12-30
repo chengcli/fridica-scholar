@@ -23,6 +23,7 @@ mod doi_agent;
 mod evolution;
 mod openalex;
 pub mod paragraphs;
+mod profile;
 mod trajectory;
 use discovery::matching_contributor;
 pub use discovery::{Discovery, DiscoveryReport, Provider, Suggestion};
@@ -37,6 +38,12 @@ pub use bylines::{BylineDecision, BylineEntry};
 pub use candidates::{BylineCandidate, BylineComparison, BylineOutcome};
 pub use http::{router, serve, Access};
 pub use ingest::publication_doi;
+pub use profile::{
+    ClaimInput, FactDecision, FactStatus, FactsAccepted, GapInput, IdentifierInput,
+    IdentifierScheme, MentorKind, MentorshipInput, Origin, PositionInput, PositionKind,
+    ProfileRunOptions, RemovalInput, ReviewedIdentifier, ReviewedPosition, SnapshotInput,
+    SourceDecision, SourceInput, SourceVerdict,
+};
 pub use relations::{Affiliation, AffiliationInput, Citation, CitationInput};
 pub use semantic::validate_attributes;
 

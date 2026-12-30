@@ -237,6 +237,29 @@ records, 409 for conflicts and 400 or 422 for invalid inputs.
 | POST /papers/{id}/citations | add_citation(citing, cited, evidence=…) | Store a directed citation |
 | GET /authors/{id}/affiliations | affiliations(id) | Read a researcher's affiliations |
 | POST /authors/{id}/affiliations | add_affiliation(id, institution, start_year=…, evidence=…) | Record an institution and optional ROR, department, research_group and end_year |
+| GET /authors/{id}/profile | profile(id) | [Read identifiers, the dated career, printed institutions and publication counts](p7/README.md#what-works-today) |
+| POST /authors/{id}/positions | add_position(id, institution, kind, evidence=…) | Record an accepted position with optional ROR, title, dates and current_as_of (curator only) |
+| PUT /positions/{id} | decide_position(id, status, expected_revision=…, evidence=…) | Accept or reject a position at the reviewed revision (curator only) |
+| POST /authors/{id}/identifiers | add_identifier(id, scheme, value, evidence=…) | Attach a Wikidata, ISNI or other verified identifier to one person (curator only) |
+| PUT /identifiers/{scheme}/{value} | decide_identifier(scheme, value, status, expected_revision=…, evidence=…) | Accept or reject an identifier at the reviewed revision (curator only) |
+| POST /authors/{id}/profile-runs | start_profile_run(id, sources=…, requests=…) | [Save a plan to collect registry records](p7/README.md#collect-from-registries) without contacting a provider (curator only) |
+| GET /profile-runs/{id} | profile_run(run_id) | Read a run's state, tasks and request count (curator only) |
+| POST /profile-runs/{id} | advance_profile_run(run_id, step), cancel_profile_run(run_id) | Run one task, or stop and keep what was collected (curator only) |
+| GET /profile-runs | profile_queue() | List profiles in progress with their sections and waiting facts (curator only) |
+| GET /authors/{id}/profile-evidence | profile_evidence(id) | Read sources, quotes and the facts they support or contradict (curator only) |
+| POST /authors/{id}/profile-facts | accept_profile_facts(id, positions=…, identifiers=…, evidence=…) | Accept corroborated facts in one decision (curator only) |
+| PUT /authors/{id}/profile-sections/{section} | acknowledge_section(id, section, evidence=…) | Record that nothing more was found for a part of the profile (curator only) |
+| GET /authors/{id}/profile-sources | profile_sources(id) | [List a person's pages and documents](p7/README.md#read-pages-and-documents) with their binding and state, without text (curator or agent token) |
+| POST /authors/{id}/profile-sources | add_profile_source(id, kind, locator) | Register a page, CV, thesis record, genealogy page, LinkedIn or Google Scholar address. It supports nothing until a text is bound (curator or agent token) |
+| POST /profile-sources/{id}/snapshots | submit_profile_snapshot(source_id, text=…, claims=…, method=…, extractor=…) | Submit one text with proposed claims. Claims without a printed quote are discarded (curator or agent token) |
+| GET /authors/{id}/known-works | known_works(id) | [List the works bound sources name](p7/README.md#list-works-and-build-the-corpus) with their state in the library (curator or agent token) |
+| POST /authors/{id}/known-works/{work}/import | import_known_work(id, work_id) | Find or create the paper of a listed work and suggest the authorship (curator only) |
+| PUT /authors/{id}/corpus-gaps/{paper} | mark_unobtainable(id, paper_id, evidence=…, unobtainable=True) | Record that no text of a confirmed paper can be obtained (curator only) |
+| GET /authors/{id}/lineage | lineage(id, depth=…) | [Read mentors, trainees and academic siblings](p7/README.md#record-and-read-the-lineage) with the standing of each link (curator or agent token) |
+| POST /authors/{id}/mentors | add_mentorship(mentee_id, mentor_id, kind, evidence=…) | Record with evidence who mentored a person (curator only) |
+| PUT /authors/{id}/profile-removal | remove_profile(id, evidence=…), restore_profile(id, evidence=…) | [Delete what was collected about a person](p7/README.md#use-the-profile-in-other-clients-and-remove-it) and refuse to collect again, or lift that marker (curator only) |
+| PUT /mentorships/{id} | decide_mentorship(id, status, expected_revision=…, evidence=…) | Accept or reject a mentorship at the reviewed revision (curator only) |
+| PUT /profile-sources/{id} | decide_profile_source(source_id, decision, expected_revision=…, evidence=…, origin=…) | Bind a source to its person, reject it or mark it unreachable (curator only) |
 
 In a profile update, omitted ORCID and OpenAlex fields keep their values.
 An explicit JSON `null` clears an identifier unless this conflicts with a
@@ -281,7 +304,7 @@ and the matching `DATABASE_URL`. Install the freshly built wheel with the
 ```sh
 export SCHOLAR_TEST_DATABASE_URL="$DATABASE_URL"
 cargo build --locked --bin fridica-scholar
-cargo test --locked --lib --test knowledge --test relations --test discovery --test trajectory --test evolution --test corrections --test integrity -- --ignored
+cargo test --locked --lib --test knowledge --test relations --test discovery --test trajectory --test evolution --test corrections --test integrity --test profile -- --ignored
 python3 scripts/test_backup.py
 python -m unittest discover -s tests -p test_service.py -v
 python -m unittest discover -s tests -p test_agent_service.py -v

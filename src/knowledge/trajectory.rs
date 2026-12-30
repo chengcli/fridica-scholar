@@ -60,18 +60,30 @@ pub struct Year {
     pub new_topics: Vec<String>,
 }
 
+/// One confirmed paper with every source's byline and its reviewed positions.
 #[derive(sqlx::FromRow)]
-struct Entry {
+pub(super) struct Entry {
     #[sqlx(flatten)]
-    paper: Publication,
+    pub(super) paper: Publication,
     #[sqlx(json)]
-    authors: Vec<Link>,
+    pub(super) authors: Vec<Link>,
     #[sqlx(json)]
-    bylines: Vec<Byline>,
+    pub(super) bylines: Vec<Byline>,
 }
 
+pub(super) const ENTRY_COLUMNS: &str =
+    "r.id,r.title,r.year,r.journal,r.doi,r.arxiv_id,r.bibcode,r.openalex_id,
+             r.external_items,r.authors,r.topics,
+             COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                  'contributors',o.contributors,
+                  'reviewed',COALESCE((SELECT jsonb_object_agg(b.position,b.author_id)
+                       FROM scholar_byline_entries b WHERE b.paper_id=o.paper_id
+                       AND b.source=o.source AND b.retired_at IS NULL AND b.revision>0),'{}')
+                ) ORDER BY o.source)
+                FROM scholar_observations o WHERE o.paper_id=r.id), '[]') AS bylines";
+
 #[derive(Deserialize)]
-struct Byline {
+pub(super) struct Byline {
     contributors: Vec<Contributor>,
     // One-based source positions. An explicit clear is distinct from no review.
     reviewed: BTreeMap<usize, Option<Uuid>>,
@@ -97,7 +109,7 @@ impl Byline {
     }
 }
 
-fn reported(author: &Author, bylines: &[Byline], authors: &[Link]) -> Vec<String> {
+pub(super) fn reported(author: &Author, bylines: &[Byline], authors: &[Link]) -> Vec<String> {
     // Match within each source's byline so duplicate copies do not look like
     // namesakes. Withhold ambiguous attribution across conflicting sources.
     let mut orcids = BTreeSet::new();
@@ -189,20 +201,7 @@ impl Store {
     /// Use a single snapshot so a concurrent correction cannot mix two
     /// revisions of a profile or a publication in one response.
     pub async fn trajectory(&self, id: Uuid) -> Result<Trajectory> {
-        let (mut tx, author, entries) = self
-            .confirmed_snapshot::<Entry>(
-                id,
-                "r.id,r.title,r.year,r.journal,r.doi,r.arxiv_id,r.bibcode,r.openalex_id,
-             r.external_items,r.authors,r.topics,
-             COALESCE((SELECT jsonb_agg(jsonb_build_object(
-                  'contributors',o.contributors,
-                  'reviewed',COALESCE((SELECT jsonb_object_agg(b.position,b.author_id)
-                       FROM scholar_byline_entries b WHERE b.paper_id=o.paper_id
-                       AND b.source=o.source AND b.retired_at IS NULL AND b.revision>0),'{}')
-                ) ORDER BY o.source)
-                FROM scholar_observations o WHERE o.paper_id=r.id), '[]') AS bylines",
-            )
-            .await?;
+        let (mut tx, author, entries) = self.confirmed_snapshot::<Entry>(id, ENTRY_COLUMNS).await?;
         let affiliations = sqlx::query_as(
             "SELECT * FROM scholar_affiliation_records WHERE author_id=$1
              ORDER BY start_year, institution, institution_id",

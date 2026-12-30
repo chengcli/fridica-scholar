@@ -39,6 +39,11 @@ main{margin:auto;width:min(94%,1260px)}
 #study h3{font:23px/1.2 Georgia,serif;margin:0 0 6px}
 #study>a{font-size:12px}
 #study .hint{font-size:12px;margin:12px 0}
+.career .headline{margin:8px 0 4px;font-size:13px;color:var(--ink)}
+.career h4{font-size:12px;font-weight:650;margin:14px 0 4px;color:var(--ink)}
+.post{display:grid;grid-template-columns:5.2em 1fr auto;gap:6px;align-items:baseline;padding:3px 0;font-size:12px;line-height:1.35}
+.post small{font-size:12px;font-variant-numeric:tabular-nums}
+.post .mark{color:var(--muted);font-size:11px}
 .workLink{padding:4px 0 14px 12px;position:relative;border-left:1px solid #bcd4d2}
 .workLink:before{content:"";width:7px;height:7px;background:var(--teal);border-radius:50%;position:absolute;left:-4px;top:10px}
 .workLink small{display:block;font-size:12px;margin-bottom:3px}
@@ -108,7 +113,13 @@ progress{display:block;width:100%;accent-color:var(--teal);height:10px;margin:9p
 .task strong{font-size:13px;font-weight:600;color:var(--teal)}
 .task .human,.task .failed{color:var(--gold)}
 #pager{margin:12px 0}
-#decisions{margin:18px 0}
+#decisions,#profiles{margin:18px 0}
+#profileRows{border:1px solid var(--line);border-radius:10px;margin-top:8px;max-height:55vh;overflow:auto}
+.part{font-style:normal;font-size:11px;padding:1px 6px;margin:0 3px 3px 0;border:1px solid var(--line);border-radius:9px;display:inline-block;color:var(--muted)}
+.part.current{background:var(--tint);border-color:var(--tint);color:var(--teal)}
+.part.review,.part.blocked,.part.stale{border-color:var(--gold);color:var(--gold)}
+.part.queued,.part.collecting{border-color:var(--blue);color:var(--blue)}
+.career .checked{font-size:11px;color:var(--muted);margin:0 0 6px}
 #activity{max-height:45vh;overflow:auto}
 #reviewPanel .row{margin:0 0 8px}
 iframe{width:100%;height:80vh;border:1px solid var(--line);border-radius:12px}

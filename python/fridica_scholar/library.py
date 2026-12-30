@@ -6,7 +6,7 @@ from collections.abc import Iterable, Mapping
 from http.client import HTTPConnection, HTTPSConnection
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from uuid import UUID
 
 
@@ -60,7 +60,7 @@ class Library:
         timeout = (
             max(150, self._timeout) if path == "papers/resolve-doi" else self._timeout
         )
-        if path.startswith("discovery-runs/"):
+        if path.startswith(("discovery-runs/", "profile-runs/")):
             timeout = max(timeout, 50)
         conn = self._connection(self._host, self._port, timeout=timeout)
         try:
@@ -477,3 +477,298 @@ class Library:
                 "evidence": evidence,
             },
         )
+
+    def profile(self, author_id: str) -> dict:
+        """Read one person's identifiers, dated career and publication counts.
+
+        A private library sees accepted facts for authors of its own articles.
+        Institutions printed on papers are listed separately from positions.
+        """
+        return self._request("GET", f"authors/{UUID(author_id)}/profile")
+
+    def add_position(
+        self,
+        author_id: str,
+        institution: str,
+        kind: str,
+        *,
+        evidence: str,
+        ror: str | None = None,
+        title: str | None = None,
+        department: str | None = None,
+        research_group: str | None = None,
+        start_year: int | None = None,
+        start_month: int | None = None,
+        end_year: int | None = None,
+        end_month: int | None = None,
+        current_as_of: str | None = None,
+    ) -> dict:
+        """Record a verified position as curator. Repeating the same details is safe.
+
+        Use current_as_of (YYYY-MM-DD) for an ongoing role instead of an end year.
+        """
+        return self._request(
+            "POST",
+            f"authors/{UUID(author_id)}/positions",
+            {
+                "institution": institution,
+                "ror": ror,
+                "kind": kind,
+                "title": title,
+                "department": department,
+                "research_group": research_group,
+                "start_year": start_year,
+                "start_month": start_month,
+                "end_year": end_year,
+                "end_month": end_month,
+                "current_as_of": current_as_of,
+                "evidence": evidence,
+            },
+        )
+
+    def decide_position(
+        self, position_id: str, status: str, *, expected_revision: int, evidence: str
+    ) -> dict:
+        """Accept or reject a position at the revision you reviewed."""
+        return self._request(
+            "PUT",
+            f"positions/{UUID(position_id)}",
+            {
+                "status": status,
+                "expected_revision": expected_revision,
+                "evidence": evidence,
+            },
+        )
+
+    def lineage(self, author_id: str, *, depth: int | None = None) -> dict:
+        """Read who trained a person and whom they trained, up to four generations.
+
+        ``named`` lists people a source names who match no profile. ``probable``
+        lists co-authors who may have supervised. Neither is a recorded fact.
+        """
+        query = "" if depth is None else f"?depth={int(depth)}"
+        return self._request("GET", f"authors/{UUID(author_id)}/lineage{query}")
+
+    def add_mentorship(
+        self,
+        mentee_id: str,
+        mentor_id: str,
+        kind: str,
+        *,
+        evidence: str,
+        position_id: str | None = None,
+    ) -> dict:
+        """Record with evidence who mentored a person, as curator.
+
+        ``kind`` is doctoral_advisor, doctoral_coadvisor, masters_advisor,
+        undergraduate_advisor or postdoctoral_mentor.
+        """
+        body = {"mentor": str(UUID(mentor_id)), "kind": kind, "evidence": evidence}
+        if position_id is not None:
+            body["position_id"] = str(UUID(position_id))
+        return self._request("POST", f"authors/{UUID(mentee_id)}/mentors", body)
+
+    def decide_mentorship(
+        self, mentorship_id: str, status: str, *, expected_revision: int, evidence: str
+    ) -> dict:
+        """Accept or reject a mentorship at the revision you reviewed."""
+        return self._request(
+            "PUT",
+            f"mentorships/{UUID(mentorship_id)}",
+            {
+                "status": status,
+                "expected_revision": expected_revision,
+                "evidence": evidence,
+            },
+        )
+
+    def add_identifier(
+        self, author_id: str, scheme: str, value: str, *, evidence: str
+    ) -> dict:
+        """Attach a verified identifier other than ORCID or OpenAlex to a person."""
+        return self._request(
+            "POST",
+            f"authors/{UUID(author_id)}/identifiers",
+            {"scheme": scheme, "value": value, "evidence": evidence},
+        )
+
+    def decide_identifier(
+        self,
+        scheme: str,
+        value: str,
+        status: str,
+        *,
+        expected_revision: int,
+        evidence: str,
+    ) -> dict:
+        """Accept or reject an identifier at the revision you reviewed."""
+        return self._request(
+            "PUT",
+            f"identifiers/{quote(scheme, safe='')}/{quote(value, safe='')}",
+            {
+                "status": status,
+                "expected_revision": expected_revision,
+                "evidence": evidence,
+            },
+        )
+
+    def profile_evidence(self, author_id: str) -> dict:
+        """Read the sources, quotes and comparisons behind each fact as curator."""
+        return self._request("GET", f"authors/{UUID(author_id)}/profile-evidence")
+
+    def accept_profile_facts(
+        self,
+        author_id: str,
+        *,
+        evidence: str,
+        positions: list[dict] | None = None,
+        identifiers: list[dict] | None = None,
+    ) -> dict:
+        """Accept corroborated facts of one person in a single decision.
+
+        Pass each position as {"id", "expected_revision"} and each identifier as
+        {"scheme", "value", "expected_revision"}. Nothing changes if any fact
+        moved on or is not corroborated.
+        """
+        return self._request(
+            "POST",
+            f"authors/{UUID(author_id)}/profile-facts",
+            {
+                "positions": positions or [],
+                "identifiers": identifiers or [],
+                "evidence": evidence,
+            },
+        )
+
+    def acknowledge_section(
+        self, author_id: str, section: str, *, evidence: str
+    ) -> dict:
+        """Record that nothing more was found for an empty or blocked part."""
+        return self._request(
+            "PUT",
+            f"authors/{UUID(author_id)}/profile-sections/{quote(section, safe='')}",
+            {"evidence": evidence},
+        )
+
+    def remove_profile(self, author_id: str, *, evidence: str) -> dict:
+        """Delete what was collected about a person's career, as curator.
+
+        Sources with their texts, positions, identifiers, mentorships and
+        progress are deleted for good. Nothing can be recorded for the person
+        until ``restore_profile``. Confirmed papers and the ORCID iD stay.
+        """
+        return self._request(
+            "PUT",
+            f"authors/{UUID(author_id)}/profile-removal",
+            {"removed": True, "evidence": evidence},
+        )
+
+    def restore_profile(self, author_id: str, *, evidence: str) -> dict:
+        """Allow a removed profile to be built again. Nothing comes back."""
+        return self._request(
+            "PUT",
+            f"authors/{UUID(author_id)}/profile-removal",
+            {"removed": False, "evidence": evidence},
+        )
+
+    def profile_sources(self, author_id: str) -> list[dict]:
+        """List a person's sources and what each still needs. No text or evidence."""
+        return self._request("GET", f"authors/{UUID(author_id)}/profile-sources")
+
+    def add_profile_source(self, author_id: str, kind: str, locator: str) -> dict:
+        """Register a page, CV, LinkedIn or Google Scholar profile for a person.
+
+        The source supports nothing until a text from it is bound to the person.
+        """
+        return self._request(
+            "POST",
+            f"authors/{UUID(author_id)}/profile-sources",
+            {"kind": kind, "locator": locator},
+        )
+
+    def submit_profile_snapshot(
+        self,
+        source_id: str,
+        *,
+        text: str,
+        claims: list[dict],
+        method: str,
+        extractor: str,
+    ) -> dict:
+        """Submit one reading of a source with the claims extracted from it.
+
+        Scholar discards a claim whose quote is not in the text.
+        """
+        return self._request(
+            "POST",
+            f"profile-sources/{UUID(source_id)}/snapshots",
+            {"method": method, "text": text, "extractor": extractor, "claims": claims},
+        )
+
+    def decide_profile_source(
+        self,
+        source_id: str,
+        decision: str,
+        *,
+        expected_revision: int,
+        evidence: str,
+        origin: str | None = None,
+    ) -> dict:
+        """Bind a source to its person, reject it, or mark it unreachable as curator."""
+        body = {
+            "decision": decision,
+            "expected_revision": expected_revision,
+            "evidence": evidence,
+        }
+        if origin:
+            body["origin"] = origin
+        return self._request("PUT", f"profile-sources/{UUID(source_id)}", body)
+
+    def known_works(self, author_id: str) -> dict:
+        """List the works bound sources name for a person.
+
+        Each work is confirmed, rejected, in review or missing from the library.
+        """
+        return self._request("GET", f"authors/{UUID(author_id)}/known-works")
+
+    def import_known_work(self, author_id: str, work_id: str) -> dict:
+        """Import a listed work the library does not have, as curator.
+
+        The authorship is only suggested. Confirm it with ``set_authorship``.
+        """
+        return self._request(
+            "POST", f"authors/{UUID(author_id)}/known-works/{UUID(work_id)}/import"
+        )
+
+    def mark_unobtainable(
+        self, author_id: str, paper_id: str, *, evidence: str, unobtainable: bool = True
+    ) -> dict:
+        """Record that nobody can obtain a text of a confirmed paper, as curator."""
+        return self._request(
+            "PUT",
+            f"authors/{UUID(author_id)}/corpus-gaps/{UUID(paper_id)}",
+            {"unobtainable": unobtainable, "evidence": evidence},
+        )
+
+    def start_profile_run(self, author_id: str, **options: Any) -> dict:
+        """Save a plan to collect registry records. No provider is contacted yet.
+
+        Options are sources (orcid, openalex, wikidata), requests and institutions.
+        """
+        return self._request("POST", f"authors/{UUID(author_id)}/profile-runs", options)
+
+    def profile_run(self, run_id: str) -> dict:
+        """Read a run's state, tasks and request count."""
+        return self._request("GET", f"profile-runs/{UUID(run_id)}")
+
+    def advance_profile_run(self, run_id: str, step: int) -> dict:
+        """Run one task. Reuse the expected step on a lost response."""
+        return self._request("POST", f"profile-runs/{UUID(run_id)}", {"step": step})
+
+    def cancel_profile_run(self, run_id: str) -> dict:
+        """Stop a run and keep what it already collected."""
+        return self._request("POST", f"profile-runs/{UUID(run_id)}", "cancel")
+
+    def profile_queue(self) -> list[dict]:
+        """List people whose profiles are in progress, with sections and waiting facts."""
+        return self._request("GET", "profile-runs")

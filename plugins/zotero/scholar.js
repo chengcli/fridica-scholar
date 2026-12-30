@@ -59,6 +59,70 @@ function authorIdentity(author) {
         author.openalex_id && "OpenAlex " + author.openalex_id, author.id].filter(Boolean).join(" · ");
 }
 
+// `var`, because Zotero loads this script again into the same scope on reload.
+var PROFILE_ROLES = {
+    undergraduate: "Undergraduate", masters: "Master's", doctoral: "PhD", postdoctoral: "Postdoc",
+    faculty: "Faculty", research_staff: "Research staff", visiting: "Visiting", emeritus: "Emeritus",
+    industry: "Industry",
+};
+var PROFILE_MENTORS = {
+    doctoral_advisor: "PhD", doctoral_coadvisor: "PhD, co-advisor", masters_advisor: "Master's",
+    undergraduate_advisor: "Undergraduate", postdoctoral_mentor: "Postdoc",
+};
+var PROFILE_STATUS = {
+    accepted: "Accepted", corroborated: "Sources agree, awaiting review", reported: "One source",
+    conflicting: "Sources disagree",
+};
+
+// Turn a research profile into headed lines of text. Only a curator's
+// decision reads as accepted. Every other fact names how far it got.
+function profileOutline(profile) {
+    if (profile.removed) {
+        return [{ heading: "Profile removed on " + profile.removed.removed_at,
+            lines: ["Nothing is collected for this person until a curator restores the profile."] }];
+    }
+    const span = (from, to, open) => from && to ? (from === to ? String(from) : from + "–" + to)
+        : from ? from + (open ? "–" : "") : to ? "–" + to : open ? "Current" : "Undated";
+    const post = p => [p.title || PROFILE_ROLES[p.kind] || p.kind, p.institution.name].filter(Boolean).join(" · ");
+    const now = profile.current;
+    const parts = profile.sections || [];
+    const checked = parts.map(part => part.checked_at).filter(Boolean).sort().pop();
+    const open = parts.filter(part => part.state !== "current");
+    const papers = profile.publications;
+    const tiers = Object.entries(papers.tiers || {}).filter(([, count]) => count)
+        .map(([tier, count]) => (tier === "unplaced" ? "position not reviewed " : tier + " ") + count);
+    const listed = papers.known;
+    const outline = [{
+        heading: now ? post(now) : "No current position is accepted",
+        lines: [
+            checked ? "Checked " + checked.slice(0, 10) + " · " + (parts.length - open.length) + " of "
+                + parts.length + " parts current" : "Not checked yet",
+            ...open.map(part => part.section + " — " + part.state + (part.reason ? " (" + part.reason + ")" : "")),
+        ],
+    }];
+    const add = (heading, lines) => { if (lines.length) outline.push({ heading, lines }); };
+    add("Identifiers", profile.identifiers.map(id =>
+        [id.scheme.replace("_", " "), id.value, PROFILE_STATUS[id.status] || id.status].join(" · ")));
+    add("Career", [...profile.positions].reverse().map(p =>
+        [span(p.start_year, p.end_year, p.current_as_of), post(p), PROFILE_STATUS[p.status] || p.status].join(" · ")));
+    const trained = links => links.map(link => [
+        [PROFILE_MENTORS[link.kind] || link.kind, link.training?.end_year].filter(Boolean).join(" "),
+        link.person.name, link.person.orcid && "ORCID " + link.person.orcid, link.training?.institution,
+        PROFILE_STATUS[link.status] || link.status,
+    ].filter(Boolean).join(" · "));
+    add("Mentors", trained(profile.lineage?.mentors || []));
+    add("Students and postdocs", trained(profile.lineage?.trainees || []));
+    add("Publications", [
+        papers.confirmed + " confirmed" + (papers.first_year ? " · " + span(papers.first_year, papers.last_year) : ""),
+        tiers.length && "By byline position — " + tiers.join(", "),
+        listed && "Listed by " + listed.sources.join(", ") + " — " + listed.known + " works, "
+            + listed.missing + " not in the library, " + listed.review + " awaiting review",
+    ].filter(Boolean));
+    add("Printed on papers", (profile.reported_institutions || []).slice(0, 8).map(r =>
+        [span(r.first_year, r.last_year), r.name, r.papers + (r.papers === 1 ? " paper" : " papers")].join(" · ")));
+    return outline;
+}
+
 // Use all profiles, even when the author picker is filtered. A short UUID
 // is a display hint only and must still distinguish two namesakes.
 function authorLabels(authors) {

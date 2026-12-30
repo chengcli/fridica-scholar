@@ -51,11 +51,15 @@ command comes from the Python installation and requires the P3 changes.
 | `scholar_paper` | Supply `paper_id` for immediate access to the paper, versions, source copies, byline and link states. |
 | `scholar_trajectory` | Supply `author_id` for confirmed papers, years, topics, collaborators and documented affiliations. A byline institution only describes that paper. |
 | `scholar_suggestions` | Supply `author_id` for pending links, revisions and evidence. |
+| `scholar_profile` | Supply `author_id` for identifiers, dated positions, publication counts, mentors, students and the state of each part of the [research profile](p7/README.md). Only `accepted` facts were decided by a curator. |
+| `scholar_lineage` | Supply `author_id` and optional `depth` from 1 to 4 for mentors, trainees and academic siblings. People under `named` and `probable` are not recorded facts. Not available with `--private`. |
 | `scholar_history` | Supply `paper_id` for the ordered audit trail, including earlier proposals and later curator decisions. |
 | `scholar_propose_authorship` | With proposals enabled, supply `paper_id`, `author_id` and specific nonblank `evidence` up to 8192 UTF-8 bytes. |
+| `scholar_propose_profile_source` | With proposals enabled, supply `author_id`, `kind` (`page`, `cv`, `thesis` or `genealogy`) and a public `url`. The address is registered unbound and supports nothing until it is bound to the person. |
 | `scholar_semantic_search` | With a reader grant, supply `query`, optional metadata `filters`, `limit` and `style`. Inspect evidence locations and fallback indicators. |
 
-The first six tools are available by default. List results accept a `limit`
+The tools that need neither proposals nor a reader grant are available by
+default. List results accept a `limit`
 of 1–50 (default 10) and an `offset`. Pass back `next_offset` until it is
 null. Timeline pages slice all four lists at the same offset. Article search
 returns the top matches in a single page. Tool payloads above 256 KiB produce

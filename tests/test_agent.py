@@ -18,6 +18,7 @@ COMMAND = str(Path(sys.executable).with_name("fridica-scholar-mcp"))
 AGENT, READER, CURATOR = "agent" * 6, "reader" * 6, "curator" * 6
 PAPER, AUTHOR = str(uuid4()), str(uuid4())
 PROPOSAL = {"paper_id": PAPER, "author_id": AUTHOR, "evidence": "Matching ORCID on page 1"}
+SOURCE = {"author_id": AUTHOR, "kind": "thesis", "url": "https://repository.example.edu/1"}
 
 
 @asynccontextmanager
@@ -109,12 +110,18 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
                         "trajectory",
                         "suggestions",
                         "history",
+                        "profile",
+                        "lineage",
                     )
                 },
             )
             self.assertTrue(all(t.annotations.readOnlyHint for t in tools))
             for name, args in [
                 ("propose_authorship", PROPOSAL),
+                ("propose_profile_source", SOURCE),
+                ("lineage", {"author_id": AUTHOR, "depth": 5}),
+                ("profile", {"author_id": "../papers"}),
+                ("profile", {"author_id": AUTHOR, "evidence": True}),
                 ("semantic_search", {"query": "water"}),
                 ("search", {"url": self.url}),
                 ("search", {"limit": True}),
@@ -147,6 +154,19 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
                         "Bearer " + AGENT,
                         {"limit": 2, "offset": 3, "tag": "A"},
                     ),
+                ],
+            )
+            self.http.reply = 200, {"lineage": {"mentors": [], "trainees": []}}
+            result = await c.call_tool("scholar_profile", {"author_id": AUTHOR})
+            self.assertEqual(result.structuredContent, self.http.reply[1])
+            await c.call_tool("scholar_lineage", {"author_id": AUTHOR, "depth": 3.0})
+            await c.call_tool("scholar_lineage", {"author_id": AUTHOR})
+            self.assertEqual(
+                [call[1] for call in self.http.calls[2:]],
+                [
+                    f"/v1/authors/{AUTHOR}/profile",
+                    f"/v1/authors/{AUTHOR}/lineage?depth=3",
+                    f"/v1/authors/{AUTHOR}/lineage?depth=2",
                 ],
             )
             self.http.reply = 200, {"title": "x" * (256 * 1024)}
@@ -201,6 +221,15 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
                 result = await c.call_tool(propose, PROPOSAL | override)
                 self.assertTrue(result.isError)
                 self.assertNotIn(CURATOR, result.model_dump_json())
+            source = "scholar_propose_profile_source"
+            self.assertFalse(tools[source].annotations.readOnlyHint)
+            for override in (
+                {"kind": "linkedin"},
+                {"url": "file:///etc/passwd"},
+                {"binding": "curator"},
+                {"author_id": "me"},
+            ):
+                self.assertTrue((await c.call_tool(source, SOURCE | override)).isError)
             for override in (
                 {"encoder": "/tmp"},
                 {"filters": {"url": self.url}},
@@ -241,4 +270,16 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
                         },
                     ),
                 ],
+            )
+            self.http.reply = 200, {"id": str(uuid4()), "binding": "unbound"}
+            proposed = await c.call_tool(source, SOURCE)
+            self.assertEqual(proposed.structuredContent["binding"], "unbound")
+            self.assertEqual(
+                self.http.calls[-1],
+                (
+                    "POST",
+                    f"/v1/authors/{AUTHOR}/profile-sources",
+                    "Bearer " + AGENT,
+                    {"kind": "thesis", "locator": SOURCE["url"]},
+                ),
             )

@@ -722,6 +722,10 @@ for hit in result["results"]:
 - The server applies the grant and paper filters before ranking. Confirmed
   authorship, year, collection and tag rules follow the metadata API. An exact
   DOI, bibcode or arXiv match stays first.
+- With one author in `filters["author_ids"]`, `tiers=["A", "B"]` keeps the
+  papers where that person is the sole or first author by reviewed byline
+  position. See the [writing corpus](../p7/README.md#list-works-and-build-the-corpus).
+  A personal library cannot ask for tiers.
 - Lexical search keeps strict matching for short keyword queries. For questions
   with 3–24 distinct indexed words, it drops common English words and looks
   for word variants using alphabetic English stem prefixes of at least four

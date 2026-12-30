@@ -275,6 +275,78 @@ async function study(item,offset,signal) {
         }
     } catch(e) {if (!signal.aborted) status.textContent=e.message;}
 }
+const ROLES={undergraduate:"Undergraduate",masters:"Master's",doctoral:"PhD",postdoctoral:"Postdoc",
+    faculty:"Faculty",research_staff:"Research staff",visiting:"Visiting",emeritus:"Emeritus",industry:"Industry"};
+function years(p) {
+    const from=p.start_year, to=p.end_year;
+    if (from && to) return from===to ? String(from) : from+"–"+to;
+    if (from) return p.current_as_of ? from+"–" : String(from);
+    return to ? "–"+to : p.current_as_of ? "Current" : "Undated";
+}
+function role(p) {
+    return [p.title || ROLES[p.kind], p.institution].filter(Boolean).join(" · ");
+}
+const MENTORING={doctoral_advisor:"PhD",doctoral_coadvisor:"PhD, co-advisor",masters_advisor:"master's",
+    undergraduate_advisor:"undergraduate",postdoctoral_mentor:"postdoc"};
+function trained(slot,label,links) {
+    if (!links.length) return;
+    const row=node("div",null,"post"), people=node("span");
+    links.slice(0,4).forEach((link,i)=>{
+        if (i) people.append(" · ");
+        // A person in the current results can be selected. Others are a name.
+        const listed=link.id && facets.get("author/"+link.id);
+        const name=listed ? facetLink(listed) : node("span",link.name);
+        const stage=[MENTORING[link.kind],link.year].filter(Boolean).join(" ");
+        people.append(name," ("+stage+")");
+        name.title=[link.institution,link.status==="accepted" ? "Accepted by a curator" :
+            "Independent sources agree, awaiting review"].filter(Boolean).join(" · ");
+    });
+    if (links.length>4) people.append(" · "+(links.length-4)+" more");
+    const reviewed=links.every(link=>link.status==="accepted");
+    row.append(node("small",label),people,node("span",reviewed ? "✓" : "◦","mark"));
+    slot.append(row);
+}
+async function career(item,slot,signal) {
+    let card;
+    try {card=await api("profile",{author:item.profile.id},signal);}
+    catch(e) {return;}
+    if (signal.aborted || !card) return;
+    if (card.current) slot.append(node("p",role(card.current),"headline"));
+    const parts=card.sections||[];
+    const checked=parts.map(s=>s.checked_at).filter(Boolean).sort().pop();
+    if (checked) slot.append(node("p","Checked "+checked.slice(0,7)+" · "+parts.filter(s=>s.state==="current").length+" of "+parts.length+" sections current","checked"));
+    const others=card.identifiers.filter(i=>i.scheme!=="orcid" && i.status==="accepted");
+    if (others.length) slot.append(node("p",others.map(i=>i.scheme.replace("_"," ")+" "+i.value).join(" · "),"hint"));
+    if (card.positions.length) {
+        slot.append(node("h4","Career"));
+        for (const p of [...card.positions].reverse()) {
+            const row=node("div",null,"post");
+            const accepted=p.status==="accepted";
+            const mark=node("span",accepted ? "✓" : "◦","mark");
+            mark.title=accepted ? "Accepted by a curator" : "Independent sources agree, awaiting review";
+            const what=node("span",role(p));
+            what.title=[p.department,p.research_group].filter(Boolean).join(" · ");
+            row.append(node("small",years(p)),what,mark);
+            slot.append(row);
+        }
+    }
+    const lineage=card.lineage||{mentors:[],trainees:[]};
+    if (lineage.mentors.length || lineage.trainees.length) {
+        slot.append(node("h4","Lineage"));
+        trained(slot,"Mentors",lineage.mentors);
+        trained(slot,"Students",lineage.trainees);
+    }
+    if (card.reported_institutions.length) {
+        slot.append(node("h4","Printed on papers"));
+        for (const r of card.reported_institutions.slice(0,5)) {
+            const row=node("div",null,"post");
+            const span=r.first_year ? (r.first_year===r.last_year ? r.first_year : r.first_year+"–"+r.last_year) : "Undated";
+            row.append(node("small",String(span)),node("span",r.name),node("span",r.papers,"mark"));
+            slot.append(row);
+        }
+        slot.append(node("p","Institutions on bylines. These are not employment dates.","hint"));
+    }
+}
 function offsetTo(index) {
     const next=Math.floor(index/size)*size;
     if (next!==offset) {offset=next;render();}
@@ -299,8 +371,10 @@ function focusResults(key) {
             panel.append(node("h2","Research history"),node("h3",facet.name));
             if (facet.profile.orcid) panel.append(external("ORCID "+facet.profile.orcid+" ↗","https://orcid.org/"+encodeURIComponent(facet.profile.orcid)));
             if (state.private) {
-                panel.append(node("p","Confirmed papers in this library","hint"));
+                const profile=node("div",null,"career");
+                panel.append(profile,node("p","Confirmed papers in this library","hint"));
                 studyRequest=new AbortController();
+                career(facet,profile,studyRequest.signal);
                 study(facet,0,studyRequest.signal);
             } else {
                 for (const {hit} of [...visible].sort((a,b)=>(b.hit.year||0)-(a.hit.year||0)))
@@ -541,6 +615,28 @@ async function update() {
             row.append(node("strong",d.decision),node("span",(d.title||"Revision "+d.id.slice(0,12))+" · "+d.edits+" corrections · "+d.ignored+" ignored"),
                 node("small","Local reviewer · "+new Date(d.time*1000).toLocaleString()+" · "+d.version.slice(0,8)));
             $("activity").append(row);
+        }
+        $("profiles").hidden=!dash.profiles;
+        if (dash.profiles) {
+            const count=p=>p.waiting.corroborated+p.waiting.reported+p.waiting.conflicting+p.waiting.identifiers;
+            $("profilesSummary").textContent="Research profiles · "+dash.profiles.length+" in progress · "+dash.profiles.reduce((n,p)=>n+count(p),0)+" facts awaiting review";
+            $("profileRows").replaceChildren();
+            for (const p of dash.profiles) {
+                const row=node("div",null,"task"), who=node("div"), parts=node("div");
+                who.append(node("b",p.name),node("small",p.orcid||"No ORCID"));
+                for (const [name,state] of p.sections) {
+                    const chip=node("i",name,"part "+state);
+                    chip.title=name+": "+state;
+                    parts.append(chip);
+                }
+                const next=p.waiting.conflicting ? p.waiting.conflicting+" conflicts to decide"
+                    : p.waiting.corroborated ? p.waiting.corroborated+" corroborated facts to accept"
+                    : count(p) ? count(p)+" reported facts to check"
+                    : p.run && ["ready","paused"].includes(p.run.state) ? "Run "+p.run.state+(p.run.reason ? " · "+p.run.reason : "")
+                    : "Nothing waiting";
+                row.append(who,parts,node("span",next));
+                $("profileRows").append(row);
+            }
         }
         $("health").textContent=[dash.library.library_id && "Library "+dash.library.library_id.slice(0,8),dash.online?"Database online":"Database offline",dash.companion?"Review connected":"Review offline"].filter(Boolean).join(" · ");
         options($("batch"),[["","Current work"],...dash.batches.map(b=>[b.id,"Batch "+b.id.slice(0,6)+" · "+new Date(b.updated).toLocaleDateString()+" · "+b.items.length+" jobs"])]);
