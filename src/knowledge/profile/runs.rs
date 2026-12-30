@@ -1219,20 +1219,28 @@ mod tests {
         );
         assert_eq!(noted["sections"][2]["acknowledged"], true);
 
-        // Snapshot text is readable only by curator work.
-        let role = format!("reader_{}", Uuid::new_v4().simple());
+        // Snapshot text is readable only by curator work. The policy binds
+        // the runtime role, which owns nothing. A test role that owns the
+        // table is put under the policy. A superuser needs another role.
         let mut tx = pool.begin().await?;
-        sqlx::query(&format!("CREATE ROLE {role}"))
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query(&format!(
-            "GRANT SELECT ON scholar_profile_snapshots TO {role}"
-        ))
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query(&format!("SET LOCAL ROLE {role}"))
-            .execute(&mut *tx)
-            .await?;
+        let superuser: bool =
+            sqlx::query_scalar("SELECT rolsuper FROM pg_roles WHERE rolname=current_user")
+                .fetch_one(&mut *tx)
+                .await?;
+        if superuser {
+            let role = format!("reader_{}", Uuid::new_v4().simple());
+            for statement in [
+                format!("CREATE ROLE {role}"),
+                format!("GRANT SELECT ON scholar_profile_snapshots TO {role}"),
+                format!("SET LOCAL ROLE {role}"),
+            ] {
+                sqlx::query(&statement).execute(&mut *tx).await?;
+            }
+        } else {
+            sqlx::query("ALTER TABLE scholar_profile_snapshots FORCE ROW LEVEL SECURITY")
+                .execute(&mut *tx)
+                .await?;
+        }
         let count = "SELECT count(*) FROM scholar_profile_snapshots";
         assert_eq!(
             sqlx::query_scalar::<_, i64>(count)
