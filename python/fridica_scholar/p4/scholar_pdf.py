@@ -45,6 +45,36 @@ def render(page, scale):
     return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
 
 
+def reading_order(blocks, width):
+    """Suggest column order between spanning elements. Never drop blocks."""
+    ordered, band = [], []
+    middle = width / 2
+
+    def flush():
+        left = [b for b in band if b["bbox_pt"][2] <= middle]
+        right = [b for b in band if b["bbox_pt"][0] >= middle]
+        if (
+            len(left) >= 2
+            and len(right) >= 2
+            and max(left[0]["bbox_pt"][1], right[0]["bbox_pt"][1])
+            < min(left[-1]["bbox_pt"][3], right[-1]["bbox_pt"][3])
+        ):
+            ordered.extend(left + right)
+        else:
+            ordered.extend(band)
+        band.clear()
+
+    for block in sorted(blocks, key=lambda b: (b["bbox_pt"][1], b["bbox_pt"][0])):
+        x, _, u, _ = block["bbox_pt"]
+        if x < middle < u:
+            flush()
+            ordered.append(block)
+        else:
+            band.append(block)
+    flush()
+    return ordered
+
+
 def native(page, number):
     """Seed text only. Other ink and reading order require inspection."""
     flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
@@ -66,7 +96,6 @@ def native(page, number):
             style.update(bold=bool(span["flags"] & 16), italic=bool(span["flags"] & 2))
         blocks.append(
             {
-                "id": f"p{number}b{len(blocks) + 1}",
                 "bbox_pt": list(box),
                 "method": "native",
                 "style": style,
@@ -74,7 +103,124 @@ def native(page, number):
                 "issues": [],
             }
         )
+    blocks = reading_order(blocks, page.rect.width)
+    for index, block in enumerate(blocks, 1):
+        block["id"] = f"p{number}b{index}"
     return blocks
+
+
+def block_map(pages):
+    """Compact navigation hints. Always retain full precision in the draft."""
+    for page in pages:
+        for block in page["blocks"]:
+            text = " ".join(block["content"]["text"].split())
+            snippet = text if len(text) <= 56 else text[:36] + "…" + text[-16:]
+            box = ",".join(str(round(v)) for v in block["bbox_pt"])
+            yield f"{block['id']} {box} {snippet}\n"
+
+
+def figure(box, caption, labels, description=None):
+    return {
+        "bbox_pt": list(box),
+        "style": {},
+        "method": "mixed",
+        "issues": [],
+        "content": {
+            "kind": "figure",
+            "caption": caption,
+            "labels": labels,
+            "description": description,
+        },
+    }
+
+
+def native_rows(page_number, box, columns, count):
+    """Read a tightly cropped body with one native word per cell, or fail closed."""
+    check(columns > 0 and count > 0 and columns * count <= 1000000, "Check grid dimensions")
+    with pymupdf.open(PDF) as pdf:
+        check(1 <= page_number <= len(pdf), "Invalid page number")
+        page = pdf[page_number - 1]
+        area = pymupdf.Rect(box)
+        check(not area.is_empty and area in page.rect, "Invalid table body box")
+        words = []
+        for x, y, u, v, word, *_ in page.get_text("words"):
+            rect = pymupdf.Rect(x, y, u, v) * page.rotation_matrix
+            if area.intersects(rect):
+                check(rect in area, "Clipped word at table edge")
+                words.append((rect, word))
+    check(len(words) == columns * count, "Wrong word count. Inspect blanks, spans and wrapping.")
+    words.sort(key=lambda w: w[0].y0)
+    rows = []
+    for i in range(0, len(words), columns):
+        row = words[i : i + columns]
+        check(row[-1][0].y0 - row[0][0].y0 <= 1.5, "Uneven row baselines")
+        if rows:
+            check(row[0][0].y0 - words[i - 1][0].y0 > 1.5, "Ambiguous row boundary")
+        rows.append(sorted(row, key=lambda w: w[0].x0))
+    for j in range(1, columns):
+        check(
+            max(r[j - 1][0].x1 for r in rows) < min(r[j][0].x0 for r in rows),
+            "Overlapping columns",
+        )
+    return [[value for _, value in row] for row in rows]
+
+
+def table(box, caption, rows, *, header_rows):
+    """Expand a verified rectangular grid. Preserve strings and flag unknown cells."""
+    check(rows and rows[0] and 0 <= header_rows <= len(rows), "Check table dimensions")
+    width = len(rows[0])
+    cells = []
+    unreadable = False
+    for r, row in enumerate(rows, 1):
+        check(isinstance(row, list) and len(row) == width, "Uneven grid. Check for cell spans.")
+        for c, value in enumerate(row, 1):
+            check(isinstance(value, str) or value is None, "Transcribe cell values as strings")
+            unreadable |= value is None
+            cells.append(
+                {
+                    "row": r,
+                    "column": c,
+                    "role": "header" if r <= header_rows else "data",
+                    "text": value,
+                }
+            )
+    return {
+        "bbox_pt": list(box),
+        "style": {},
+        "method": "mixed",
+        "issues": ["table"] if unreadable else [],
+        "content": {
+            "kind": "table",
+            "caption": caption,
+            "rows": len(rows),
+            "columns": width,
+            "cells": cells,
+        },
+    }
+
+
+def submit(doc):
+    """Finalize an edited draft without clearing any uncertainty flags."""
+    ids = {}
+    for page in doc["pages"]:
+        n = page["number"]
+        issues = set(page["issues"])
+        for index, block in enumerate(page["blocks"], 1):
+            old = block.get("id")
+            key = f"p{n}b{index}"
+            if "continues" in block:
+                prior = block["continues"]
+                check(prior in ids, f"{key} missing predecessor {prior}")
+                block["continues"] = ids[prior]
+            if old:
+                check(old not in ids, f"Duplicate draft ID {old}")
+                ids[old] = key
+            block["id"] = key
+            issues.update(block["issues"])
+        page["issues"] = sorted(issues)
+        if issues and page["state"] == "ok":
+            page["state"] = "partial"
+    save(MANIFEST, doc)
 
 
 def overview(sheet, image, number):
@@ -93,12 +239,38 @@ def overview(sheet, image, number):
     return sheet
 
 
+def exponent_checks(page, number, checks):
+    """Spot missing signs in mostly signed scientific notation. Never infer a value."""
+    unsigned = []
+    signed = 0
+    for x, y, u, v, word, *_ in page.get_text("words"):
+        if re.search(r"\d[Ee][+−-]\d+$", word):
+            signed += 1
+        elif re.search(r"\d[Ee]\d+$", word):
+            unsigned.append((word, pymupdf.Rect(x, y, u, v)))
+    if signed < 4 or signed < 4 * len(unsigned):
+        return
+    for word, rect in unsigned:
+        box = (rect * page.rotation_matrix) & page.rect
+        if box.is_empty:
+            continue
+        item = {"page": number, "bbox_pt": list(box), "native": word}
+        # Keep the visual check small even for malformed fonts or dense tables.
+        if len(checks) < 16 and box.width <= 160 and box.height <= 64:
+            clip = (box + (-8, -6, 8, 6)) & page.rect
+            name = f"exponent-{len(checks) + 1:02}.png"
+            page.get_pixmap(clip=clip, dpi=432, annots=False).save(SCRATCH / name)
+            item["crop"] = name
+        checks.append(item)
+
+
 def prepare(pdf):
     check(
         not any(OUTPUT.iterdir()) and not (SCRATCH / "draft.json").exists(), "Output already exists"
     )
     (OUTPUT / "pages").mkdir()
     pages = []
+    checks = []
     sheet = None
     budget = 512 * 1024 * 1024
     for n, page in enumerate(pdf, 1):
@@ -116,6 +288,7 @@ def prepare(pdf):
             "height_px": image.height,
         }
         blocks = native(page, n)
+        exponent_checks(page, n, checks)
         # Intentionally incomplete until the extractor has checked all content.
         pages.append(
             {
@@ -135,6 +308,11 @@ def prepare(pdf):
             )
     if sheet:
         sheet.save(SCRATCH / f"overview-{(len(pdf) + 5) // 6:03}.png")
+    with (SCRATCH / "map.txt").open("w", encoding="utf-8") as stream:
+        stream.writelines(block_map(pages))
+    if checks:
+        save(SCRATCH / "exponents.json", checks)
+        print("Check unusual exponent signs against the original ink. See scratch/exponents.json.")
     producer = {
         "name": "Scholar native draft",
         "version": "1",
@@ -171,6 +349,10 @@ def grid(content):
 def finish(pdf):
     from jsonschema import Draft202012Validator
 
+    check(
+        not Path("__pycache__").exists(),
+        "Move generated __pycache__ into scratch/ and use python -B",
+    )
     data = MANIFEST.read_bytes()
     check(len(data) <= 16 * 1024 * 1024, "Manifest too large")
     doc = json.loads(data)
@@ -313,5 +495,9 @@ def audit(pdf):
 
 
 if __name__ == "__main__":
+    mode = sys.argv[1]
+    if mode == "seed":
+        PDF = Path("../input.pdf")
+        mode = "prepare"
     with pymupdf.open(PDF) as source:
-        {"prepare": prepare, "finish": finish, "audit": audit}[sys.argv[1]](source)
+        {"prepare": prepare, "finish": finish, "audit": audit}[mode](source)

@@ -205,12 +205,15 @@ class ArticleTests(unittest.TestCase):
         (prompt,) = cwd.glob("*.md")
         self.passes.append(prompt.name)
         self.assertEqual(input, prompt.read_bytes())
+        if prompt.name == "parse-pdf.md":
+            self.assertEqual(env.pop("PYTHONDONTWRITEBYTECODE"), "1")
         self.assertTrue(set(env) <= {"PATH", "HOME", "CODEX_HOME"})
         if prompt.name == "classify-margin.md":
             self.assertFalse((cwd / "input.pdf").exists())
         else:
             self.assertEqual((cwd / "input.pdf").read_bytes(), self.source.read_bytes())
-        self.assertEqual(list((cwd / "scratch").iterdir()), [])
+        if prompt.name != "parse-pdf.md":
+            self.assertEqual(list((cwd / "scratch").iterdir()), [])
         (cwd / "scratch/private").write_text("private")
         result = command[command.index("--output-last-message") + 1]
         schema = command[command.index("--output-schema") + 1]
@@ -252,6 +255,8 @@ class ArticleTests(unittest.TestCase):
         (prompt,) = cwd.glob("*.md")
         self.passes.append(prompt.name)
         self.assertEqual(input, prompt.read_bytes())
+        if prompt.name == "parse-pdf.md":
+            self.assertEqual(env.pop("PYTHONDONTWRITEBYTECODE"), "1")
         self.assertTrue(set(env) <= {"PATH", "HOME", "USER", "LOGNAME", "CLAUDE_CONFIG_DIR"})
         self.assertEqual((cwd / "input.pdf").read_bytes(), self.source.read_bytes())
         schema = json.loads(command[command.index("--json-schema") + 1])
@@ -286,7 +291,11 @@ class ArticleTests(unittest.TestCase):
         if prompt.name == "parse-pdf.md":
             self.assertEqual(result, "receipt.json")
             self.assertIn(b"scholar.article/1", input)
-            self.assertEqual(list((cwd / "out").iterdir()), [])
+            if (cwd / "scratch/draft.json").exists():
+                self.assertEqual(list((cwd / "out").iterdir()), [cwd / "out/pages"])
+                self.assertTrue((cwd / "scratch/map.txt").is_file())
+            else:
+                self.assertEqual(list((cwd / "out").iterdir()), [])
             shutil.copytree(self.job / "out", cwd / "out", dirs_exist_ok=True)
             shutil.copyfile(self.job / "receipt.json", cwd / result)
             return
@@ -379,6 +388,127 @@ class ArticleTests(unittest.TestCase):
             self.assertIn("p1b6", checks[0]["inspect"])
             self.assertFalse((folder / "audit.json").exists())
 
+    def test_host_prepares_draft_before_extraction_only(self):
+        run = subprocess.run
+
+        def extract(command, **kwargs):
+            cwd = kwargs["cwd"]
+            if (cwd / "parse-pdf.md").exists():
+                draft = article._document((cwd / "scratch/draft.json").read_bytes(), "document")
+                self.assertEqual(draft["source_sha256"], self.doc["source_sha256"])
+                self.assertEqual(draft["pages"][0]["issues"], ["tool"])
+                self.assertTrue((cwd / "out/pages/0001.png").exists())
+                self.assertFalse((cwd / "out/document.json").exists())
+                run(
+                    [sys.executable, "-c", "import scholar_pdf"],
+                    cwd=cwd, env=kwargs["env"], check=True,
+                )
+                self.assertFalse((cwd / "__pycache__").exists())
+            else:
+                self.assertFalse((cwd / "scratch/draft.json").exists())
+            self.codex(command, **kwargs)
+
+        with patch.object(subprocess, "run", side_effect=extract):
+            parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertEqual(self.passes, ["parse-pdf.md", "audit-pdf.md"])
+
+    def test_failed_local_render_leaves_clean_workspace_for_fallback(self):
+        def fail(command, work, timeout, cancel, prompt, options):
+            self.assertEqual(command[1], "-I")
+            self.assertNotEqual(Path(command[2]).parent, work.parent)
+            self.assertNotIn("SCHOLAR_TOKEN", options["env"])
+            (work / "out/pages").mkdir()
+            (work / "scratch/draft.json").write_text("truncated")
+            return False
+
+        with (
+            article._stage_pdf(
+                self.source, self.output, allow_provider=True, expected_sha256=None
+            ) as staged,
+            patch.object(article, "_launch", side_effect=fail),
+        ):
+            article._prepare_draft(staged.job, 10, None)
+            for name in ("scratch", "out"):
+                self.assertFalse(list((staged.job / name).iterdir()))
+
+    def test_column_draft_and_edit_keep_coverage_ids_and_uncertainty(self):
+        from fridica_scholar.p4 import scholar_pdf
+
+        blocks = [
+            {"id": str(i), "bbox_pt": box, "issues": []}
+            for i, box in enumerate([
+                [5, 2, 95, 8], [5, 10, 45, 20], [55, 10, 95, 20],
+                [5, 21, 45, 30], [55, 21, 95, 30], [5, 32, 95, 40],
+            ])
+        ]
+        ordered = scholar_pdf.reading_order(blocks, 100)
+        self.assertEqual([b["id"] for b in ordered], ["0", "1", "3", "2", "4", "5"])
+        ordered[3]["continues"] = "3"
+        ordered[4]["issues"] = ["math"]
+        page = {"blocks": ordered, "number": 1, "issues": [], "state": "ok"}
+        with patch.object(scholar_pdf, "MANIFEST", self.manifest):
+            scholar_pdf.submit({"pages": [page]})
+        saved = json.loads(self.manifest.read_bytes())["pages"][0]
+        self.assertEqual(saved["state"], "partial")
+        self.assertEqual(saved["issues"], ["math"])
+        self.assertEqual(saved["blocks"][3]["continues"], "p1b3")
+        self.assertEqual(saved["blocks"][3]["id"], "p1b4")
+
+    def test_draft_helpers_preserve_printed_values_and_require_complete_rows(self):
+        from fridica_scholar.p4 import scholar_pdf
+
+        box = [10, 10, 80, 60]
+        rows = [["A", "B"], ["0.00", "−3"], ["", None]]
+        block = scholar_pdf.table(box, None, rows, header_rows=1)
+        self.assertEqual(block["issues"], ["table"])
+        cells = block["content"]["cells"]
+        self.assertEqual([c["text"] for c in cells], ["A", "B", "0.00", "−3", "", None])
+        self.assertEqual([c["role"] for c in cells], ["header"] * 2 + ["data"] * 4)
+        article._table(block["content"], block["issues"])
+        for invalid in ([["a"], ["1", "2"]], [["a"], [3.0]]):
+            with self.assertRaises(ValueError):
+                scholar_pdf.table(box, None, invalid, header_rows=1)
+        figure = scholar_pdf.figure(box, "Figure 1", ["x", "y"])
+        self.assertEqual(figure["bbox_pt"], box)
+        self.assertIsNone(figure["content"]["description"])
+
+    def test_native_table_body_preserves_values_and_rejects_ambiguous_layouts(self):
+        import pymupdf
+
+        from fridica_scholar.p4 import scholar_pdf
+
+        path = self.job.parent / "grid.pdf"
+        with pymupdf.open() as pdf:
+            page = pdf.new_page(width=200, height=150)
+            for x, y, word in [(90, 60, "1.00"), (20, 40, "03"), (20, 60, "04"), (90, 40, "-2")]:
+                page.insert_text((x, y), word, fontsize=10)
+            pdf.save(path)
+        with patch.object(scholar_pdf, "PDF", path):
+            box = [10, 20, 145, 70]
+            rows = scholar_pdf.native_rows(1, box, 2, 2)
+            self.assertEqual(rows, [["03", "-2"], ["04", "1.00"]])
+            for area, columns, count in ((box, 1, 4), (box, 2, 3), ([22, 20, 145, 70], 2, 2)):
+                with self.assertRaises(ValueError):
+                    scholar_pdf.native_rows(1, area, columns, count)
+
+    def test_unusual_unsigned_exponent_gets_a_crop_without_changing_native_text(self):
+        import pymupdf
+
+        from fridica_scholar.p4 import scholar_pdf
+
+        with pymupdf.open() as pdf, patch.object(scholar_pdf, "SCRATCH", self.job):
+            page = pdf.new_page()
+            page.insert_text((30, 60), "2.05E100")
+            checks = []
+            scholar_pdf.exponent_checks(page, 1, checks)
+            self.assertEqual(checks, [])
+            page.insert_text((30, 90), "4.05E+01 2.32E-03 5.21E+02 2.33E+01")
+            scholar_pdf.exponent_checks(page, 1, checks)
+            self.assertEqual(len(checks), 1)
+            self.assertEqual(checks[0]["native"], "2.05E100")
+            self.assertTrue((self.job / checks[0]["crop"]).is_file())
+            self.assertIn("2.05E100", page.get_text())
+
     def test_opt_in_usage_reports_only_numeric_counts_and_pass(self):
         def fake(command, **kwargs):
             self.assertIn("--json", command)
@@ -404,6 +534,7 @@ class ArticleTests(unittest.TestCase):
         ]
         self.assertEqual([row["pass"] for row in reports], ["parse-pdf.md", "audit-pdf.md"])
         self.assertEqual(reports[0]["usage"]["cached_input_tokens"], 900)
+        self.assertEqual(reports[0]["usage"]["uncached_input_tokens"], 1500)
 
     def test_usage_mode_preserves_outage_detection(self):
         def fail(command, **kwargs):

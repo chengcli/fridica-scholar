@@ -42,7 +42,13 @@ need local OCR. A production runner must apply the isolation policy below.
 )
 ```
 
-The example runs the extraction pass alone. Use the packaged CLI for
+The example runs the extraction pass alone. The packaged CLI prepares
+`scratch/draft.json`, `scratch/map.txt`, numbered overview sheets and
+`out/pages/` before calling the model. In a manual job, run
+`python -I scholar_pdf.py prepare` in the fresh workspace or let the
+extractor invoke it. Every draft page is provisional. Only the edited
+`out/document.json` and its verified rasters are eligible for upload.
+Use the packaged CLI for
 [targeted recovery and the final integrity audit](README.md#how-the-parser-handles-difficult-pages).
 
 During section recovery, `sections.json` ties each block ID to a physical
