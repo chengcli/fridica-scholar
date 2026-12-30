@@ -53,9 +53,10 @@ jobs:
       - name: Check formatting, versions and release rules
         if: steps.branch.outputs.build == 'true'
         run: |
-          python -m pip install pre-commit==4.7.0 ruff==0.17.8
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements-dev.txt
           rustup component add rustfmt
-          pre-commit run --all-files --show-diff-on-failure
+          .venv/bin/pre-commit run --all-files --show-diff-on-failure
           python -m unittest discover -s .github/scripts -p 'test_*.py' -v
           python -m unittest discover -s tests -p test_lightsail_backup.py -v
       - name: Validate GitHub Actions workflows

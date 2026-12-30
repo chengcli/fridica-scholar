@@ -140,8 +140,10 @@ SCHOLAR_PDF_USAGE=1 fridica-scholar import --batch "$BATCH" --allow-provider --p
 With `SCHOLAR_PDF_USAGE=1`, Scholar writes a `Scholar PDF usage` line to
 stderr after each provider exit. It includes the pass name, provider and
 reported token counts, or null if unavailable. An interrupted call may
-have no report. Cached input accounting differs by provider. Keep those
-fields separate when comparing runs. The counts exclude article text,
+have no report. When Codex supplies both input counts, Scholar also
+reports `uncached_input_tokens` by subtracting cached input from total
+input. Compare uncached input, cached input and output separately across
+similar papers. Include all recovery and audit passes. The counts exclude article text,
 paths and tool output. The normal JSON result stays on stdout.
 
 Open the [live batch dashboard](progress.md) at `progress.html` next to the
@@ -168,10 +170,23 @@ provider call gets a fresh workspace and a separate 30-minute timeout. A clean
 parse takes two calls. Difficult pages incur extra calls for recovery,
 assessment and sometimes a second audit. All use the same provider permission.
 
-To keep repeated work local, Scholar stages a [Python helper](../../python/fridica_scholar/p4/scholar_pdf.py)
-with extraction and audit jobs. It prepares provisional native text, boxes,
-page images and thumbnails. Every draft page starts flagged for inspection.
-The agent handles reading order and scientific content. The auditor gets a
+Before the first model call, Scholar runs its packaged [Python helper](../../python/fridica_scholar/p4/scholar_pdf.py)
+in a separate local process. It prepares native text, boxes, provisional
+column order, page images, thumbnails and a compact block map. Every page
+starts flagged for inspection. If the helper exits unsuccessfully, Scholar
+discards the incomplete draft so the agent can use alternative tools.
+A cancellation or timeout stops the job.
+
+The agent verifies reading order and scientific content. It can use
+`submit(doc)` to renumber edited blocks, update continuation links and
+collect page issues. For simple tables, `native_rows` reads a rectangular
+body with one native word per cell. It requires an explicit page, box,
+row count and column count. It rejects clipped words, irregular rows,
+overlapping columns and mismatched counts. The agent still checks every
+cell against the image and its printed headers. When signed scientific
+notation dominates a page, the helper lists unusual unsigned exponents
+in `scratch/exponents.json` and renders up to 16 detail crops. Only the
+printed symbols can establish a transcription. The auditor gets a
 fresh helper to compare pixels and transcriptions across every page, plus
 [repair instructions](../../python/fridica_scholar/p4/audit-repairs.md)
 for flags, changes, prior repairs or uncertainty. The helper cannot issue

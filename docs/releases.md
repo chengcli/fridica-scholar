@@ -8,12 +8,26 @@ has a PR to `main`, the PR handles its checks. Converting it to a draft cancels
 active PR checks. A tag push does not start another build.
 
 The first job runs the local pre-commit hooks, tests the release helper and
-checks the workflow definitions with actionlint. Run the local checks with
-Python 3.11 or newer, Rust with rustfmt, and the same pre-commit and Ruff versions as CI.
+checks the workflow definitions with actionlint. With Python 3.11 or newer
+and Rust with rustfmt, set up the hooks once per checkout from the repository
+root on macOS or Linux. Skip the first command if you already have a `.venv`.
 
 ```sh
-python -m pip install pre-commit==4.7.0 ruff==0.17.8
-pre-commit run --all-files --show-diff-on-failure
+python -m venv .venv
+.venv/bin/python -m pip install -r requirements-dev.txt
+.venv/bin/pre-commit install
+```
+
+The hooks use `.venv` even when the shell has another environment active.
+Repeat the install from `requirements-dev.txt` when the pins change.
+Ruff applies safe fixes to staged Python files. When it changes a file,
+review the diff, stage the intended changes and retry the commit. CI also
+fails if any fixes are still needed.
+
+To check all tracked files and run the release checks locally, run
+
+```sh
+.venv/bin/pre-commit run --all-files --show-diff-on-failure
 python -m unittest discover -s .github/scripts -p 'test_*.py' -v
 actionlint
 ```

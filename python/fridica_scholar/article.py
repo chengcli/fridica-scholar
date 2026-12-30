@@ -13,10 +13,11 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
-from importlib.resources import files
+from importlib.resources import as_file, files
 from pathlib import Path
+from threading import Event
 
 _PARSE_TIMEOUT = 1800
 _MAX_FILE = 16 * 1024 * 1024
@@ -596,6 +597,13 @@ def _usage(provider, stream, prompt_name):
         ):
             if type(usage.get(key)) is int and 0 <= usage[key] < 2**63:
                 counts[key] = usage[key]
+    if (
+        provider == "codex"
+        and "input_tokens" in counts
+        and "cached_input_tokens" in counts
+        and counts["cached_input_tokens"] <= counts["input_tokens"]
+    ):
+        counts["uncached_input_tokens"] = counts["input_tokens"] - counts["cached_input_tokens"]
     report = {"provider": provider, "pass": prompt_name, "usage": counts or None}
     with suppress(OSError, ValueError):
         sys.stderr.write("Scholar PDF usage " + json.dumps(report) + "\n")
@@ -620,6 +628,8 @@ def _execute(job, timeout, *, cancel=None, prompt_name="parse-pdf.md", result="r
             "stdout": stdout,
             "stderr": subprocess.DEVNULL if claude else reply,
         }
+        if prompt_name == "parse-pdf.md":
+            options["env"]["PYTHONDONTWRITEBYTECODE"] = "1"
         ok = _launch(command, job, timeout, cancel, prompt_name, options)
         if measure:
             outage = False
@@ -650,8 +660,9 @@ def _launch(command, job, timeout, cancel, prompt_name, options):
         # Read the staged prompt directly so a blocked stdin write cannot delay cancellation.
         if cancel.is_set():
             raise _stopped("cancelled")
+        stdin = (job / prompt_name).open("rb") if prompt_name else nullcontext(subprocess.DEVNULL)
         with (
-            (job / prompt_name).open("rb") as prompt,
+            stdin as prompt,
             subprocess.Popen(
                 command, stdin=prompt, start_new_session=os.name == "posix", **options
             ) as process,
@@ -677,7 +688,35 @@ def _launch(command, job, timeout, cancel, prompt_name, options):
     except subprocess.CalledProcessError:
         return False
     except OSError:
+        if prompt_name is None:
+            return False  # Optional local preprocessing failed to start.
         raise ArticleError(f"Could not start the {provider_label()} CLI") from None
+
+
+def _prepare_draft(job, timeout, cancel):
+    """Run only the packaged helper, before the provider can write to the job."""
+    if timeout <= 0:
+        return
+    with tempfile.TemporaryDirectory(dir=job) as tmp:
+        work = Path(tmp)
+        (work / "scratch").mkdir()
+        (work / "out").mkdir()
+        # Keep PyMuPDF off worker threads and don't pass credentials or load
+        # Python modules from a job. A failed native render leaves no partial draft.
+        options = {
+            "cwd": work,
+            "env": {k: os.environ[k] for k in ("SYSTEMROOT", "TMPDIR", "TEMP") if k in os.environ},
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+        }
+        helper = files("fridica_scholar").joinpath("p4").joinpath("scholar_pdf.py")
+        with as_file(helper) as script:
+            command = [sys.executable, "-I", str(script.resolve()), "seed"]
+            if not _launch(command, work, timeout, cancel or Event(), None, options):
+                return
+        for name in ("scratch", "out"):
+            (job / name).rmdir()
+            (work / name).rename(job / name)
 
 
 def _run_provider(job, timeout, *, cancel=None, resume=False, sections_only=False):
@@ -685,6 +724,7 @@ def _run_provider(job, timeout, *, cancel=None, resume=False, sections_only=Fals
     from . import layers
 
     if not resume:
+        _prepare_draft(job, timeout, cancel)
         _execute(job, timeout, cancel=cancel)
     return layers.process(job, timeout, cancel, resume=resume, sections_only=sections_only)
 
