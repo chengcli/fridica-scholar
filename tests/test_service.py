@@ -572,6 +572,38 @@ class ServiceTests(ServiceFixture):
             self.assertEqual(reader.inventory(), inventory)
             self.assertEqual([s["paper"]["id"] for s in reader.suggestions(author)], [namesake])
 
+    def test_curator_discovery_checkpoints_across_restart(self):
+        with self.server() as url:
+            db = scholar.Library(url, self.curator)
+            reader = scholar.Library(url, self.agent)
+            author = db.create_author("Mira Chen")["id"]
+            with self.rejected(403):
+                reader.start_scan(author)
+            with self.rejected(400):
+                db.start_scan(author, works_pages=6)
+            paper = db.import_paper({"title": "Example", "arxiv_id": "2501.12345"})
+            db.set_authorship(
+                paper["id"], author, "confirmed", expected_revision=0, evidence="Fixture"
+            )
+            run = db.start_scan(author, works_pages=0)
+            self.assertEqual(run["requests"], 0)
+            with self.rejected(403):
+                reader.scan(run["id"])
+            second = db.start_scan(author)
+            with self.rejected(403):
+                reader.cancel_scan(second["id"])
+            self.assertEqual(db.cancel_scan(second["id"])["state"], "cancelled")
+        with self.server() as url:
+            db = scholar.Library(url, self.curator)
+            self.assertEqual(db.scan(second["id"])["state"], "cancelled")
+            # No ADS identifier, so this step must not issue a request.
+            result = db.advance_scan(run["id"], 0)
+            self.assertEqual(result["state"], "complete")
+            self.assertEqual(result["coverage"]["skipped"], 1)
+            self.assertEqual(result["requests"], 0)
+            self.assertEqual(db.advance_scan(run["id"], 0), result)
+            self.assertEqual(db.evolution(author)["coverage"]["scan_coverage"], "partial")
+
     def test_evolution_authentication_and_filter_errors(self):
         with self.server() as url:
             db = scholar.Library(url, self.curator)

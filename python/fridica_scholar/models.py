@@ -110,7 +110,7 @@ def _image_input(image):
 
 
 class _LocalModel:
-    def __init__(self, model, device, dimensions, revision, *, rerank):
+    def __init__(self, model, device, dimensions, revision, *, rerank, bfloat16=False):
         path = Path(model).expanduser().resolve()
         if not path.is_dir() or not (path / "config.json").is_file():
             raise ValueError("Provide a local Transformers checkpoint directory")
@@ -126,7 +126,7 @@ class _LocalModel:
         self.device = torch.device(device)
         if self.device.type == "cuda" and not torch.cuda.is_available():
             raise RuntimeError("CUDA is unavailable on this host")
-        dtype = torch.bfloat16 if self.device.type == "cuda" else torch.float32
+        dtype = torch.bfloat16 if self.device.type == "cuda" or bfloat16 else torch.float32
         offline = {"local_files_only": True, "trust_remote_code": False}
         config = hf.AutoConfig.from_pretrained(path, **offline)
         visual = config.model_type == "qwen3_vl"
@@ -271,13 +271,13 @@ class _LocalModel:
         )
 
 
-def load_encoder(model, *, device="cpu", dimensions=None, revision=None):
+def load_encoder(model, *, device="cpu", dimensions=None, revision=None, bfloat16=False):
     """Load reviewed local weights, or explicitly select the CPU smoke baseline."""
     if dimensions is not None and (type(dimensions) is not int or not 1 <= dimensions <= 16000):
         raise ValueError("Invalid vector dimensions")
     if model == "baseline":
         return _Baseline(dimensions or 256)
-    return _LocalModel(model, device, dimensions, revision, rerank=False)
+    return _LocalModel(model, device, dimensions, revision, rerank=False, bfloat16=bfloat16)
 
 
 def load_reranker(model, *, device="cpu", revision=None):

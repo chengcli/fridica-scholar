@@ -17,6 +17,8 @@ pub use corrections::{AffiliationKey, CorrectionDecision, CorrectionRequest};
 pub use integrity::{IntegrityDigest, IntegrityFinding, IntegrityReport};
 mod crossref;
 mod discovery;
+mod scans;
+pub use scans::ScanOptions;
 mod doi_agent;
 mod evolution;
 mod openalex;

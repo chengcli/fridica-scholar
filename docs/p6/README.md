@@ -1,10 +1,15 @@
-# P6 and P7 · Trace how a research direction evolved
+# P6 and P7 · Scholar website and research history
 
-**P6.0 is available in this checkout.** The local history view reads
+**P6 is available locally in this checkout.** The local history view reads
 confirmed publications, source topics and saved citations from the
 [database curated in P5](../p5/README.md). A reader can already inspect
-the papers and their links. P6.1 expands discovery. P7 covers interpretation,
-article evidence and client support.
+the papers and their links. P6.1 expands discovery. P6.2 and P6.3 add the
+[unified website](website.md) for public search and human work on the
+database. [Run the site](website.md#start-the-local-website) with a private reader account.
+The [design preview](website.html) illustrates the screens with
+sample data. P7 covers interpretation, detailed evidence and client support.
+The site runs locally through P8. [P9](website.md#phase-9--aws-deployment)
+moves it to AWS.
 
 ## Try the local view
 
@@ -58,8 +63,11 @@ the [P5 inventory](../p5/README.md#check-library-coverage).
 Read `coverage` for the whole selection. `confirmed` counts the author's
 papers before filtering. `with_references` counts selected papers with a
 saved outgoing reference. `citation_edges` counts both directions, once
-per ordered pair. `scan_coverage` remains `unknown` because the current
-schema cannot distinguish an empty bibliography from an unchecked one.
+per ordered pair. `scan_coverage` is `unknown` before a matching reference
+page has been committed. It is `complete` when the latest recorded page for
+every selected paper completed, including zero-result lookups. Otherwise
+it is `partial`. This describes provider coverage. Confirmed citations
+still require curator evidence.
 
 For each list, pass its own `next_offset` or `next_citation_offset` back
 with the same filters until that offset is null. `truncated` means the
@@ -86,8 +94,8 @@ and allow explicit seeds when labels are missing. An empty match shows
 coverage and a way to select seeds. Never silently widen the search.
 
 Consider this fictional history. Solid arrows are saved citations
-available in P6.0. Dashed arrows represent missing references planned
-for P6.1. Interpreting these patterns is planned for P7.0.
+available in P6.0. Dashed arrows represent missing references reported
+by P6.1. Interpreting these patterns is planned for P7.0.
 
 ```mermaid
 flowchart RL
@@ -116,6 +124,8 @@ and limitations. A citation alone cannot establish influence or agreement.
 | --- | --- | --- |
 | P6.0 · Local history | Read confirmed papers, dates, topic sources and saved citations through Rust, HTTP and Python. | Two dated papers and one directed link are inspectable offline. Repeated reads give the same order. A namesake stays outside the history. |
 | P6.1 · Expand coverage | Add persistent checkpoints and reference observations. Fetch older works and one hop of references on explicit request. | An interrupted scan resumes without duplicate records. An omitted work appears with its citing sources and resolves to one UUID on import. |
+| P6.2 · [Public search](website.md#public-search) | Connect a single search box to the P4 ranking pipeline over the public catalogue. | Match benchmark order for the same corpus and settings. Trace every excerpt to an authorized source passage. |
+| P6.3 · [Processing dashboard](website.md#one-processing-dashboard) | Combine imports, automatic recovery, review decisions and indexing on one authenticated page. | Resolve a flagged article in place. Verify one ready index after a disconnect and no cross-library data exposure. |
 | P7.0 · Interpret changes | Save reproducible runs, proposals, support and review history. Expose missing coverage and changed evidence. | The fictional example yields the expected proposals. A stale acceptance fails and an unchanged rejection survives a rebuild. |
 | P7.1 · Inspect evidence | Resolve authorized P4 passages, equations, figures and tables on demand. | Replacing a parse invalidates its old locations. Metadata-only results remain identical with article access disabled. |
 | P7.2 · Clients and rollout | Add Zotero navigation and read-only MCP tools. Rehearse migration and restore, then pilot the same history on the target host. | Two clients report the same UUIDs, paths and decisions after restart and restore. Unauthorized clients see no private evidence. |
@@ -142,13 +152,12 @@ transaction.
   ordered pair, bound the result and disclose truncation. A context work
   never becomes a publication of the selected author by traversal.
 - Report dated and undated counts, papers with topics and papers with
-  saved references. Show scan coverage as **unknown** until P6.1 records
-  checkpoints. A gap in coverage does not imply a break in research.
+  saved references. Report scan coverage independently of citation count. A gap in coverage does not imply a break in research.
 
 ## P6.1 · Expand the evidence
 
 Local reads have no network side effects. A curator can start a separate
-scan, inspect its budget and resume or cancel it. Proposed pilot defaults
+scan, inspect its budget and resume or cancel it. The defaults
 are 50 works per page, five pages, one reference hop, at most 20 seed
 bibliographies and 50 references per seed. Cap a scan at 40 requests
 including identity lookups and retries. Stop each operation at its limit
@@ -156,34 +165,59 @@ and pause the whole scan when the total budget runs out.
 Report unscanned, partial, failed and completed bibliographies separately,
 including completed lookups with zero matches.
 
-1. Extend [OpenAlex discovery](../discovery.md#optional-openalex-lookup)
-   beyond the recent page. Use the checked identity and provider paging,
-   retain the P2 byline safeguards and save supplied topics by source.
-   Keep the current single-page call compatible. Stop on conflicting
-   identities, expired checkpoints or a changed profile or seed set.
-2. Use the existing [ADS reference lookup](../../src/sdk/mod.rs) for
-   resolvable identifiers. For a DOI-only seed, resolve the ADS record
-   and verify the DOI before using its bibcode. Validate the response
-   and citation direction.
-   Send only required public identifiers and paging options. Mark skipped
-   identifiers, unavailable services, rate limits and capped lists explicitly.
-   Never send library names, tags, private article content or review notes.
-3. Resolve each observation against `scholar_paper_ids` using Scholar's
-   existing DOI, arXiv, bibcode and OpenAlex normalization. Keep conflicting
-   identifiers unresolved. A title match alone cannot merge records. A
-   metadata-only paper can participate without a DOI. P4 retains its
-   [DOI requirement](../p4/storage.md#resolve-an-article-uuid-to-its-doi).
-4. Distinguish an absent work, an existing paper without a confirmed author
-   link, and a paper outside the selected years. Rank missing works by
-   distinct citing seeds, then normalized identifier. Offer the relevant
-   action for each case. Recheck the mapping on import and refresh the result.
-5. Keep provider observations separate from curated citations. A curator
-   can import a missing paper through the existing ingest path and confirm
-   a citation once both UUIDs exist. Reuse
-   [citation conflict rules](../../src/knowledge/relations.rs). Retain
-   corroborating sources without overwriting existing evidence. Use the
-   [P5 review workflow](../p5/identity.md) for competing author identities.
-   Authorship and adding a copy to Zotero remain independent decisions.
+### Run a scan
+
+Install the matching server and run `fridica-scholar db migrate` with the
+schema owner. Reapply the [runtime grants](../p4/storage.md#separate-the-runtime-from-the-owner)
+for the three new tables. Configure `SCHOLAR_OPENALEX_API_KEY` for works
+and `ADS_TOKEN` for bibliographies on the service. Use a trusted curator
+token for these requests. Private library readers cannot run scans.
+
+```python
+from fridica_scholar import Library
+
+curator = Library(token=curator_token)
+run = curator.start_scan(author_id, works_pages=2, bibliographies=5)
+print(run["id"], run["options"])  # Save the UUID before contacting providers.
+while run["state"] == "ready":
+    run = curator.advance_scan(run["id"], run["step"])
+print(run["state"], run["reason"], run["coverage"])
+for ref in run["references"]:
+    print(ref["resolution"], ref["identifier"], ref["sources"])
+```
+
+Each step requests at most one OpenAlex works page or one ADS bibliography.
+Use `works_pages=0` or `bibliographies=0` to skip a provider. Year bounds
+select the confirmed seed bibliographies. The works search starts at the
+newest page. Its [identity and byline checks](../discovery.md#optional-openalex-lookup)
+are the same as the single-page operation. A DOI-only seed requires an
+exact ADS DOI match before using the returned bibcode. An arXiv-only seed
+without either identifier is skipped.
+
+After a disconnect, read `curator.scan(run_id)`. Repeating a submitted
+step is safe. A live lease expires after 90 seconds. Retry a transient
+pause after `retry_at` with the same step. The request count reserves the
+maximum lookup cost before network access. A budget pause or a stale
+checkpoint requires a new plan. Use `curator.cancel_scan(run_id)` to
+stop a run and retain its committed pages.
+
+| HTTP request | Effect |
+| --- | --- |
+| `POST /v1/authors/{id}/scans` with options or `{}` | Save the plan and seed fingerprint. No external request. |
+| `GET /v1/discovery-runs/{id}` | Read coverage and recheck identifiers against current catalogue records. |
+| `POST /v1/discovery-runs/{id}` with `{"step": 0}` | Advance the expected zero-based step. A repeated completed step returns the existing report. |
+| Same endpoint with JSON string `"cancel"` | Invalidate outstanding work and stop pending requests. |
+
+**Resolving missing works.** Inspect distinct citing seeds in `sources`.
+The position is the provider result position, which may differ from the
+printed reference number. For an independently verified missing record,
+call `curator.import_paper(ref["record"])` and read the scan again.
+The reference resolves to the matching UUID. An existing work can be
+unconfirmed, outside the years or undated. A conflicting identifier
+requires [identity review](../p5/identity.md). No title-only merge, author
+confirmation, PDF import or Zotero write occurs. Check the original
+bibliography before calling `curator.add_citation(citing, cited, evidence=...)`.
+The refreshed report indicates which sources have a confirmed citation.
 
 ### How new imports affect the history
 
@@ -201,15 +235,15 @@ is required for a change to authorship or citations.
 ### PostgreSQL changes
 
 Keep discovery progress and interpretations separate from curated records.
-The tables below are proposals grouped by phase. Assign SQLx migration
-numbers when each change lands. All names carry the `scholar_` prefix.
+The first three tables ship in [migration 0013](../../migrations/0013_discovery_runs.sql).
+P7 tables remain proposals. All names carry the `scholar_` prefix.
 The existing `scholar_jobs` queue only handles metadata indexing.
 
 | Phase and table | Key and durable state |
 | --- | --- |
 | P6.1 · `discovery_runs` | UUID primary key, author FK and revision, seed fingerprint, provider, query and budgets, state, counts, lease expiry, retry time and stop reason. |
 | P6.1 · `discovery_pages` | UUID primary key, run FK and `UNIQUE(run_id, operation, subject_id, input_cursor)`. Subject is an author or seed UUID. Store a non-null first-page marker, response digest, next cursor and completion status per stream. |
-| P6.1 · `reference_observations` | UUID primary key, page FK, citing paper FK, normalized target scheme and value, optional resolved paper FK, source location, observed time and resolution state. Deduplicate within each page. Never allocate a placeholder paper for a missing target. |
+| P6.1 · `reference_observations` | UUID primary key, page FK, citing paper FK, normalized target scheme and value, source record and provider position. Resolve the target and citation status on each read. Deduplicate within each page. Never allocate a placeholder paper for a missing target. |
 | P7.0 · `evolution_runs` | UUID primary key, author FK, selection, rules version, input digest, coverage, creation time and publication state. Link the discovery runs used. |
 | P7.0 · `evolution_papers` | Primary key of run and paper FKs. Save role, authorship revision when applicable, and the dated metadata and source labels used for that snapshot. |
 | P7.0 · `evolution_claims` and `evolution_support` | Each claim has a UUID, run FK, kind, stable signature, explanation and limitations. Support rows reference a claim and its run papers, citation pairs or observation IDs, with the values used and their role as support or counterevidence. |
@@ -230,6 +264,9 @@ resume expired leases from the last commit. Show partial coverage on cancel
 or quota exhaustion. Never infer completeness from an empty retry queue.
 
 ## P7.0 · Explain and review a transition
+
+The [website extension](website.md#phase-7--research-history) uses these
+decisions in the same review queue as P6, with a distinct task type.
 
 Start with deterministic rules over dated, confirmed papers and curated
 edges. A candidate foundation has at least two distinct later citing papers.
@@ -293,8 +330,8 @@ rules once in Rust. Python, Zotero and Fridica consume the same answers.
 | Surface | Contract |
 | --- | --- |
 | `GET /v1/authors/{id}/evolution` | Metadata readers get a local view or a selected published run, coverage, paper IDs, links and proposals. Include the selection and stable pagination. A read never starts discovery. |
-| `POST /v1/authors/{id}/discovery-runs` | Curator starts a bounded scan. Return its UUID and effective limits. |
-| `GET /v1/discovery-runs/{id}` and `POST /v1/discovery-runs/{id}/{action}` | Curator reads progress or requests `resume` or `cancel`. |
+| `POST /v1/authors/{id}/scans` | Curator starts a bounded scan. Return its UUID and effective limits. |
+| `GET` and `POST /v1/discovery-runs/{id}` | Curator reads progress, advances one step or cancels the run. |
 | `POST /v1/authors/{id}/evolution-runs` | Curator builds a versioned snapshot from saved inputs. |
 | `PUT /v1/evolution-claims/{id}/decision` | Curator supplies disposition, evidence rationale and `expected_revision`. |
 | `POST /v1/content/evolution/evidence` | Authorized content client requests locations for selected paper UUIDs within its own scope. Return no global author history on a content token. |

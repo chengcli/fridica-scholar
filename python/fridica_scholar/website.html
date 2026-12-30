@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scholar · Search</title>
+<link rel="stylesheet" href="./site.css">
+<script src="./site.js" defer></script>
+</head>
+<body class="home">
+<header>
+  <a href="#home" class="brand" aria-label="Scholar home">Scho<i>lar</i></a>
+  <form id="search" role="search" autocomplete="off">
+    <svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg>
+    <input type="search" id="q" placeholder="Search papers or ask a question" aria-label="Search papers or ask a question" maxlength="2048" required>
+    <button aria-label="Search" class="solid">→</button>
+  </form>
+  <nav hidden><a href="#dashboard">Dashboard ↗</a></nav>
+</header>
+<main>
+  <p id="message" role="status"></p>
+  <section id="results" hidden>
+    <div id="ranking">
+      <div class="row resultMeta"><span id="summary"></span><span id="mode"></span></div>
+      <div id="hits"></div>
+      <div class="row"><button id="prev">← Previous</button><span id="position"></span><button id="next">Next →</button></div>
+    </div>
+    <aside id="reader" aria-label="Article excerpts" hidden>
+      <div class="row"><span id="rank"></span><a id="doi" target="_blank" rel="noopener noreferrer"></a></div>
+      <h2 id="paper"></h2>
+      <div id="views" role="group" aria-label="Choose excerpts"></div>
+      <div id="passage" aria-live="polite"></div>
+    </aside>
+  </section>
+  <section id="dashboard" hidden>
+    <div class="row"><h1>Processing</h1><span id="health"></span></div>
+    <div id="totals"></div>
+    <div class="row"><span id="coverage"></span><span id="last"></span></div>
+    <progress id="progress" aria-label="Indexed papers"></progress>
+    <div class="toolbar">
+      <select id="batch" aria-label="View or batch"></select>
+      <select id="collection" aria-label="Collection"></select>
+      <input type="search" id="filter" placeholder="Filter by title or DOI" aria-label="Filter by title or DOI">
+      <button id="all">All stages</button>
+      <button id="reviewButton">Review papers</button>
+    </div>
+    <p id="notice" role="status"></p>
+    <div id="tasks"></div>
+    <div id="pager" class="row"><button id="back">← Previous</button><span id="range"></span><button id="more">Next →</button></div>
+    <details id="decisions" hidden><summary>Latest saved decisions by article revision</summary>
+      <div id="activity"></div>
+    </details>
+    <section id="reviewPanel" hidden>
+      <div class="row"><h2>Human review</h2><button id="closeReview">Back to processing ↑</button></div>
+      <iframe title="Inspect and correct flagged papers" id="review"></iframe>
+    </section>
+  </section>
+</main>
+</body>
+</html>

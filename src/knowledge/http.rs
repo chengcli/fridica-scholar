@@ -241,6 +241,41 @@ async fn add_citation(
     db.add_citation(paper, input, role.actor()).await.map(Json)
 }
 
+async fn start_scan(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Path(author): Path<Uuid>,
+    Json(options): Json<super::ScanOptions>,
+) -> Result<Json<serde_json::Value>> {
+    role.curator()?;
+    db.start_scan(author, options).await.map(Json)
+}
+async fn scan(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>> {
+    role.curator()?;
+    db.scan(id).await.map(Json)
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+enum ScanAction {
+    Step(usize),
+    Cancel,
+}
+async fn change_scan(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Path(id): Path<Uuid>,
+    Json(action): Json<ScanAction>,
+) -> Result<Json<serde_json::Value>> {
+    role.curator()?;
+    match action {
+        ScanAction::Step(step) => db.advance_scan(id, step).await.map(Json),
+        ScanAction::Cancel => db.cancel_scan(id).await.map(Json),
+    }
+}
 async fn discover(
     State(db): State<Store>,
     Extension(role): Extension<Role>,
@@ -314,6 +349,8 @@ pub fn router(db: Store, access: Access) -> Router {
         .route("/v1/identity-corrections", post(apply_correction))
         .route("/v1/identity-corrections/{id}", get(correction))
         .route("/v1/authors/{id}/discover", post(discover))
+        .route("/v1/authors/{id}/scans", post(start_scan))
+        .route("/v1/discovery-runs/{id}", get(scan).post(change_scan))
         .route(
             "/v1/authors/{id}/suggestions",
             get(|State(db): State<Store>, Path(id): Path<Uuid>| async move {

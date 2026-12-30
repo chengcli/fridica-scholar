@@ -190,6 +190,16 @@ Use `db.evolution(author_id)` to follow saved citations. The
 [P6 history guide](docs/p6/README.md#try-the-local-view) shows how to
 distinguish the author's work from other papers in the graph.
 
+## Local website
+
+Run `fridica-scholar web --help` for [local search and the processing
+dashboard](docs/p6/website.md#start-the-local-website). Search returns up to
+50 ranked papers. Select a paper on the left to read database excerpts,
+figures and tables on the right. Attach the
+review companion to correct flagged regions and follow repairs through
+indexing. Guest search requires a separately approved collection.
+Curators can also [resume a discovery scan](docs/p6/README.md#p61--expand-the-evidence).
+
 ## Rust and Fridica
 
 Use the `sdk` feature with default features disabled for discovery from a Tokio
