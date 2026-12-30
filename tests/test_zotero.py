@@ -1325,6 +1325,25 @@ class ZoteroImportTests(unittest.TestCase):
         self.provider.assert_not_called()
         self.assertFalse(self.indexed.exists())
 
+    def test_batch_can_limit_parser_concurrency(self):
+        self.make_batch(count=3)
+        workers = set()
+
+        def stop(job, timeout, *, cancel):
+            workers.add(current_thread())
+            raise article.ArticleError("stop before upload")
+
+        self.provider.side_effect = stop
+        result = self.run_batch("--allow-provider", "--parsers", "1", exit_code=1)
+        self.assertEqual(len(result["jobs"]), 3)
+        self.assertEqual(self.provider.call_count, 3)
+        self.assertEqual(len(workers), 1)
+        for value in ("0", "5"):
+            with self.assertRaises(SystemExit):
+                self.run_batch("--parsers", value, "--dry-run")
+        with self.assertRaises(SystemExit):
+            self.run_import("--parsers", "1", str(self.job))
+
     def test_four_parsers_refill_the_free_slot_before_the_slow_first_job_finishes(self):
         second = self.make_batch(count=5)
         fifth = self.job.parent / self.entries[4]["job"]

@@ -11,14 +11,15 @@ The [packaged CLI](README.md#parse-and-upload) stages the resources and
 checks the result. This section shows its lower-level handoff for other
 producers. Use the synthetic [one-page paper](example/input.pdf) first. Each job gets
 a fresh, isolated directory. The operator supplies a trusted copy of the two
-schemas and [the instruction file](../../python/fridica_scholar/p4/parse-pdf.md). Stage one PDF as
+schemas, [the instruction file](../../python/fridica_scholar/p4/parse-pdf.md)
+and the [offline helper](../../python/fridica_scholar/p4/scholar_pdf.py). Stage one PDF as
 `input.pdf`. Do not work in the Zotero data directory or a checkout holding
 credentials. Keep the input and contracts read-only to the extraction tools.
 
 The following manual example starts in `docs/p4/` on a prepared, authorized
 runner. It **invokes a model** and can incur usage. Install local rendering,
-text extraction and JSON Schema tools ahead of time. For instance, PyMuPDF
-and Python's `jsonschema` suffice for the synthetic paper. Scans may also
+text extraction and JSON Schema tools ahead of time. The helper uses
+PyMuPDF, Pillow and Python's `jsonschema` from the PDF extra. Scans may also
 need local OCR. A production runner must apply the isolation policy below.
 
 ```sh
@@ -29,10 +30,10 @@ need local OCR. A production runner must apply the isolation policy below.
   printf 'Job directory %s\n' "$job"
   spec=../../python/fridica_scholar/p4
   cp example/input.pdf "$spec/document.schema.json" "$spec/receipt.schema.json" \
-    "$spec/parse-pdf.md" "$job/"
+    "$spec/parse-pdf.md" "$spec/scholar_pdf.py" "$job/"
   cd "$job"
   mkdir out scratch
-  chmod 400 input.pdf document.schema.json receipt.schema.json parse-pdf.md
+  chmod 400 input.pdf document.schema.json receipt.schema.json parse-pdf.md scholar_pdf.py
   codex exec --model gpt-6.3-astra --effort medium \
     --ephemeral --skip-git-repo-check --sandbox workspace-write \
     --web-search disabled --no-read-memories --no-subagents --ignore-user-config \

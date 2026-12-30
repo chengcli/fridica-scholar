@@ -66,6 +66,32 @@ class Revision:
         return True
 
 
+def _focus(doc, data, targets):
+    wanted = set(targets)
+    blocks = [
+        {"page": page["number"], "block": block}
+        for page in doc["pages"]
+        for block in page["blocks"]
+        if block["id"] in wanted
+    ]
+    return _encode({"manifest_sha256": _digest(data), "targets": blocks})
+
+
+def _needs_repair_instructions(doc, changes):
+    return (
+        bool(changes)
+        or any(t.startswith("fridica-scholar/") for t in doc["producer"]["tools"])
+        or any(
+            p["state"] not in ("ok", "blank") or p["issues"]
+            or any(
+                b["issues"] or "attributes" in b or _has_placeholder(b["content"], _DAMAGED)
+                for b in p["blocks"]
+            )
+            for p in doc["pages"]
+        )
+    )
+
+
 def _pass(job, doc, data, prompt, context, timeout, cancel):
     """Each process sees fresh evidence, never a previous agent's scratch files."""
     audit = prompt == "audit-pdf.md"
@@ -103,8 +129,18 @@ def _pass(job, doc, data, prompt, context, timeout, cancel):
         del pdf
         stage("document.json", data)
         stage("changes.json" if audit else "targets.json", _encode(context))
-        for name in (prompt, "document.schema.json", result + ".schema.json"):
+        instructions = _resource(prompt)
+        if audit and _needs_repair_instructions(doc, context):
+            instructions += b"\n" + _resource("audit-repairs.md")
+        stage(prompt, instructions)
+        for name in ("document.schema.json", result + ".schema.json"):
             stage(name, _resource(name))
+        if audit:
+            stage("scholar_pdf.py", _resource("scholar_pdf.py"))
+        elif prompt != regions.PROMPT:
+            # Keep the original manifest available for context and bind the reply
+            # to its bytes. Start each repair from only the requested blocks.
+            stage("focus.json", _focus(doc, data, context))
         needs_crops = prompt in (*_SCREENSHOT_PASSES, _UNDERSTAND, prose.PROMPT, regions.PROMPT)
         crops = context if needs_crops else []
         technical = set()
@@ -340,7 +376,14 @@ def _propose(doc, repairs, targets, *, screenshots=False, restore=False, proofre
                 changes[ident] = {"original": old, "restoration": attributes}
                 block.update(content=content, attributes=attributes, issues=[], method="mixed")
                 continue
-            content = json.loads(edit["content_json"], object_pairs_hook=article._object)
+            # Verified unchanged content can be referenced without regenerating
+            # the whole block. It goes through the same checks and final audit.
+            if edit["content_json"] == "=":
+                content = deepcopy(old)
+                if old["kind"] == "table":
+                    _require(complete_table(block), "Cannot verify an incomplete grid")
+            else:
+                content = json.loads(edit["content_json"], object_pairs_hook=article._object)
             operation = None
             if screenshots and isinstance(content, dict) and "table" in block["issues"]:
                 if set(content) == {"corrections"}:

@@ -128,6 +128,22 @@ queues it for embedding while parsing continues. Up to two uploads can
 await confirmation at once. The companion reports results in batch order
 even when a later paper finishes first. A dry run starts no parsers.
 
+To slow down usage, limit concurrent extractions to one or two. This
+controls a single import process. A separate recovery worker can still
+use the provider at the same time. Lower concurrency spreads usage over
+time and leaves the work required for each paper unchanged.
+
+```sh
+SCHOLAR_PDF_USAGE=1 fridica-scholar import --batch "$BATCH" --allow-provider --parsers 1
+```
+
+With `SCHOLAR_PDF_USAGE=1`, Scholar writes a `Scholar PDF usage` line to
+stderr after each provider exit. It includes the pass name, provider and
+reported token counts, or null if unavailable. An interrupted call may
+have no report. Cached input accounting differs by provider. Keep those
+fields separate when comparing runs. The counts exclude article text,
+paths and tool output. The normal JSON result stays on stdout.
+
 Open the [live batch dashboard](progress.md) at `progress.html` next to the
 batch file. Every import writes it automatically, alongside a private
 `progress.json` snapshot. Active work appears first. Check **Indexed** for
@@ -151,6 +167,21 @@ Each approved PDF occupies one parser slot. Its passes run in order. Each
 provider call gets a fresh workspace and a separate 30-minute timeout. A clean
 parse takes two calls. Difficult pages incur extra calls for recovery,
 assessment and sometimes a second audit. All use the same provider permission.
+
+To keep repeated work local, Scholar stages a [Python helper](../../python/fridica_scholar/p4/scholar_pdf.py)
+with extraction and audit jobs. It prepares provisional native text, boxes,
+page images and thumbnails. Every draft page starts flagged for inspection.
+The agent handles reading order and scientific content. The auditor gets a
+fresh helper to compare pixels and transcriptions across every page, plus
+[repair instructions](../../python/fridica_scholar/p4/audit-repairs.md)
+for flags, changes, prior repairs or uncertainty. The helper cannot issue
+an audit verdict.
+
+Recovery passes can read just the targeted blocks from `focus.json` and
+consult the full document when needed. For a fully verified unchanged
+block, a repair may return `"="` in `content_json`. Scholar copies the
+existing content and requires the same evidence, validation and independent
+audit as a replacement. These temporary inputs stay outside the bundle.
 
 1. [Extract](../../python/fridica_scholar/p4/parse-pdf.md) every physical
    page with its raster, reading order, text, equations, figures and tables.

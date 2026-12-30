@@ -10,9 +10,10 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
 import time
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
@@ -22,7 +23,7 @@ _MAX_FILE = 16 * 1024 * 1024
 _MAX_BYTES = 512 * 1024 * 1024
 _MAX_PAGES = 1000
 _MAX_BLOCKS = 50_000
-_INPUTS = ("document.schema.json", "receipt.schema.json", "parse-pdf.md")
+_INPUTS = ("document.schema.json", "receipt.schema.json", "parse-pdf.md", "scholar_pdf.py")
 
 
 class ArticleError(ValueError):
@@ -562,18 +563,71 @@ def _capture(job, reply, result):
         raise ProviderFailure("Claude PDF extraction failed") from None
 
 
+def _usage(provider, stream, prompt_name):
+    """Read only final CLI accounting. Never print tool output, paths or provider messages."""
+    usage = {}
+    outage = False
+    if provider == "claude":
+        usage = _envelope(stream).get("usage")
+    else:
+        # One Codex exec turn per pass. Tool events can contain an entire paper.
+        size = stream.seek(0, os.SEEK_END)
+        stream.seek(max(0, size - 65536))
+        for line in reversed(stream.read().splitlines()):
+            try:
+                event = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(event, dict):
+                continue
+            if event.get("type") == "turn.completed":
+                usage = event.get("usage")
+                break
+            if event.get("type") == "turn.failed":
+                error = event.get("error")
+                message = error.get("message") if isinstance(error, dict) else None
+                outage = isinstance(message, str) and bool(_OUTAGE.search(message))
+                break
+    counts = {}
+    if isinstance(usage, dict):
+        for key in (
+            "input_tokens", "cached_input_tokens", "output_tokens",
+            "cache_read_input_tokens", "cache_creation_input_tokens",
+        ):
+            if type(usage.get(key)) is int and 0 <= usage[key] < 2**63:
+                counts[key] = usage[key]
+    report = {"provider": provider, "pass": prompt_name, "usage": counts or None}
+    with suppress(OSError, ValueError):
+        sys.stderr.write("Scholar PDF usage " + json.dumps(report) + "\n")
+    return outage
+
+
 def _execute(job, timeout, *, cancel=None, prompt_name="parse-pdf.md", result="receipt"):
     provider = _provider()
     # Claude answers on stdout. Codex writes its result file and reports errors on stderr.
-    with tempfile.TemporaryFile() as reply:
+    with ExitStack() as stack:
+        reply = stack.enter_context(tempfile.TemporaryFile())
         claude = provider == "claude"
+        measure = os.environ.get("SCHOLAR_PDF_USAGE") == "1"
+        command = _command(provider, result)
+        stdout = reply if claude else subprocess.DEVNULL
+        if measure and not claude:
+            command.insert(2, "--json")
+            stdout = stack.enter_context(tempfile.TemporaryFile())
         options = {
             "cwd": job,
             "env": {k: os.environ[k] for k in _ENVIRONMENT[provider] if k in os.environ},
-            "stdout": reply if claude else subprocess.DEVNULL,
+            "stdout": stdout,
             "stderr": subprocess.DEVNULL if claude else reply,
         }
-        if not _launch(_command(provider, result), job, timeout, cancel, prompt_name, options):
+        ok = _launch(command, job, timeout, cancel, prompt_name, options)
+        if measure:
+            outage = False
+            with suppress(OSError, ValueError):
+                outage = _usage(provider, stdout, prompt_name)
+            if not ok and outage:
+                raise ProviderUnavailable("Codex is unavailable (provider limit or sign-in)")
+        if not ok:
             raise _failure(provider, reply)
         if claude:
             _capture(job, reply, result)
@@ -585,7 +639,7 @@ def _launch(command, job, timeout, cancel, prompt_name, options):
         if cancel is None:
             subprocess.run(
                 command,
-                input=_resource(prompt_name),
+                input=_read(job / prompt_name, 64 * 1024),
                 timeout=timeout,
                 check=True,
                 **options,
