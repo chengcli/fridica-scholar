@@ -42,6 +42,21 @@ class SemanticClientTests(unittest.TestCase):
         self.request = self.client._request = Mock()
         self.id = str(uuid4())
 
+    def test_diverse_evidence_leaves_default_search_and_paper_order_unchanged(self):
+        def results(*args):
+            return {"results": [{"paper_id": key, "evidence": [1, 2, 3], "pinned": False}
+                                for key in ("a", "b")]}
+
+        self.request.side_effect = results
+        default = self.client.search("clouds")
+        self.assertNotIn("rerank", self.request.call_args.args[2])
+        self.assertEqual(default["results"][0]["evidence"], [1, 2])
+        site = self.client.search("clouds", diverse_evidence=True)
+        self.assertTrue(self.request.call_args.args[2]["rerank"])
+        self.assertFalse(site["reranked"])
+        self.assertEqual([r["paper_id"] for r in site["results"]], ["a", "b"])
+        self.assertEqual(site["results"][0]["evidence"], [1, 2, 3])
+
     @patch.dict(os.environ, {"SCHOLAR_TOKEN": "ordinary"}, clear=True)
     def test_separate_tokens_and_cli_worker(self):
         for role in (True, False):

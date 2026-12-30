@@ -30,39 +30,63 @@ main{margin:auto;width:min(94%,1260px)}
 #message:empty,#notice:empty{display:none}
 .row,.sub,small,.details,.hint,#notice{font-size:14px;color:var(--muted)}
 .row{flex-wrap:wrap;gap:9px}
-#results{display:grid;grid-template-columns:minmax(0,41fr) minmax(0,59fr);gap:clamp(20px,3vw,42px);padding:24px 0 36px;align-items:start}
+.reading main{width:min(95%,1580px)}
+.reading header{min-height:76px;padding:12px 3vw}
+#results{display:grid;grid-template-columns:minmax(184px,18fr) minmax(0,39fr) minmax(0,43fr);gap:clamp(15px,2vw,32px);padding:24px 0 36px;align-items:start}
+#index{position:sticky;top:18px;max-height:calc(100vh - 36px);overflow:auto;padding-right:clamp(10px,1.3vw,22px);border-right:1px solid var(--line);overflow-wrap:anywhere;font-size:14px}
+#index h2{font-size:15px;font-weight:650;margin:0 0 10px;color:var(--ink)}
+#index section,#study{margin-bottom:22px}
+#study h3{font:23px/1.2 Georgia,serif;margin:0 0 6px}
+#study>a{font-size:12px}
+#study .hint{font-size:12px;margin:12px 0}
+.workLink{padding:4px 0 14px 12px;position:relative;border-left:1px solid #bcd4d2}
+.workLink:before{content:"";width:7px;height:7px;background:var(--teal);border-radius:50%;position:absolute;left:-4px;top:10px}
+.workLink small{display:block;font-size:12px;margin-bottom:3px}
+.workLink .pick,.workLink a{font-size:13px;line-height:1.4}
+#index section a{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:6px 7px;border-radius:6px;text-decoration:none;color:var(--ink)}
+#index a small{display:block;font-size:11px}
+#index a .tally{color:var(--muted);font-variant-numeric:tabular-nums;font-size:12px}
+#index a[aria-current=true],#index section a:hover{background:var(--tint);color:var(--teal)}
+#index details{margin:7px}
+#selection{display:flex;align-items:center;flex-wrap:wrap;gap:6px;justify-content:space-between;padding:9px 12px;font-size:14px;background:var(--tint);border-radius:8px;margin-bottom:14px;overflow-wrap:anywhere}
+#selection a{white-space:nowrap}
 .resultMeta{padding:0 4px 14px;font-variant-numeric:tabular-nums}
 #mode{color:var(--teal);font-weight:550}
 #hits{margin-bottom:18px;border-top:1px solid var(--line)}
 article{padding:17px 14px 16px;border-bottom:1px solid var(--line);display:grid;grid-template-columns:25px minmax(0,1fr);gap:8px;cursor:pointer}
 article:hover{background:#f6faf8}
 article.chosen{background:#edf8f4;box-shadow:inset 3px 0 var(--teal)}
-article h2{font:normal 21px/1.23 Georgia,serif;margin:0}
-.pick{background:none;border:none;padding:0;font:inherit;text-align:left;color:var(--blue);overflow-wrap:anywhere}
+article h2{font:600 clamp(16px,1.32vw,20px)/1.32 system-ui,sans-serif;margin:0}
+.pick{background:none;border:none;padding:0;font:inherit;text-align:left;color:var(--ink);overflow-wrap:anywhere}
 .pick[aria-pressed=true]{color:var(--teal)}
 .pick:hover{background:none;text-decoration:underline}
 article div,.task,#reader{overflow-wrap:anywhere}
 .number{font-size:14px;line-height:1.9;color:var(--muted);font-variant-numeric:tabular-nums}
 .chosen .number{color:var(--teal);font-weight:700}
 .sub{margin:6px 0;font-size:13px}
+.sub a{color:inherit;text-decoration:none}
+.sub a:hover,.confirmed a:hover{text-decoration:underline;color:var(--teal)}
+.confirmed{color:var(--teal)}
+.confirmed:before{content:"Indexed · ";font-size:12px}
+.confirmed a{text-decoration:none;font-weight:600}
+.expand{color:var(--teal);padding:3px 0;border:0;font-size:13px}
 mark{background:#fff0bc;color:inherit}
 details{font-size:13px;margin-top:9px}
 #reader{position:sticky;top:18px;max-height:calc(100vh - 38px);overflow:auto;border:1px solid var(--line);border-radius:14px;--pad:clamp(16px,2.2vw,32px);padding:var(--pad);box-shadow:0 6px 24px #16364108;scroll-margin:12px}
-#reader h2{font:normal clamp(23px,2.1vw,30px)/1.22 Georgia,serif;margin:12px 0 16px}
+#reader h2{font:normal clamp(20px,1.72vw,27px)/1.22 Georgia,serif;margin:12px 0 16px}
 #rank,.sourceLine{font-size:12px;font-weight:650;letter-spacing:.07em;color:var(--teal);text-transform:uppercase}
 #doi{font-size:13px}
 #views{display:flex;gap:18px;flex-wrap:wrap;border-bottom:1px solid var(--line);position:sticky;top:calc(0px - var(--pad));background:white}
 #views button{border:0;background:white;padding:9px 0 11px;border-radius:0;color:var(--muted);font-weight:550}
-#views button[aria-pressed=true],#views button:hover{color:var(--teal);box-shadow:inset 0 -3px var(--teal)}
-.excerpt{padding:22px 0 2px}
+#views button:hover{color:var(--teal);box-shadow:inset 0 -3px var(--teal)}
+.excerpt{padding:16px 0 2px;scroll-margin-top:52px}
 .excerpt+.excerpt{margin-top:17px;border-top:1px solid var(--line)}
-.transcript{font:18px/1.7 Georgia,serif;white-space:pre-wrap;margin:8px 0 0}
+.transcript{font:17px/1.55 Georgia,serif;white-space:pre-wrap;margin:8px 0 0}
 .caption{margin:12px 0;font-size:15px;line-height:1.55}
 .figure{margin:14px 0 0;color:var(--muted)}
 .figure img{display:block;max-width:100%;height:auto;margin:auto}
-.visualPager{padding-top:17px}
 .uncertainty,.unknown{color:var(--gold);font-size:14px}
-.gridScroll{overflow:auto;margin:12px 0}
+.gridScroll{max-height:40vh;overflow:auto;margin:12px 0}
 table{border-collapse:collapse;font-size:14px;width:100%;font-variant-numeric:tabular-nums;overflow-wrap:normal}
 td,th{border:1px solid var(--line);padding:8px 10px;text-align:left}
 th{background:var(--tint)}
@@ -88,7 +112,17 @@ progress{display:block;width:100%;accent-color:var(--teal);height:10px;margin:9p
 #activity{max-height:45vh;overflow:auto}
 #reviewPanel .row{margin:0 0 8px}
 iframe{width:100%;height:80vh;border:1px solid var(--line);border-radius:12px}
+@media(max-width:1000px){
+  #results{grid-template-columns:minmax(0,45fr) minmax(0,55fr)}
+  #index{grid-column:1/-1;position:static;max-height:175px;border:0;border-bottom:1px solid var(--line);display:flex;gap:12px;padding:0}
+  #index>div{flex:1;min-width:0}
+  #index section a{padding:3px 5px}
+  #index section,#study{margin-bottom:8px}
+}
 @media(max-width:760px){
+  #index{max-height:135px;margin-bottom:14px;font-size:13px}
+  #index:has(#study:not([hidden])) #people,#index:has(#study:not([hidden])) #journals{display:none}
+  #index h2{font-size:14px;margin-bottom:5px}
   header{flex-wrap:wrap;gap:14px}
   form{order:3;gap:7px;padding-left:14px}
   form input{font-size:15px}

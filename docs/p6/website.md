@@ -118,17 +118,23 @@ without changing the public search scope.
    priority, one result per edition and deterministic tie breaks. Default
    to hybrid search. Label lexical fallback when semantic retrieval is
    unavailable. Access failures stop the request.
-3. **Read.** The left column follows the [benchmark](../../scripts/evaluate_retrieval.py)
-   order, with ten results per page and continuous numbering. Each result
-   shows the title, authors, journal, year and expandable ranking details.
-   The first paper is selected automatically. Choose another title to
-   update the right column without changing the ranking.
-4. **Inspect excerpts.** The right column shows the selected paper’s DOI
-   and **Matches**. These are the ranked blocks from the stored parse.
-   A page-level match labels a representative block from that page.
-   **Figures** and **Tables** let the private reader browse the other
-   figures and tables of the same revision. Their order follows the article.
-   On a phone the excerpt panel sits below a scrollable result list.
+3. **Explore authors and journals.** The left column counts articles in
+   the ranked results. Select an indexed author to see their confirmed
+   publication history and filter the results by profile UUID. A journal
+   link filters by journal UUID when available, otherwise by exact title.
+   Printed name links filter by spelling and may include namesakes. Select
+   **All results** to clear the filter.
+4. **Read.** The middle column preserves the [benchmark](../../scripts/evaluate_retrieval.py)
+   order and original ranks, with ten results per page. Expand an article
+   for the full printed byline and score. The first paper opens automatically.
+   Choose another title to update the evidence without rerunning search.
+5. **Inspect evidence.** The right column shows the selected paper’s DOI
+   and up to one matching text block, figure and table from its current
+   parse. Page links jump to the corresponding excerpts. The two highest
+   ranked regions qualify directly. An additional type needs at least two
+   query terms in its indexed content or caption, or the single available
+   term for a one-term query. Page-only hits do not identify a specific
+   block. On phones the excerpts follow the scrollable results.
 
 ### What counts as an excerpt
 
@@ -239,8 +245,11 @@ requires it. An indexed paper does not automatically become public.
 
 ## Phase 7 · Research history
 
-Add **Research history** to verified author links in results and on article
-pages. Open a dated timeline with directed citations, earlier foundations,
+**Research history** opens from verified author links in the index and on
+results. The private timeline uses the reader's confirmed library papers,
+with undated papers last. Select a matching publication to see its evidence.
+Other publications link to their DOI when available. Public previews are
+limited to the approved results. P7 will extend this timeline with directed citations, earlier foundations,
 branches and convergences. Let a reader follow a claim back to the same
 article and evidence viewer, then return to the original search. Show
 missing years and coverage gaps explicitly. Public histories use only

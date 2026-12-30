@@ -90,6 +90,8 @@ class _Handler(review_http._Handler):
                 result = {"private": private, "dashboard": private and bool(server.dashboard)}
             elif write and path == "search":
                 result = scope.search(data["query"])
+            elif write and private and path == "study":
+                result = scope.study(data["author"], data.get("offset", 0))
             elif write and path in ("evidence", "figure"):
                 target = (
                     (data["item"], data["parse"], data["page"], data["unit"])

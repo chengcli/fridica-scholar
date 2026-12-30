@@ -20,7 +20,13 @@
 <main>
   <p id="message" role="status"></p>
   <section id="results" hidden>
+    <aside id="index" aria-label="Authors and journals">
+      <div id="study" hidden></div>
+      <div id="people"></div>
+      <div id="journals"></div>
+    </aside>
     <div id="ranking">
+      <div id="selection" hidden></div>
       <div class="row resultMeta"><span id="summary"></span><span id="mode"></span></div>
       <div id="hits"></div>
       <div class="row"><button id="prev">← Previous</button><span id="position"></span><button id="next">Next →</button></div>
@@ -28,7 +34,7 @@
     <aside id="reader" aria-label="Article excerpts" hidden>
       <div class="row"><span id="rank"></span><a id="doi" target="_blank" rel="noopener noreferrer"></a></div>
       <h2 id="paper"></h2>
-      <div id="views" role="group" aria-label="Choose excerpts"></div>
+      <div id="views" role="group" aria-label="Jump to evidence"></div>
       <div id="passage" aria-live="polite"></div>
     </aside>
   </section>

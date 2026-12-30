@@ -60,6 +60,45 @@ def _region(region, query):
     }
 
 
+def _terms(text):
+    return set(re.findall(r"[^\W_]{3,}", text.casefold())) - {
+        "and", "are", "for", "from", "how", "the", "this", "that", "was", "were",
+        "what", "when", "where", "which", "why", "with", "does", "can", "show",
+        "figure", "table", "text", "paper", "about", "between", "into", "using",
+    }
+
+
+def _matches(evidence, query, title):
+    """Keep one ranked block per kind. Extra candidates need topical support."""
+    terms = _terms(query)
+    chosen = {}
+    for rank, raw in enumerate(evidence):
+        kind = raw["kind"]
+        if kind not in ("text", "figure", "table") or kind in chosen:
+            continue
+        text = raw.get("excerpt") or ""
+        if kind == "text" and text.strip().casefold() == title.strip().casefold():
+            continue
+        # Vector search supplies a best unit even for weakly related kinds.
+        # Do not fill a missing category from the rest of the document.
+        if rank >= 2:
+            words = _terms(text + " " + (raw.get("caption") or ""))
+            if not terms or len(terms & words) < min(2, len(terms)):
+                continue
+        chosen[kind] = _region(raw, query)
+    return [chosen[k] for k in ("text", "figure", "table") if k in chosen]
+
+
+def _profiles(record):
+    # Source contributors can be namesakes. Only catalogue confirmations
+    # supply a person UUID. Never assign one by comparing display names.
+    return [
+        {"id": _id(p["id"]), "name": p["name"], "orcid": p.get("orcid")}
+        for p in record.get("authors", [])
+        if p.get("status") == "confirmed" and p.get("id")
+    ]
+
+
 def _locate(doc, page, unit):
     record = next((p for p in doc["pages"] if p["number"] == page), None)
     if not record:
@@ -200,7 +239,7 @@ class Catalogue:
             started = time.monotonic()
             grants = self._grant()
             self._validate_collection(grants)
-            result = self.client.search(query, encoder=self.encoder, limit=50)
+            result = self.client.search(query, encoder=self.encoder, limit=50, diverse_evidence=True)
 
             def enrich(hit):
                 key = _id(hit["paper_id"])
@@ -208,15 +247,17 @@ class Catalogue:
                 if record["id"] != key or record.get("doi") != hit.get("doi"):
                     raise LibraryError(409, "Edition changed")
                 self._check(record, grants)
-                people = record.get("contributors") or record.get("authors") or []
+                people = record.get("contributors") or []
                 row = {
                     "title": hit["title"],
                     "id": key,
                     "doi": hit.get("doi"),
                     "article_id": record.get("article_id"),
-                    "authors": [p["name"] for p in people[:8]],
+                    "authors": [p["name"] for p in people],
+                    "profiles": _profiles(record),
                     "year": record.get("year"),
                     "journal": record.get("journal"),
+                    "journal_id": record.get("journal_id"),
                     "score": hit["score"],
                     "match_type": hit["match_type"],
                     "regions": [],
@@ -227,14 +268,12 @@ class Catalogue:
                         if grants is None
                         else grants[row["doi"]]["parse_id"]
                     )
-                for e in hit["evidence"]:
-                    region = _region(e, query)
-                    if region["parse"] != current:
+                    valid = [e for e in hit["evidence"] if _id(e["parse_id"]) == current]
+                    if len(valid) != len(hit["evidence"]):
                         if grants is not None:
                             raise PermissionError
                         row["stale"] = True
-                        continue
-                    row["regions"].append(region)
+                    row["regions"] = _matches(valid, query, hit["title"])
                 return row
 
             with ThreadPoolExecutor(max_workers=4) as executor:
@@ -251,6 +290,24 @@ class Catalogue:
             }
         finally:
             self.lock.release()
+
+    def study(self, author, offset=0):
+        """A private, library-scoped publication timeline for a verified profile."""
+        if self.publication is not None:
+            raise PermissionError
+        if type(offset) is not int or not 0 <= offset <= 1_000_000:
+            raise ValueError
+        author = _id(author)
+        page = self.client.papers(author_ids=[author], offset=offset, limit=21)
+        papers = []
+        for record in page[:20]:
+            if not any(p["id"] == author for p in _profiles(record)):
+                raise LibraryError(409, "Authorship changed")
+            papers.append({
+                "id": record["id"], "title": record["title"], "year": record.get("year"),
+                "doi": record.get("doi"), "journal": record.get("journal"),
+            })
+        return {"papers": papers, "next": offset + 20 if len(page) > 20 else None}
 
     def evidence(self, item, parse, page, unit, *, figure=False, browse=False):
         item, parse = _id(item), _id(parse)

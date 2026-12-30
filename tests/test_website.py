@@ -300,6 +300,48 @@ class WebsiteTests(unittest.TestCase):
             self.private.evidence(self.item, self.parse, 1, "p1b1")
         self.assertEqual(error.exception.status, 409)
 
+    def test_author_index_and_private_research_history_require_confirmed_ids(self):
+        author, other, journal = uid(), uid(), uid()
+        self.paper.update(
+            contributors=[{"name": "A. Lee"}, {"name": "A. Lee"}],
+            authors=[
+                {"name": "A. Lee", "id": author, "status": "confirmed", "orcid": "0000"},
+                {"name": "A. Lee", "id": other, "status": "suggested"},
+            ],
+            journal_id=journal, journal="Example Journal", year=2025,
+        )
+        self.http = self.serve(website.server(self.private, Mock(), public=self.guest))
+        prefix = self.http.prefix
+        result = json.loads(self.request(prefix + "search", data={"query": "test"}))
+        hit = result["hits"][0]
+        self.assertEqual(hit["authors"], ["A. Lee", "A. Lee"])
+        self.assertEqual([p["id"] for p in hit["profiles"]], [author])
+        self.assertEqual(hit["journal_id"], journal)
+        self.request("/study", 404, {"author": author})
+        self.request(prefix + "study", 400, {"author": author, "offset": -1})
+        timeline = json.loads(self.request(prefix + "study", data={"author": author}))
+        self.client.papers.assert_called_once_with(author_ids=[author], offset=0, limit=21)
+        self.assertEqual(timeline["papers"][0]["year"], 2025)
+        self.assertNotIn("notes", timeline["papers"][0])
+        self.request(prefix + "study", 409, {"author": other})
+        self.client.papers.return_value = [self.paper] * 21
+        self.assertEqual(self.private.study(author, 20)["next"], 40)
+
+    def test_evidence_is_ranked_bounded_and_specific_to_the_query(self):
+        self.hit["evidence"] = [
+            self.region,
+            dict(self.region, unit_id="p1b2", excerpt="Another passage"),
+            dict(self.region, unit_id="p1b3", kind="figure", caption="Jupiter ammonia"),
+            dict(self.region, unit_id="p1b4", kind="table", caption="Unrelated"),
+            dict(self.region, unit_id="page:1", kind="page"),
+        ]
+        regions = self.private.search("Jupiter ammonia")["hits"][0]["regions"]
+        self.assertEqual([r["unit"] for r in regions], ["p1b1", "p1b3"])
+        self.hit["evidence"][3]["caption"] = "Jupiter ammonia values"
+        public = self.guest.search("Jupiter ammonia")["hits"][0]["regions"]
+        self.assertEqual([r["kind"] for r in public], ["text", "figure", "table"])
+        self.assertTrue(all("ticket" in r and "parse" not in r for r in public))
+
     def test_dashboard_reconciles_without_overwriting_review(self):
         key = "zotero://select/library/items/X"
         paper = {**self.paper, "collections": ["Earth"]}
