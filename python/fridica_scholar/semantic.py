@@ -894,6 +894,7 @@ def _batch_signals():
 
 
 def _import_batch(args):
+    slots = args.parsers
     jobs = _batch_jobs(args.batch)
     client = None if args.dry_run else SemanticLibrary()
     rows = []
@@ -990,7 +991,7 @@ def _import_batch(args):
         nullcontext() if args.dry_run else _refresh_review(args.batch.parent),
         _batch_signals(),
         ExitStack() as workspaces,
-        ThreadPoolExecutor(max_workers=_PARSER_SLOTS, thread_name_prefix="parse") as parsers,
+        ThreadPoolExecutor(max_workers=slots, thread_name_prefix="parse") as parsers,
         ThreadPoolExecutor(max_workers=_INDEXING_SLOTS, thread_name_prefix="index") as indexing,
         ThreadPoolExecutor(max_workers=_INDEXING_SLOTS, thread_name_prefix="follow") as tracking,
     ):
@@ -998,7 +999,7 @@ def _import_batch(args):
             for index, (job, entry) in enumerate(jobs.items(), 1):
                 if any(f.done() for f in followers):
                     collect_indexed(followers)
-                if len(parsing) == _PARSER_SLOTS and not halted:
+                if len(parsing) == slots and not halted:
                     collect_parsed()
                 row = {"job": job.name, "key": entry["source"]["key"]}
                 rows.append(row)
@@ -1261,6 +1262,10 @@ def main(argv=None) -> int:
         help=f"Import a Zotero batch with up to {_PARSER_SLOTS} concurrent PDF extractions",
     )
     ingest.add_argument(
+        "--parsers", type=int, choices=range(1, _PARSER_SLOTS + 1),
+        help=f"Limit concurrent parser jobs for this batch (default {_PARSER_SLOTS})",
+    )
+    ingest.add_argument(
         "--dry-run", action="store_true", help="Check a batch locally without parsing or uploading"
     )
     ingest.add_argument(
@@ -1353,6 +1358,10 @@ def main(argv=None) -> int:
         parser.error("review --prune cannot be combined with --serve")
     if args.command == "review" and args.dry_run and not args.prune:
         parser.error("review --dry-run requires --prune")
+    if args.command == "import":
+        if args.parsers is not None and not args.batch:
+            parser.error("import --parsers requires --batch")
+        args.parsers = args.parsers or _PARSER_SLOTS
     if args.command == "import" and args.wait < 0:
         parser.error("--wait must be nonnegative")
     if args.command == "import" and args.dry_run and not args.batch:

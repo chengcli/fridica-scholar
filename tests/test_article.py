@@ -272,6 +272,17 @@ class ArticleTests(unittest.TestCase):
         stdout.write(json.dumps(envelope).encode())
 
     def respond(self, cwd, input, prompt, result):
+        if prompt.name in {"parse-pdf.md", "audit-pdf.md"}:
+            self.assertEqual((cwd / "scholar_pdf.py").read_bytes(), article._resource("scholar_pdf.py"))
+        elif prompt.name != "classify-margin.md":
+            focus = json.loads((cwd / "focus.json").read_bytes())
+            targets = json.loads((cwd / "targets.json").read_bytes())
+            data = (cwd / "document.json").read_bytes()
+            self.assertEqual(focus["manifest_sha256"], hashlib.sha256(data).hexdigest())
+            self.assertCountEqual([t["block"]["id"] for t in focus["targets"]], targets)
+            for target in focus["targets"]:
+                page = json.loads(data)["pages"][target["page"] - 1]
+                self.assertIn(target["block"], page["blocks"])
         if prompt.name == "parse-pdf.md":
             self.assertEqual(result, "receipt.json")
             self.assertIn(b"scholar.article/1", input)
@@ -282,6 +293,7 @@ class ArticleTests(unittest.TestCase):
         data = (cwd / "document.json").read_bytes()
         reply = {"manifest_sha256": hashlib.sha256(data).hexdigest()}
         if prompt.name == "audit-pdf.md":
+            self.audit_input = input
             self.assertEqual(result, "audit.json")
             self.assertEqual((cwd / "pages/0001.png").read_bytes(), self.png.read_bytes())
             self.changes = json.loads((cwd / "changes.json").read_bytes())
@@ -334,6 +346,79 @@ class ArticleTests(unittest.TestCase):
             reply.update(repairs=self.repairs.get(prompt.name, []))
         (cwd / result).write_text(json.dumps(reply))
 
+    def test_offline_pdf_helper_seeds_draft_checks_receipt_and_compares_pixels(self):
+        with article._stage_pdf(
+            self.source, self.output, allow_provider=True, expected_sha256=None
+        ) as staged:
+            job = staged.job
+
+            def helper(mode, cwd):
+                return subprocess.check_output(
+                    [sys.executable, "-I", str(job / "scholar_pdf.py"), mode], cwd=cwd
+                )
+
+            helper("prepare", job)
+            draft = article._document((job / "scratch/draft.json").read_bytes(), "document")
+            page = draft["pages"][0]
+            self.assertEqual(page["state"], "partial")
+            self.assertEqual(page["issues"], ["tool"])
+            self.assertTrue(page["blocks"])
+            self.assertTrue((job / "scratch/overview-001.png").is_file())
+            self.assertFalse((job / "out/document.json").exists())
+            self.page["raster"] = page["raster"]
+            (job / "out/document.json").write_text(json.dumps(self.doc))
+            (job / "receipt.json").write_bytes(helper("finish", job))
+            self.assertEqual(validate_bundle(job, source=self.source), self.doc)
+
+            folder = job / "out"
+            shutil.copyfile(self.source, folder / "input.pdf")
+            (folder / "scratch").mkdir()
+            helper("audit", folder)
+            checks = json.loads((folder / "scratch/checks.json").read_bytes())
+            self.assertTrue(checks[0]["pixels_equal"])
+            self.assertIn("p1b6", checks[0]["inspect"])
+            self.assertFalse((folder / "audit.json").exists())
+
+    def test_opt_in_usage_reports_only_numeric_counts_and_pass(self):
+        def fake(command, **kwargs):
+            self.assertIn("--json", command)
+            self.assertNotIn("SCHOLAR_PDF_USAGE", kwargs["env"])
+            kwargs["stdout"].write(b"x" * 70000 + b"\n")
+            event = {"type": "turn.completed", "usage": {
+                "input_tokens": 2400, "cached_input_tokens": 900, "output_tokens": 48,
+                "paper": "private", "cache_read_input_tokens": "private",
+            }}
+            kwargs["stdout"].write(json.dumps(event).encode())
+            self.codex(command, **kwargs)
+
+        with (
+            patch.dict(os.environ, SCHOLAR_PDF_USAGE="1"),
+            patch.object(subprocess, "run", side_effect=fake),
+            redirect_stderr(io.StringIO()) as output,
+        ):
+            parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertNotIn("private", output.getvalue())
+        reports = [
+            json.loads(line.removeprefix("Scholar PDF usage "))
+            for line in output.getvalue().splitlines()
+        ]
+        self.assertEqual([row["pass"] for row in reports], ["parse-pdf.md", "audit-pdf.md"])
+        self.assertEqual(reports[0]["usage"]["cached_input_tokens"], 900)
+
+    def test_usage_mode_preserves_outage_detection(self):
+        def fail(command, **kwargs):
+            kwargs["stdout"].write(b'{"type":"turn.failed","error":{"message":"quota private"}}')
+            raise subprocess.CalledProcessError(1, command)
+
+        with (
+            patch.dict(os.environ, SCHOLAR_PDF_USAGE="1"),
+            patch.object(subprocess, "run", side_effect=fail),
+            redirect_stderr(io.StringIO()) as output,
+            self.assertRaises(article.ProviderUnavailable) as caught,
+        ):
+            parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertNotIn("private", output.getvalue() + str(caught.exception))
+
     def test_codex_consent_and_export(self):
         with (
             patch.dict(os.environ, {"SCHOLAR_TOKEN": "private", "AWS_SESSION_TOKEN": "private"}),
@@ -346,6 +431,7 @@ class ArticleTests(unittest.TestCase):
             with self.assertRaisesRegex(ArticleError, "new bundle"):
                 parse_pdf(self.source, self.output, allow_provider=True)
             self.assertEqual(self.passes, ["parse-pdf.md", "audit-pdf.md"])
+            self.assertEqual(self.audit_input, article._resource("audit-pdf.md"))
             workspaces = {call.kwargs["cwd"] for call in run.call_args_list}
             self.assertEqual(len(workspaces), 2)
             self.assertFalse(any(p.exists() for p in workspaces))
@@ -625,6 +711,7 @@ json.dump({{"is_error": False, "structured_output": reply}}, sys.stdout)
         self.assertEqual(len({c.kwargs["cwd"] for c in run.call_args_list}), 4)
         self.assertEqual(self.targets, [["p1b4", "p1b5"], ["p1b5"]])
         self.assertEqual(set(self.changes), {"p1b4", "p1b5"})
+        self.assertIn(article._resource("audit-repairs.md"), self.audit_input)
         self.assertEqual(parsed["pages"], validate_bundle(EXAMPLE)["pages"])
         self.assertEqual(validate_bundle(self.output, source=self.source), parsed)
         self.assertEqual(validate_bundle(self.job, allow_partial=True), self.doc)
@@ -1690,6 +1777,32 @@ json.dump({{"is_error": False, "structured_output": reply}}, sys.stdout)
         self.assertTrue(self.audit_crops[0]["technical"])
         self.assertEqual(doc["pages"][0]["blocks"][5]["content"]["cells"][8]["text"], "0.65")
         self.assertEqual(cell["text"], "0.85")
+
+    def test_verified_copy_still_requires_evidence_complete_content_and_audit(self):
+        self.page.update(state="partial", issues=["table"])
+        block = self.blocks[5]
+        block["issues"] = ["table"]
+        self.save("partial")
+        edit = dict(self.repair(5), content_json="=")
+        proposed, _, changes = layers._propose(self.doc, [edit], ["p1b6"])
+        self.assertEqual(proposed["pages"][0]["blocks"][5]["content"], block["content"])
+        self.assertEqual(changes["p1b6"]["original"], block["content"])
+        with patch.dict(block["content"]["cells"][0], text=None), self.assertRaises(ArticleError):
+            layers._propose(self.doc, [edit], ["p1b6"])
+        with patch.dict(edit, evidence=""), self.assertRaises(ArticleError):
+            layers._propose(self.doc, [edit], ["p1b6"])
+        self.repairs["recover-text.md"] = [edit]
+        self.audit.update(
+            verdict="review", findings=[{"page": 1, "block_id": "p1b6", "issue": "table"}]
+        )
+        with (
+            patch.object(subprocess, "run", side_effect=self.codex),
+            self.assertRaisesRegex(ArticleError, "Partial article"),
+        ):
+            parse_pdf(self.source, self.output, allow_provider=True)
+        self.assertIn("p1b6", self.changes)
+        doc = validate_bundle(self.output, allow_partial=True)
+        self.assertIn("table", doc["pages"][0]["issues"])
 
     def test_trimming_duplicate_prose_requires_exact_following_blocks_and_audit(self):
         self.page.update(state="partial", issues=["table"])
