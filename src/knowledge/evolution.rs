@@ -223,6 +223,21 @@ impl Store {
         .bind(&ids)
         .fetch_one(&mut *tx)
         .await?;
+        // Only committed reference pages count. A capped bibliography is
+        // partial even when all its observed works have since been imported.
+        let (checked, complete): (i64, i64) = sqlx::query_as(
+            "SELECT count(*),count(*) FILTER (WHERE outcome='complete')
+             FROM (SELECT DISTINCT ON (p.subject_id) p.outcome
+                   FROM scholar_discovery_pages p JOIN scholar_discovery_runs r ON r.id=p.run_id
+                   WHERE r.author_id=$1 AND p.operation='references' AND p.subject_id=ANY($2)
+                   AND r.state<>'stale' AND r.author_revision=$3
+                   ORDER BY p.subject_id,p.observed_at DESC,p.id) latest",
+        )
+        .bind(id)
+        .bind(&ids)
+        .bind(author.revision)
+        .fetch_one(&mut *tx)
+        .await?;
         let coverage = Coverage {
             confirmed,
             selected: ids.len(),
@@ -231,7 +246,13 @@ impl Store {
             with_topics: entries.iter().filter(|e| !e.topics.is_empty()).count(),
             with_references,
             citation_edges,
-            scan_coverage: "unknown",
+            scan_coverage: if checked == 0 {
+                "unknown"
+            } else if complete == ids.len() as i64 {
+                "complete"
+            } else {
+                "partial"
+            },
         };
 
         // Only load titles, topic provenance and citation evidence for the requested pages.

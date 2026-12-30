@@ -60,6 +60,8 @@ class Library:
         timeout = (
             max(150, self._timeout) if path == "papers/resolve-doi" else self._timeout
         )
+        if path.startswith("discovery-runs/"):
+            timeout = max(timeout, 50)
         conn = self._connection(self._host, self._port, timeout=timeout)
         try:
             conn.request(
@@ -299,6 +301,22 @@ class Library:
     def remove_paper(self, id: str) -> dict:
         """Remove a private library entry using its entry UUID."""
         return self._request("DELETE", f"papers/{UUID(id)}")
+
+    def start_scan(self, author_id: str, **options: Any) -> dict:
+        """Save a bounded discovery plan without contacting any provider."""
+        return self._request("POST", f"authors/{UUID(author_id)}/scans", options)
+
+    def scan(self, run_id: str) -> dict:
+        """Recheck saved references against the current catalogue."""
+        return self._request("GET", f"discovery-runs/{UUID(run_id)}")
+
+    def advance_scan(self, run_id: str, step: int) -> dict:
+        """Fetch at most one page. Reuse the expected step on a lost response."""
+        return self._request("POST", f"discovery-runs/{UUID(run_id)}", {"step": step})
+
+    def cancel_scan(self, run_id: str) -> dict:
+        """Cancel pending discovery and retain the pages already saved."""
+        return self._request("POST", f"discovery-runs/{UUID(run_id)}", "cancel")
 
     def discover(
         self, author_id: str, *, provider: str = "local", limit: int = 50

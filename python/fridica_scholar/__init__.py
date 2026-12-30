@@ -70,6 +70,13 @@ def main() -> int:
     from . import semantic
 
     args = sys.argv[1:]
+    for command in ("web", "query-encoder"):
+        if args[:1] == [command] or args == ["help", command]:
+            if command == "web":
+                from .website import main as entry
+            else:
+                from .query_encoder import main as entry
+            return entry(args[1:] if args[0] == command else ["--help"])
     if args[:1] == ["enrich"] or args == ["help", "enrich"]:
         from . import enrichment_cli
 
@@ -80,6 +87,8 @@ def main() -> int:
         return semantic.main([args[1], "--help"])
     result = _native.main(sys.argv)
     if args in (["--help"], ["-h"], ["help"]):
+        print("\nLocal website\n  web               Search papers and manage processing")
+        print("  query-encoder     Encode text queries over a private standard I/O stream")
         print("\nCurator commands\n  enrich            Review and apply DOI evidence")
         print("\nArticle commands")
         for name, description in semantic.COMMANDS.items():

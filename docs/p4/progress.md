@@ -31,7 +31,7 @@ snapshot can still say running. Check the companion before restarting. Server
 work may continue after the companion exits. This page records what the
 companion last confirmed.
 
-## Snapshot contract for a future AWS dashboard
+## Snapshot contract for the processing dashboard
 
 Each HTML file has a sibling JSON snapshot with the same stem. Consumers can
 poll `progress.json` for the latest batch or `progress-<batch-uuid>.json` for
@@ -73,6 +73,7 @@ Keep the folder private. HTML can contain article titles and Zotero keys.
 JSON excludes them, along with DOIs, file paths, content, credentials, raw
 errors and provider output. Batch IDs and processing times can still reveal
 activity. The companion stores both formats locally and sends no dashboard
-data to AWS. A future authenticated dashboard can consume the versioned JSON
-and discard stale revisions within a run. PostgreSQL remains authoritative
-for article identity and indexing.
+data to AWS. The [P6 dashboard](../p6/website.md#start-the-local-website)
+reads these snapshots locally, ignores older revisions within a run
+and reconciles them with PostgreSQL. It stays local through P8 and moves
+to AWS in P9. PostgreSQL remains authoritative for identity and indexing.

@@ -80,6 +80,9 @@ impl<'a> OpenAlex<'a> {
             .map_err(|_| Error::Provider("OpenAlex request failed"))?;
         match response.status().as_u16() {
             200 => {}
+            400 | 410 if query.iter().any(|(k, v)| *k == "cursor" && *v != "*") => {
+                return Err(Error::Conflict("OpenAlex rejected the checkpoint".into()))
+            }
             404 => return Ok(None),
             401 | 403 => return Err(Error::Provider("OpenAlex rejected the API key")),
             429 => return Err(Error::Provider("OpenAlex rate limit reached")),
@@ -194,19 +197,39 @@ impl<'a> OpenAlex<'a> {
         if !(1..=100).contains(&limit) {
             return Err(Error::Invalid("OpenAlex limit must be 1..100".into()));
         }
-        let mut identity = self.resolve(author, seeds).await?;
+        let identity = self.resolve(author, seeds).await?;
+        let (identity, papers, _) = self.page(identity, limit, None).await?;
+        Ok((identity.id, papers))
+    }
+
+    async fn page(
+        &self,
+        mut identity: Identity,
+        limit: usize,
+        cursor: Option<&str>,
+    ) -> Result<(Identity, Vec<PaperInput>, Option<String>)> {
+        let filter = format!("authorships.author.id:{}", identity.id);
+        let size = limit.to_string();
+        let mut params = vec![
+            ("filter", filter.as_str()),
+            ("sort", "publication_date:desc"),
+            ("per_page", size.as_str()),
+            ("select", FIELDS),
+        ];
+        if let Some(token) = cursor {
+            params.push(("cursor", token));
+        }
         let response = self
-            .get(
-                "works",
-                &[
-                    ("filter", &format!("authorships.author.id:{}", identity.id)),
-                    ("sort", "publication_date:desc"),
-                    ("per_page", &limit.to_string()),
-                    ("select", FIELDS),
-                ],
-            )
+            .get("works", &params)
             .await?
             .ok_or(Error::Provider("OpenAlex works unavailable"))?;
+        let next = match &response["meta"]["next_cursor"] {
+            Value::Null => None,
+            Value::String(c) if !c.is_empty() && c.len() <= 2048 && Some(c.as_str()) != cursor => {
+                Some(c.clone())
+            }
+            _ => return Err(Error::Provider("invalid OpenAlex cursor")),
+        };
         let records = response["results"]
             .as_array()
             .ok_or(Error::Provider("OpenAlex returned no work list"))?;
@@ -252,12 +275,29 @@ impl<'a> OpenAlex<'a> {
                 topics: Some(labels(&work["topics"], 100)),
             });
         }
-        Ok((identity.id, papers))
+        Ok((identity, papers, next))
     }
 }
 
-struct Identity {
-    id: String,
+pub(super) async fn scan_page(
+    author: &Author,
+    seeds: &[String],
+    prior: Option<Identity>,
+    cursor: &str,
+    limit: usize,
+) -> Result<(Identity, Vec<PaperInput>, Option<String>)> {
+    let key = std::env::var("SCHOLAR_OPENALEX_API_KEY").unwrap_or_default();
+    let provider = OpenAlex::new(ORIGIN, &key)?;
+    let identity = match prior {
+        Some(known) => known,
+        None => provider.resolve(author, seeds).await?,
+    };
+    provider.page(identity, limit, Some(cursor)).await
+}
+
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+pub(super) struct Identity {
+    pub(super) id: String,
     orcid: Option<String>,
 }
 
@@ -427,6 +467,45 @@ mod tests {
         author.openalex_id = Some("A9".into());
         assert!(matches!(
             api.works(&author, &[], 1).await,
+            Err(Error::Conflict(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn continues_with_checked_identity_and_stops_on_expired_cursor() {
+        let server = MockServer::start().await;
+        let url = server.uri();
+        let api = OpenAlex::new(&url, KEY).unwrap();
+        Mock::given(path("/works"))
+            .and(query_param("cursor", "*"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"results":[work()],"meta":{"next_cursor":"a+b=="}})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/works"))
+            .and(query_param("cursor", "a+b=="))
+            .respond_with(ResponseTemplate::new(410))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let (identity, papers, cursor) = api
+            .page(
+                Identity {
+                    id: "A1".into(),
+                    orcid: None,
+                },
+                1,
+                Some("*"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(identity.orcid.as_deref(), Some(ORCID));
+        assert_eq!(papers.len(), 1);
+        assert!(matches!(
+            api.page(identity, 1, cursor.as_deref()).await,
             Err(Error::Conflict(_))
         ));
     }

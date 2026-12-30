@@ -562,6 +562,7 @@ class SemanticLibrary(Library):
         filters=None,
         limit=10,
         style=False,
+        diverse_evidence=False,
         device="cpu",
         dimensions=None,
         revision=None,
@@ -573,7 +574,9 @@ class SemanticLibrary(Library):
             raise ValueError("Filters must be a JSON object")
         size = max(limit, 20) if reranker is not None else limit
         body = {"query": query, "filters": filters or {}, "style": style, "limit": size}
-        if reranker is not None:
+        if reranker is not None or diverse_evidence:
+            # The server's rerank flag includes its best candidate per unit kind
+            # alongside the top two. Only a supplied model changes paper order.
             body["rerank"] = True
         if encoder is not None:
             try:
@@ -616,7 +619,10 @@ class SemanticLibrary(Library):
             else:
                 hits = ranked
                 response["reranked"] = True
-        response["results"] = [{**hit, "evidence": hit["evidence"][:2]} for hit in hits[:limit]]
+        response["results"] = [
+            {**hit, "evidence": hit["evidence"][:7 if diverse_evidence else 2]}
+            for hit in hits[:limit]
+        ]
         return response
 
 

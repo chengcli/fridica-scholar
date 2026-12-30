@@ -193,8 +193,22 @@ pub(super) async fn inventory(
 ) -> Result<Json<Value>> {
     let mut tx = p.begin(&db).await?;
     let summary = sqlx::query_scalar(
-        "WITH r AS MATERIALIZED (SELECT * FROM scholar_library_records)
+        "WITH r AS MATERIALIZED (SELECT * FROM scholar_library_records),
+        visible AS MATERIALIZED (
+          SELECT p.item_id,p.parse_id,p.profile_id,l.default_profile_id
+          FROM scholar_library_parses p JOIN scholar_library_scopes l USING(library_id,item_id)
+          WHERE p.library_id=scholar_current_library()
+        ), current_status AS (
+          SELECT s.item_id, bool_or(g.profile_id IS NOT NULL) AS indexed
+          FROM visible s LEFT JOIN visible g ON g.item_id=s.item_id AND g.parse_id=s.parse_id
+            AND (s.default_profile_id IS NULL OR g.profile_id=s.default_profile_id)
+          WHERE s.profile_id IS NULL GROUP BY s.item_id
+        )
         SELECT jsonb_build_object('papers',count(*),'with_doi',count(doi),'dated',count(year),
+        'indexed',(SELECT count(*) FROM current_status WHERE indexed),
+        'embedding',(SELECT count(*) FROM current_status WHERE NOT indexed),
+        'processing',coalesce((SELECT jsonb_object_agg(item_id,CASE WHEN indexed THEN 'indexed' ELSE 'indexing' END)
+            FROM current_status),'{}'::jsonb),
         'with_byline',count(*) FILTER(WHERE jsonb_array_length(contributors)>0),
         'with_topics',count(*) FILTER(WHERE jsonb_array_length(topics)>0),
         'profiles',(SELECT count(DISTINCT a->>'id') FROM r,jsonb_array_elements(r.authors) a),
@@ -260,4 +274,58 @@ pub(super) async fn citations(
     related(db,p,id,"SELECT jsonb_build_object('citing',x.id,'cited',y.id)
         FROM scholar_article_citations c JOIN scholar_library_records x ON x.article_id=c.citing
         JOIN scholar_library_records y ON y.article_id=c.cited WHERE x.id=$1 OR y.id=$1 ORDER BY x.id,y.id").await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[sqlx::test]
+    #[ignore = "requires PostgreSQL"]
+    async fn processing_counts_follow_current_revision_and_library(
+        pool: sqlx::PgPool,
+    ) -> Result<()> {
+        let db = Store::from_pool(pool.clone());
+        let config = json!([
+            {"id":Uuid::new_v4(),"token":"a".repeat(32)},
+            {"id":Uuid::new_v4(),"token":"b".repeat(32)},
+        ]);
+        let accounts = provision(&db, &config.to_string(), |_| false).await?;
+        let alice = accounts.identify(&[b'a'; 32]).unwrap();
+        let bob = accounts.identify(&[b'b'; 32]).unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO scholar_articles(doi) VALUES ('10.1000/test');
+             INSERT INTO scholar_library_items(library_id,article_id,metadata)
+               SELECT l.id,a.id,'{}' FROM scholar_libraries l CROSS JOIN scholar_articles a;",
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO scholar_content_grants(library_id,article_id,reuse_scope)
+          SELECT library_id,article_id,library_id FROM scholar_library_items WHERE library_id=$1",
+        )
+        .bind(alice.library)
+        .execute(&pool)
+        .await?;
+        sqlx::query("INSERT INTO scholar_parses(scope,id,manager,library,parent_key,attachment_key,version,
+            article_id,source_sha256,receipt,status)
+            SELECT 'catalogue',gen_random_uuid(),'scholar','catalogue',id::text,$1,4,id,repeat('a',64),'{}','current'
+            FROM scholar_articles").bind(alice.library.to_string()).execute(&pool).await?;
+        let summary = |p| inventory(State(db.clone()), Extension(p));
+        assert_eq!(summary(alice).await?["embedding"], 1);
+        assert_eq!(summary(bob).await?["processing"], json!({}));
+        sqlx::query(
+            "INSERT INTO scholar_generations(scope,parse_id,profile_id,profile,ready)
+            SELECT scope,id,'profile','{}',true FROM scholar_parses",
+        )
+        .execute(&pool)
+        .await?;
+        assert_eq!(summary(alice).await?["indexed"], 1);
+        assert_eq!(summary(bob).await?["indexed"], 0);
+        sqlx::query("UPDATE scholar_parses SET status='retired'")
+            .execute(&pool)
+            .await?;
+        assert_eq!(summary(alice).await?["indexed"], 0);
+        Ok(())
+    }
 }

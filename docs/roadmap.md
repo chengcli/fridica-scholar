@@ -40,7 +40,11 @@ appears in the confirmed records. OpenAlex currently returns one page of up
 to 100 recent works, so older papers may be missing. Scholar keeps institutions
 listed on papers separate from documented affiliations.
 
-## Next · Run one private library on AWS
+## Infrastructure · Private library hosting
+
+This plan covers the private API and database. The website runs on
+loopback throughout P6–P8 and can use the existing private service.
+[P9](#p9--deploy-the-website-to-aws) covers deploying the website to AWS.
 
 The [deployment plan](lightsail.md) puts the Scholar API and PostgreSQL on one
 Ubuntu 24.04 LTS Lightsail instance in Ohio (`us-east-2`). Start with two
@@ -118,9 +122,9 @@ rates and uncertainty on the same reviewed pages before mixing providers
 in a relevance evaluation.
 
 Each collection import has a [live local dashboard](p4/progress.md).
-Once the AWS database is online, connect an authenticated view to the
-versioned snapshots and reconcile indexing with PostgreSQL. Keep local
-HTML and file paths out of the dashboard feed.
+The [P6 dashboard](p6/website.md#one-processing-dashboard) combines
+those snapshots with indexing receipts and local review decisions
+across batches. Keep local HTML and file paths out of the dashboard feed.
 
 | Phase | Available now | Rollout checks |
 | --- | --- | --- |
@@ -167,24 +171,36 @@ Correct a mistaken assignment and restore the database. Verify each UUID,
 ORCID, unresolved entry, citation and decision against its source. An
 unresolved name is a valid outcome.
 
-### P6 · Build and expand a research history
+### P6 · Local website and research history
 
-The [research history guide](p6/README.md) describes how Scholar uses
-curated records. **P6.0 already works in this checkout.** P6.1 extends
-the local history with searches for missing works and references.
+**Implemented locally.** [Run the website](p6/website.md#start-the-local-website)
+to search a library and manage processing. Anonymous preview requires a
+separate approved collection. [Discovery scans](p6/README.md#p61--expand-the-evidence)
+and database-confirmed index totals require a matching service with
+migration 0013. The site stays on loopback through P8. Review decisions
+remain with the attached local companion until the hosted rollout.
 
 | Phase | Deliverable |
 | --- | --- |
 | P6.0 · Local history | Read confirmed papers, dates, source topics, saved citations and adjacent works through Rust, HTTP and Python. |
 | P6.1 · Expand coverage | Resume bounded searches for older works and missing references. Keep provider observations separate from verified records. |
+| P6.2 · Public search | Start with one search bar. Rank eligible catalogue articles with semantic and lexical search. Show actual passages with page references and the complete returned ranking. |
+| P6.3 · Processing dashboard | Combine parsing, audit, upload, embedding, catalogue sync and human review on one page. Let authorized reviewers inspect, correct and approve work and follow it through indexing. |
 
 **Acceptance test.** Interrupt and resume a search. Identify a deliberately
 omitted reference, show which papers cited it and verify that importing it
 resolves the reference to a single paper UUID.
+Compare web results with the same benchmark run and verify quotations
+against their exact article revisions. Resolve a flagged table in the
+dashboard, restart the companion and confirm one indexed article. A private
+paper must never affect public results or another user's work queue.
 
 ### P7 · Interpret and share a research history
 
 Use the history assembled in P6 to [explain changes in research direction](p6/README.md#p70--explain-and-review-a-transition).
+On the [same website](p6/website.md#phase-7--research-history), open a
+timeline from a verified author, inspect supporting regions and review
+proposed interpretations in the dashboard.
 
 | Phase | Deliverable |
 | --- | --- |
@@ -203,6 +219,9 @@ never create a career event.
 search** and under **10 seconds for search with multimodal reranking**.
 Measure both from query submission to ranked results with models loaded,
 including query encoding. Report p95 latency and cold starts separately.
+The [website](p6/website.md#phase-8--search-performance) will expose
+optional ranking controls on the results page and aggregate performance
+in the dashboard. The home page keeps one search bar.
 
 | Phase | Deliverable |
 | --- | --- |
@@ -219,3 +238,21 @@ Compare full rankings, top-1 and top-3 hit rates, Recall@10, nDCG@10 and
 correct page and region matches for textual and visual queries separately.
 Verify that exact DOI matches and library permissions are preserved. Count
 the multimodal target only on queries that actually ran the multimodal model.
+
+### P9 · Deploy the website to AWS
+
+Move the [locally tested website](p6/website.md#phase-9--aws-deployment)
+to AWS. Publish the search interface over HTTPS. Keep dashboard actions
+authenticated, the Scholar API and PostgreSQL private, and local companions
+and GPU workers connected through private channels.
+
+| Phase | Deliverable |
+| --- | --- |
+| P9.0 · Stage | Deploy the same application with environment-specific configuration. Rehearse backup, restoration, upgrade and rollback in isolation. |
+| P9.1 · Verify | Replay the P6 ranking and excerpt checks, P7 permission and revision tests and P8 performance suite over the deployed path. Resume an interrupted review and indexing job. |
+| P9.2 · Publish | Verify public content grants, enable the public hostname, monitor search errors and queue age, and retain a tested rollback path. |
+
+**Acceptance test.** An anonymous reader can find and verify an approved
+excerpt. Two signed-in reviewers see only their own authorized work.
+Revoke an excerpt and confirm it disappears from both search and direct links.
+Roll back the web release without losing a decision or duplicating a job.

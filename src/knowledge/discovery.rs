@@ -488,7 +488,7 @@ pub(super) async fn profile_changed(conn: &mut PgConnection, author: Uuid) -> Re
     Ok(())
 }
 
-async fn seeds(conn: &mut PgConnection, id: Uuid) -> Result<Vec<String>> {
+pub(super) async fn seeds(conn: &mut PgConnection, id: Uuid) -> Result<Vec<String>> {
     Ok(sqlx::query_scalar(
         "SELECT i.value FROM scholar_paper_ids i JOIN scholar_authorships l ON i.paper_id=l.paper_id
          WHERE l.author_id=$1 AND l.status='confirmed' AND i.scheme='doi' ORDER BY i.value LIMIT 3")
@@ -540,66 +540,77 @@ impl Store {
         papers: Vec<super::PaperInput>,
     ) -> Result<DiscoveryReport> {
         let mut tx = self.pool.begin().await?;
-        // Serialize provider batches. All works in a response are committed
-        // together, including their evidence and the curator's review inbox.
-        lock_identities(&mut tx).await?;
-        let target_orcid = papers
-            .iter()
-            .flat_map(|p| p.contributors.iter().flatten())
-            .filter(|c| c.openalex_id.as_deref() == Some(&resolved))
-            .find_map(|c| c.orcid.clone());
-        let mut ids = Vec::with_capacity(papers.len());
-        for paper in papers {
-            ids.push(super::ingest::write(&mut tx, paper, "openalex").await?);
-        }
-        let profiles = affected(&mut tx, &ids, Some(author.id)).await?;
-        let current = locked_author(&mut tx, author.id).await?;
-        if current.revision != author.revision || seeds(&mut tx, author.id).await? != dois {
-            return Err(Error::Conflict(
-                "profile or seed papers changed during discovery".into(),
-            ));
-        }
-        let other: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM scholar_authors a
-              LEFT JOIN scholar_discovery_hints h ON a.id=h.author_id
-              WHERE (a.openalex_id=$1 OR h.openalex_id=$1 OR a.orcid=$3) AND a.id<>$2)",
-        )
-        .bind(&resolved)
-        .bind(author.id)
-        .bind(target_orcid)
-        .fetch_one(&mut *tx)
-        .await?;
-        if other {
-            return Err(Error::Conflict(
-                "OpenAlex identity belongs to another profile".into(),
-            ));
-        }
-        if author.openalex_id.is_none() {
-            sqlx::query(
-                "INSERT INTO scholar_discovery_hints(author_id,openalex_id,seed_dois)
-                VALUES ($1,$2,$3) ON CONFLICT(author_id) DO UPDATE SET
-                openalex_id=excluded.openalex_id,seed_dois=excluded.seed_dois",
-            )
-            .bind(author.id)
-            .bind(&resolved)
-            .bind(if author.orcid.is_some() {
-                &[][..]
-            } else {
-                dois
-            })
-            .execute(&mut *tx)
-            .await?;
-        }
-        for (id, only) in profiles {
-            if id != author.id {
-                refresh(&mut tx, id, only).await?;
-            }
-        }
-        let mut report = refresh(&mut tx, author.id, None).await?;
-        report.openalex_id = Some(resolved);
+        let report = apply_page(&mut tx, author, dois, resolved, papers).await?;
         tx.commit().await?;
         Ok(report)
     }
+}
+
+pub(super) async fn apply_page(
+    conn: &mut PgConnection,
+    author: &Author,
+    dois: &[String],
+    resolved: String,
+    papers: Vec<super::PaperInput>,
+) -> Result<DiscoveryReport> {
+    // Serialize provider batches. All works in a response are committed
+    // together, including their evidence and the curator's review inbox.
+    lock_identities(conn).await?;
+    let target_orcid = papers
+        .iter()
+        .flat_map(|p| p.contributors.iter().flatten())
+        .filter(|c| c.openalex_id.as_deref() == Some(&resolved))
+        .find_map(|c| c.orcid.clone());
+    let mut ids = Vec::with_capacity(papers.len());
+    for paper in papers {
+        ids.push(super::ingest::write(conn, paper, "openalex").await?);
+    }
+    let profiles = affected(conn, &ids, Some(author.id)).await?;
+    let current = locked_author(conn, author.id).await?;
+    if current.revision != author.revision || seeds(conn, author.id).await? != dois {
+        return Err(Error::Conflict(
+            "profile or seed papers changed during discovery".into(),
+        ));
+    }
+    let other: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM scholar_authors a
+              LEFT JOIN scholar_discovery_hints h ON a.id=h.author_id
+              WHERE (a.openalex_id=$1 OR h.openalex_id=$1 OR a.orcid=$3) AND a.id<>$2)",
+    )
+    .bind(&resolved)
+    .bind(author.id)
+    .bind(target_orcid)
+    .fetch_one(&mut *conn)
+    .await?;
+    if other {
+        return Err(Error::Conflict(
+            "OpenAlex identity belongs to another profile".into(),
+        ));
+    }
+    if author.openalex_id.is_none() {
+        sqlx::query(
+            "INSERT INTO scholar_discovery_hints(author_id,openalex_id,seed_dois)
+                VALUES ($1,$2,$3) ON CONFLICT(author_id) DO UPDATE SET
+                openalex_id=excluded.openalex_id,seed_dois=excluded.seed_dois",
+        )
+        .bind(author.id)
+        .bind(&resolved)
+        .bind(if author.orcid.is_some() {
+            &[][..]
+        } else {
+            dois
+        })
+        .execute(&mut *conn)
+        .await?;
+    }
+    for (id, only) in profiles {
+        if id != author.id {
+            refresh(conn, id, only).await?;
+        }
+    }
+    let mut report = refresh(conn, author.id, None).await?;
+    report.openalex_id = Some(resolved);
+    Ok(report)
 }
 
 #[cfg(test)]

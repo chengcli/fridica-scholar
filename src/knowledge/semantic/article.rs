@@ -307,6 +307,9 @@ pub(super) async fn project(tx: &mut Tx<'_>, scope: &str, id: Uuid, doc: &Value)
                 body
             };
             if let Some(block) = block {
+                if let Some(caption) = block["content"]["caption"].as_str() {
+                    region["caption"] = json!(caption.chars().take(2048).collect::<String>());
+                }
                 attributes::project(block, &mut region, &mut body);
             }
             rows.push(json!({"unit_id":unit,"kind":kind,"body":body,"evidence":region}));
