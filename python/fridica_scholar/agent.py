@@ -132,6 +132,26 @@ def _catalog(db, allow_suggestions, reader, models, *, private=False):
             lambda author_id, **page: _page("suggestions", db.suggestions(author_id), **page),
         )
     register(
+        "profile",
+        "Read a person's identifiers, dated positions, publication counts, mentors, "
+        "students and the state of each part. A curator decided what is accepted. "
+        "Corroborated facts await review. A printed institution only describes a paper.",
+        _schema({"author_id": _ID}, ["author_id"]),
+        lambda author_id: db.profile(author_id),
+    )
+    if not private:
+        register(
+            "lineage",
+            "Read who trained a person and whom they trained, up to four generations. "
+            "People under named match no profile. People under probable are co-authors "
+            "who may have supervised. Neither is a recorded fact.",
+            _schema(
+                {"author_id": _ID, "depth": {"type": "integer", "minimum": 1, "maximum": 4}},
+                ["author_id"],
+            ),
+            lambda author_id, depth=2: db.lineage(author_id, depth=depth),
+        )
+    register(
         "history",
         "Read a paper's review history in order, including original proposal evidence.",
         _schema({"paper_id": _ID, **_PAGE}, ["paper_id"]),
@@ -157,6 +177,23 @@ def _catalog(db, allow_suggestions, reader, models, *, private=False):
                 ["paper_id", "author_id", "evidence"],
             ),
             propose,
+            write=True,
+        )
+
+        register(
+            "propose_profile_source",
+            "Propose a public page, CV, thesis record or genealogy page about one person "
+            "for the companion to read. It supports nothing until it is bound to the "
+            "person. Never propose a page that needs a sign-in. Requires write permission.",
+            _schema(
+                {
+                    "author_id": _ID,
+                    "kind": {"enum": ["page", "cv", "thesis", "genealogy"]},
+                    "url": {"type": "string", "pattern": "^https?://", "maxLength": 2048},
+                },
+                ["author_id", "kind", "url"],
+            ),
+            lambda author_id, kind, url: db.add_profile_source(author_id, kind, url),
             write=True,
         )
 

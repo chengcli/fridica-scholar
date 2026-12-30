@@ -195,23 +195,32 @@ against their exact article revisions. Resolve a flagged table in the
 dashboard, restart the companion and confirm one indexed article. A private
 paper must never affect public results or another user's work queue.
 
-### P7 · Interpret and share a research history
+### P7 · Build a research profile for an indexed person
 
-Use the history assembled in P6 to [explain changes in research direction](p6/README.md#p70--explain-and-review-a-transition).
-On the [same website](p6/website.md#phase-7--research-history), open a
-timeline from a verified author, inspect supporting regions and review
-proposed interpretations in the dashboard.
+**P7.0 to P7.5 are available.** Build a
+[research profile](p7/README.md) around each person's confirmed papers.
+Give the person an unambiguous identifier. Record where they studied and
+worked, in time order, from several sources that are compared before a
+curator accepts a fact. Assemble what they wrote from the article
+database and infer who trained them. The
+[website](p6/website.md#phase-7--research-profile) shows the profile in
+the left column of the results.
 
 | Phase | Deliverable |
 | --- | --- |
-| P7.0 · Interpret changes | Propose foundations, branches and convergence. Store supporting evidence, limitations and review decisions. |
-| P7.1 · Inspect evidence | Retrieve authorized P4 passages, figures, equations and tables on demand. |
-| P7.2 · Clients and rollout | Add Zotero navigation and read-only MCP tools. Verify that saved analyses survive recovery. |
+| P7.0 · Profile records | **Available.** Other identifiers, positions with dates and review status, and one profile read. The left column shows the career. |
+| P7.1 · Registry sources and progress | **Available.** [Collect ORCID, OpenAlex, ROR and Wikidata records](p7/README.md#collect-from-registries) in resumable runs. Compare claims and track each section's state. |
+| P7.2 · Traced sources | **Available.** [Find and read public pages and CVs](p7/README.md#read-pages-and-documents) with an agent that has no tool. Accept saved copies and uploads. Bind each source to the right person and check every quote. |
+| P7.3 · Publications and corpus | **Available.** [List the works registries name](p7/README.md#list-works-and-build-the-corpus), import missing ones and build the writing corpus with attribution tiers from reviewed bylines. |
+| P7.4 · Lineage | **Available.** [Record advisors and students](p7/README.md#record-and-read-the-lineage) from Wikidata, pages, thesis records and genealogy pages. A name alone links nobody. Co-authorship gives candidates only. |
+| P7.5 · Clients and rollout | **Available.** [Zotero view, MCP tools, split of selected facts and profile removal](p7/README.md#use-the-profile-in-other-clients-and-remove-it). Backups and integrity checks cover every profile table. |
+| P7.6 · Interpret changes | [Propose foundations, branches and convergence](p6/README.md#p76--explain-and-review-a-transition) with evidence, limitations and review decisions. |
 
-**Acceptance test.** Trace each claim to its supporting papers in both
-clients. Label uncertain interpretations and missing coverage. Verify that
-private evidence stays restricted after a restore. A byline alone must
-never create a career event.
+**Acceptance test.** Build two namesakes at the same institution from
+sources that disagree by one year, with an interruption in the middle.
+Each source binds to the right person and a planted fact stays
+conflicting. Both clients show the same timeline after a restore. A byline
+alone must never create a career event. Private evidence stays restricted.
 
 ### P8 · Speed up search and reranking
 

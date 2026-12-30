@@ -131,6 +131,7 @@ class AccountTests(unittest.TestCase):
                     "scholar_search",
                     "scholar_authors",
                     "scholar_paper",
+                    "scholar_profile",
                     "scholar_history",
                     "scholar_semantic_search",
                 },

@@ -1941,6 +1941,10 @@ test("namesakes sharing a UUID prefix stay distinguishable in the picker, papers
             papers: [], affiliations: [], years: [],
             collaborators: people.map(p => ({ ...p, count: 1, paper_ids: ["paper"] })),
         });
+        if (url.endsWith("/profile")) return Response.json({
+            author: host, removed: null, current: null, identifiers: [], positions: [],
+            publications: { confirmed: 3, first_year: 2020, last_year: 2024 }, sections: [],
+        });
         throw new Error("Unexpected request");
     };
     await connect();
@@ -1971,6 +1975,73 @@ test("namesakes sharing a UUID prefix stay distinguishable in the picker, papers
         }
     }
     assert.equal(requests.length, 4); // Neither bulk change was accepted.
+    for (const row of rows.slice(1)) {
+        row.children[0].checked = false;
+        row.children[0].onchange();
+    }
+    await fields["#fs-profile"].onclick();
+    assert.equal(requests.at(-1)[1], "https://scholar.test/v1/authors/" + host.id + "/profile");
+    const [headline, counts] = fields["#fs-detail"].children;
+    assert.equal(headline.children[0].textContent, "No current position is accepted");
+    assert.equal(counts.children[1].textContent, "3 confirmed · 2020–2024");
+});
+
+test("the profile view names how far each fact got and shows nothing for a removed profile", async () => {
+    const { profileOutline } = plugin();
+    const place = name => ({ id: crypto.randomUUID(), name, ror: null });
+    const person = { id: crypto.randomUUID(), name: "Mira Chen", orcid: "0000-0002-1825-0097" };
+    const faculty = { kind: "faculty", title: "Associate Professor", institution: place("University of Example"),
+        start_year: 2019, end_year: null, current_as_of: "2026-11-30", status: "accepted", evidence: "Private note" };
+    const data = {
+        author: person, removed: null, current: faculty,
+        identifiers: [{ scheme: "orcid", value: person.orcid, status: "accepted" },
+            { scheme: "google_scholar", value: "abcDEF", status: "corroborated" }],
+        positions: [
+            { kind: "doctoral", title: null, institution: place("Example Tech"), start_year: 2006, end_year: 2011,
+                current_as_of: null, status: "corroborated" },
+            { kind: "postdoctoral", title: null, institution: place("Sample Institute"), start_year: null,
+                end_year: null, current_as_of: null, status: "reported" },
+            faculty,
+        ],
+        lineage: {
+            mentors: [{ kind: "doctoral_advisor", status: "accepted", person: { name: "Ruth Okafor", orcid: "0000-0001-5109-3700" },
+                training: { institution: "Example Tech", start_year: 2006, end_year: 2011 } }],
+            trainees: [{ kind: "postdoctoral_mentor", status: "reported", person: { name: "Sam Park" }, training: null }],
+        },
+        publications: { confirmed: 12, first_year: 2008, last_year: 2026,
+            tiers: { A: 1, B: 4, C: 0, D: 5, unplaced: 2 },
+            known: { sources: ["orcid"], known: 20, confirmed: 12, rejected: 0, review: 1, missing: 7, unlisted: 0 } },
+        reported_institutions: [{ name: "Example Tech", first_year: 2008, last_year: 2011, papers: 1 }],
+        sections: [
+            { section: "identity", state: "current", checked_at: "2026-12-01T08:00:00Z" },
+            { section: "lineage", state: "review", reason: "1 awaiting a decision", checked_at: "2026-12-02T08:00:00Z" },
+        ],
+    };
+    assert.deepEqual(JSON.parse(JSON.stringify(profileOutline(data))), [
+        { heading: "Associate Professor · University of Example",
+            lines: ["Checked 2026-12-02 · 1 of 2 parts current", "lineage — review (1 awaiting a decision)"] },
+        { heading: "Identifiers", lines: ["orcid · 0000-0002-1825-0097 · Accepted",
+            "google scholar · abcDEF · Sources agree, awaiting review"] },
+        { heading: "Career", lines: ["2019– · Associate Professor · University of Example · Accepted",
+            "Undated · Postdoc · Sample Institute · One source",
+            "2006–2011 · PhD · Example Tech · Sources agree, awaiting review"] },
+        { heading: "Mentors", lines: ["PhD 2011 · Ruth Okafor · ORCID 0000-0001-5109-3700 · Example Tech · Accepted"] },
+        { heading: "Students and postdocs", lines: ["Postdoc · Sam Park · One source"] },
+        { heading: "Publications", lines: ["12 confirmed · 2008–2026",
+            "By byline position — A 1, B 4, D 5, position not reviewed 2",
+            "Listed by orcid — 20 works, 7 not in the library, 1 awaiting review"] },
+        { heading: "Printed on papers", lines: ["2008–2011 · Example Tech · 1 paper"] },
+    ]);
+    assert.ok(!JSON.stringify(profileOutline(data)).includes("Private note"));
+    const empty = { author: person, removed: null, current: null, identifiers: [], positions: [],
+        publications: { confirmed: 0, first_year: null, last_year: null }, sections: [] };
+    assert.deepEqual(JSON.parse(JSON.stringify(profileOutline(empty))), [
+        { heading: "No current position is accepted", lines: ["Not checked yet"] },
+        { heading: "Publications", lines: ["0 confirmed"] },
+    ]);
+    const removed = profileOutline({ ...data, removed: { removed_at: "2026-12-30" } });
+    assert.equal(removed.length, 1);
+    assert.equal(removed[0].heading, "Profile removed on 2026-12-30");
 });
 
 test("external discovery requires confirmation and transmits only the selected ID, provider and limit", async () => {

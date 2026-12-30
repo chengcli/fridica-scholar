@@ -96,6 +96,45 @@ const DOMAINS: &[(i64, &str, &str)] = &[
         "corrections",
         "SELECT * FROM scholar_identity_corrections",
     ),
+    (
+        14,
+        "profile_identities",
+        "SELECT * FROM scholar_entity_ids WHERE kind IN ('institution','position')",
+    ),
+    (14, "person_ids", "SELECT * FROM scholar_person_ids"),
+    (14, "positions", "SELECT * FROM scholar_positions"),
+    (
+        15,
+        "institution_registry",
+        "SELECT 'detail' AS kind,institution_id,to_jsonb(d) - 'checked_at' AS item
+         FROM scholar_institution_details d UNION ALL
+         SELECT 'id',institution_id,to_jsonb(i) FROM scholar_institution_ids i",
+    ),
+    (
+        15,
+        "profile_sources",
+        "SELECT id,author_id,kind,locator,origin,access,binding,binding_evidence,revision
+         FROM scholar_profile_sources",
+    ),
+    (
+        15,
+        "profile_claims",
+        "SELECT c.id,n.source_id,n.sha256,c.predicate,c.value,c.quote,c.origin,c.digest
+         FROM scholar_profile_claims c JOIN scholar_profile_snapshots n ON n.id=c.snapshot_id",
+    ),
+    (
+        16,
+        "known_works",
+        "SELECT id,source_id,scheme,identifier,doi,arxiv,bibcode,openalex,record
+         FROM scholar_known_works",
+    ),
+    (16, "corpus_gaps", "SELECT * FROM scholar_corpus_gaps"),
+    (17, "mentorships", "SELECT * FROM scholar_mentorships"),
+    (
+        18,
+        "profile_removals",
+        "SELECT * FROM scholar_profile_removals",
+    ),
 ];
 
 // A missing domain or a previously failed report cannot become a successful
@@ -270,6 +309,46 @@ const CHECKS: &[(i64, &str, &str)] = &[
             OR EXISTS(SELECT FROM scholar_affiliations WHERE author_id=a.id)
             OR EXISTS(SELECT FROM scholar_discovery_hints WHERE author_id=a.id)
             OR EXISTS(SELECT FROM scholar_article_authors WHERE author_id=a.id))"),
+    (14, "profile_reservation", "
+        SELECT e.id FROM (
+            SELECT id,'institution' AS kind FROM scholar_institutions UNION ALL
+            SELECT id,'position' FROM scholar_positions
+        ) e LEFT JOIN scholar_entity_ids r USING(id,kind) WHERE r.id IS NULL"),
+    (14, "profile_fact", "
+        SELECT f.author_id FROM (
+            SELECT author_id,status,evidence FROM scholar_positions UNION ALL
+            SELECT author_id,status,evidence FROM scholar_person_ids
+        ) f LEFT JOIN scholar_authors a ON a.id=f.author_id
+        WHERE a.id IS NULL OR a.redirect_to IS NOT NULL
+           OR (f.status IN ('accepted','rejected') AND coalesce(btrim(f.evidence),'')='')"),
+    // A removed profile keeps nothing that was collected about the person.
+    (18, "removed_profile", "
+        SELECT r.author_id FROM scholar_profile_removals r
+        JOIN scholar_authors a ON a.id=r.author_id
+        WHERE a.redirect_to IS NOT NULL
+           OR EXISTS (SELECT FROM scholar_profile_sources x WHERE x.author_id=a.id)
+           OR EXISTS (SELECT FROM scholar_positions x WHERE x.author_id=a.id)
+           OR EXISTS (SELECT FROM scholar_person_ids x WHERE x.author_id=a.id)
+           OR EXISTS (SELECT FROM scholar_profile_runs x WHERE x.author_id=a.id)
+           OR EXISTS (SELECT FROM scholar_profile_sections x WHERE x.author_id=a.id)
+           OR EXISTS (SELECT FROM scholar_corpus_gaps x WHERE x.author_id=a.id)
+           OR EXISTS (SELECT FROM scholar_mentorships x
+                      WHERE a.id IN (x.mentor_id,x.mentee_id))"),
+    (17, "lineage_link", "
+        SELECT m.id FROM scholar_mentorships m
+        LEFT JOIN scholar_entity_ids r ON r.id=m.id AND r.kind='mentorship'
+        WHERE r.id IS NULL
+           OR (m.status IN ('accepted','rejected') AND coalesce(btrim(m.evidence),'')='')
+           -- Only a rejected link may stay with a retired profile.
+           OR (m.status<>'rejected' AND EXISTS (SELECT FROM scholar_authors a
+               WHERE a.id IN (m.mentor_id,m.mentee_id) AND a.redirect_to IS NOT NULL))
+           -- Nobody is their own academic ancestor through accepted links.
+           OR (m.status='accepted' AND EXISTS (
+               WITH RECURSIVE up(id) AS (
+                   SELECT m.mentor_id UNION
+                   SELECT o.mentor_id FROM scholar_mentorships o JOIN up ON o.mentee_id=up.id
+                   WHERE o.status='accepted')
+               SELECT FROM up WHERE id=m.mentee_id))"),
     (10, "correction_history", "
         SELECT c.id FROM scholar_identity_corrections c
         LEFT JOIN scholar_identity_corrections prior ON prior.id=c.undo_of
@@ -378,6 +457,10 @@ impl Store {
                 });
             }
         };
+        // Claims are digested with the checksum of the snapshot they came from.
+        sqlx::query("SELECT set_config('scholar.profile_curator','on',true)")
+            .execute(&mut *tx)
+            .await?;
         record("canonical_identifier", identifiers(&mut tx, schema).await?);
         for &(since, check, query) in CHECKS {
             if since <= schema {

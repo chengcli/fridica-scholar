@@ -178,7 +178,7 @@ function openPanel(window) {
     function showDetails(view = null) {
         field("detail").replaceChildren();
         field("detail").hidden = field("hide").hidden = !view;
-        for (const id of ["review", "timeline"]) {
+        for (const id of ["review", "timeline", "profile"]) {
             field(id).setAttribute("aria-pressed", String(id === view));
         }
     }
@@ -194,7 +194,7 @@ function openPanel(window) {
         field("research-actions").hidden = personal || !author;
         field("person").textContent = author
             ? authorIdentity(author)
-            : "Check one author for suggestions and a timeline";
+            : "Check one author for suggestions, a timeline and a profile";
         showDetails();
     }
 
@@ -552,6 +552,19 @@ function openPanel(window) {
         }
     }
 
+    async function profile() {
+        const author = checkedAuthor();
+        showDetails();
+        const data = await request("GET", "authors/" + encodeURIComponent(author.id) + "/profile");
+        showDetails("profile");
+        for (const part of profileOutline(data)) {
+            const section = element("section", "");
+            section.append(element("h3", part.heading));
+            for (const line of part.lines) section.append(element("p", line));
+            field("detail").append(section);
+        }
+    }
+
     async function browse(start) {
         if (field("from").validity.badInput || field("to").validity.badInput) {
             throw new Error("Enter valid years.");
@@ -608,7 +621,7 @@ function openPanel(window) {
             ? session.server + " · Private library" + (readOnly ? " · Read only" : "")
             : session?.server || "";
         field("workspace").hidden = !session;
-        for (const id of ["create", "edit", "link", "unlink", "review", "timeline", "scan", "discover", "save"]) {
+        for (const id of ["create", "edit", "link", "unlink", "review", "timeline", "profile", "scan", "discover", "save"]) {
             field(id).hidden = field(id).disabled = personal;
         }
         field("research").hidden = personal;
@@ -699,6 +712,7 @@ function openPanel(window) {
     button("scan", () => discover("local"));
     button("discover", () => discover("openalex"));
     button("timeline", trajectory);
+    button("profile", profile);
     button("hide", () => showDetails());
     button("browse", () => browse(0));
     button("select", () => select(localIDs));

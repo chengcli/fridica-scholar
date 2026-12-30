@@ -229,9 +229,16 @@ def current(batches, library, tasks, local, processing):
     return list(merged.values())
 
 
+_PARTS = ("identity", "sources", "employment", "education", "publications", "corpus", "lineage")
+
+
 class Dashboard:
-    def __init__(self, client, companion):
+    def __init__(self, client, companion, curator=None):
         self.client, self.companion = client, companion
+        # Research profile progress is catalogue-wide. Only a curator connection reads it.
+        self.curator = curator
+        self.profiles = None
+        self.profiles_until = 0
         self.lock = threading.Lock()
         self.until = 0
         self.processing = None
@@ -277,6 +284,35 @@ class Dashboard:
         self.processing = inventory.get("processing")
         self.library = records
         self.until = time.monotonic() + 60
+
+    def _profiles(self):
+        if not self.curator:
+            return None
+        if time.monotonic() >= self.profiles_until:
+            self.profiles_until = time.monotonic() + 15
+            try:
+                rows = self.curator.profile_queue()
+            except (OSError, HTTPException, LibraryError):
+                self.profiles = None
+                return None
+            # Send names, states and counts only. Row IDs, revisions and evidence stay here.
+            self.profiles = [
+                {
+                    "name": row["author"]["name"],
+                    "orcid": row["author"].get("orcid"),
+                    "sections": [
+                        [part, (row.get("sections") or {}).get(part, "empty")] for part in _PARTS
+                    ],
+                    "waiting": {
+                        k: int(row["waiting"].get(k, 0))
+                        for k in ("corroborated", "reported", "conflicting", "identifiers")
+                    },
+                    "run": row["run"]
+                    and {k: row["run"].get(k) for k in ("state", "reason", "step", "requests")},
+                }
+                for row in rows
+            ]
+        return self.profiles
 
     def read(self):
         with self.lock:
@@ -324,4 +360,5 @@ class Dashboard:
             result["items"] = current(
                 result["batches"], self.library, tasks, local, self.processing
             )
+            result["profiles"] = self._profiles()
             return result

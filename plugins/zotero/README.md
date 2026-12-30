@@ -318,6 +318,18 @@ to inspect the confirmed papers behind each count. Documented affiliations
 show their evidence separately from institutions reported on individual
 papers. A reported institution alone does not establish employment or tenure.
 
+## Read a profile
+
+**Profile** displays the selected person's
+[research profile](../../docs/p7/README.md): the current position, when
+each part was last checked, identifiers, the dated career, mentors,
+students and publication counts. Each fact names how far it got.
+**Accepted** was decided by a curator. **Sources agree, awaiting
+review** and **One source** were not. Institutions printed on papers are
+listed apart and are not employment. The view only reads. Decide facts
+with the [Python client](../../docs/p7/README.md#what-works-today). A
+removed profile shows only that it was removed.
+
 ## Browse joint publications
 
 Choose **All checked (AND)** for joint publications or **Any checked (OR)** for

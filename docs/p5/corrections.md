@@ -58,7 +58,10 @@ For namesakes, select the source's confirmed **paper UUIDs** and the
 affiliations that should move. A paper selection includes the person's
 linked positions across its sources. Each affiliation is identified by the
 institution UUID and start year returned by `db.affiliations(source)`.
-Either list may be omitted. Select at least one paper or affiliation.
+Either list may be omitted. Select at least one paper, affiliation or
+[research profile fact](../p7/README.md#use-the-profile-in-other-clients-and-remove-it).
+A split can also name `positions`, `identifiers`, `sources` and
+`mentorships` of the source profile to move with the papers.
 
 ```python
 paper = input("Paper UUID to move > ").strip()

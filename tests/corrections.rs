@@ -186,12 +186,20 @@ async fn conflicting_positions_identifiers_and_decisions_remain_separate(
             target,
             paper_ids: vec![work],
             affiliations: vec![],
+            positions: vec![],
+            identifiers: vec![],
+            sources: vec![],
+            mentorships: vec![],
         },
         Request::Split {
             source,
             target: b,
             paper_ids: vec![Uuid::new_v4()],
             affiliations: vec![],
+            positions: vec![],
+            identifiers: vec![],
+            sources: vec![],
+            mentorships: vec![],
         },
     ] {
         assert!(matches!(

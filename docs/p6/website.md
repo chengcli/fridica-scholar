@@ -9,7 +9,7 @@ site to fix a paper, approve the repair and see it become searchable.
 | Phase | What changes | Where it runs |
 | --- | --- | --- |
 | P6 | One search box, ranked results with evidence, one processing dashboard | Local browser and web server |
-| P7 | Author timelines, citation paths, evidence inspection and interpretation review | Local |
+| P7 | Research profiles in the left column, then citation paths, evidence inspection and interpretation review | Local |
 | P8 | Optional ranking controls and search performance monitoring | Local |
 | P9 | Staging, access checks and public website deployment | AWS |
 
@@ -243,13 +243,30 @@ requires it. An indexed paper does not automatically become public.
   confirmations. Queue actions requiring local evidence until the companion
   reconnects and verifies the source revision. Never mark a stale task done.
 
-## Phase 7 · Research history
+## Phase 7 · Research profile
+
+Selecting an indexed author in a private search shows their
+[research profile](../p7/README.md#7--left-column-of-the-results-page)
+above the history. It lists the current position, other identifiers,
+the dated career and the institutions printed on their papers. Accepted
+positions carry ✓. Positions that independent sources agree on carry ◦
+until a curator decides. **Lineage** lists mentors and students with
+the same marks. A person in the current results can be selected. A
+later phase adds corpus counts.
+The public preview shows no profile yet.
+
+Start the site with `--profiles` and `SCHOLAR_TOKEN` to add a
+**Research profiles** panel to the dashboard. It lists each person whose
+profile is [being collected](../p7/README.md#collect-from-registries),
+the state of every section and what waits for review. The panel is
+read-only. It sends names, states and counts to the browser, never
+evidence, revisions or row UUIDs. Decisions are made from Python.
 
 **Research history** opens from verified author links in the index and on
 results. The private timeline uses the reader's confirmed library papers,
 with undated papers last. Select a matching publication to see its evidence.
 Other publications link to their DOI when available. Public previews are
-limited to the approved results. P7 will extend this timeline with directed citations, earlier foundations,
+limited to the approved results. P7.6 will extend this timeline with directed citations, earlier foundations,
 branches and convergences. Let a reader follow a claim back to the same
 article and evidence viewer, then return to the original search. Show
 missing years and coverage gaps explicitly. Public histories use only
@@ -257,7 +274,7 @@ approved evidence. Keep private analyses scoped to the account.
 
 Add **Interpretations** to the dashboard's task filter. Show supporting
 and conflicting sources side by side, with limitations and the input
-revision. Follow the [P7 decision rules](README.md#p70--explain-and-review-a-transition).
+revision. Follow the [P7.6 decision rules](README.md#p76--explain-and-review-a-transition).
 A changed source makes a proposal stale. Accepting it never creates an
 authorship or citation. Zotero and MCP use the same authorized references.
 

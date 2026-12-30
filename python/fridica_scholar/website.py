@@ -13,7 +13,7 @@ from importlib.resources import files
 from pathlib import Path
 
 from . import article, models, review_http, semantic, zotero
-from .library import LibraryError
+from .library import Library, LibraryError
 from .query_encoder import PipeEncoder
 from .web_progress import Companion, Dashboard
 from .web_search import Catalogue
@@ -92,6 +92,8 @@ class _Handler(review_http._Handler):
                 result = scope.search(data["query"])
             elif write and private and path == "study":
                 result = scope.study(data["author"], data.get("offset", 0))
+            elif write and private and path == "profile":
+                result = scope.profile(data["author"])
             elif write and path in ("evidence", "figure"):
                 target = (
                     (data["item"], data["parse"], data["page"], data["unit"])
@@ -152,6 +154,11 @@ def main(args=None):
     parser.add_argument(
         "--public-approvals", type=Path, help="Enable / with a separate approved reader account"
     )
+    parser.add_argument(
+        "--profiles",
+        action="store_true",
+        help="Show research profile progress in the dashboard, read with SCHOLAR_TOKEN",
+    )
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--model", help="Local embedding checkpoint")
     group.add_argument(
@@ -184,7 +191,9 @@ def main(args=None):
                 parser.error("Provision a separate public library")
             public = Catalogue(guest, encoder, publication=opts.public_approvals, lock=lock)
             public._validate_collection(public._grant())
-        with server(private, Dashboard(client, companion), public=public, port=opts.port) as http:
+        curator = Library(token=os.environ["SCHOLAR_TOKEN"]) if opts.profiles else None
+        dashboard = Dashboard(client, companion, curator)
+        with server(private, dashboard, public=public, port=opts.port) as http:
             url = f"http://{http.authority}{http.prefix}"
             if opts.launcher:
                 marker = "<!doctype html><!-- Scholar website -->"

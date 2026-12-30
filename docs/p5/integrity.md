@@ -67,9 +67,13 @@ fridica-scholar db integrity --compare restored.json > upgraded.json
 ```
 
 Comparisons cover every domain present in the earlier schema. A migration
-can introduce new domains, such as journal identities in 0006 or identity
-corrections in 0010. The new domains undergo structural checks and appear
-in the new baseline. Downgrades are rejected.
+can introduce new domains, such as journal identities in 0006, identity
+corrections in 0010, [profile facts](../p7/README.md#what-works-today) in 0014 or
+[known works and unobtainable marks](../p7/README.md#list-works-and-build-the-corpus)
+in 0016, [mentorships](../p7/README.md#record-and-read-the-lineage) in 0017 or
+[profile removals](../p7/README.md#use-the-profile-in-other-clients-and-remove-it) in 0018. The new domains undergo structural checks and appear
+in the new baseline. Corpus entries are rebuilt from parses and reviewed
+bylines and are not compared. Downgrades are rejected.
 
 ## Investigate a finding
 
@@ -80,6 +84,9 @@ in the new baseline. Downgrades are rejected.
 | `source_binding`, `source_observation`, `source_positions` | Compare the saved source snapshot with its external key, version, contributor order and current entry UUIDs. A missing position is reported by paper UUID. |
 | `verified_position`, `authorship_decision`, `published_author` | Compare assignments against current identifiers, [confirmed authorship decisions](identity.md) and the ORCID verified at publication. A changed ORCID may require fresh review of a catalogue entry. |
 | `affiliation`, `directed_citation`, `article_citation` | Inspect the documented interval, evidence and the original citing and cited UUIDs. |
+| `profile_reservation`, `profile_fact` | Compare the institution or position UUID against the registry. An accepted or rejected identifier or position must belong to a current profile and carry evidence. |
+| `removed_profile` | A removed profile must be current and hold no source, position, identifier, mentorship, run, progress or unobtainable mark. |
+| `lineage_link` | A mentorship must be registered, carry evidence once decided and link two current profiles. Only a rejected link may stay with a retired profile. Accepted links must not make a person their own academic ancestor. |
 | `redirect_cycle`, `retired_profile`, `correction_history`, `merge_redirect` | Check [identity correction history](corrections.md) before considering another change. |
 
 The Rust API exposes the same checks through `Store::integrity(None)` and

@@ -31,6 +31,16 @@ pub enum CorrectionRequest {
         paper_ids: Vec<Uuid>,
         #[serde(default)]
         affiliations: Vec<AffiliationKey>,
+        /// Research profile facts to move with the papers: position UUIDs,
+        /// identifiers as scheme and value, source UUIDs and mentorship UUIDs.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        positions: Vec<Uuid>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        identifiers: Vec<(String, String)>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sources: Vec<Uuid>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mentorships: Vec<Uuid>,
     },
     Undo {
         correction_id: Uuid,
@@ -128,6 +138,18 @@ async fn plan(conn: &mut PgConnection, request: &CorrectionRequest, lock: bool) 
     if pair[0] == pair[1] || pair.iter().any(Uuid::is_nil) {
         return Err(Error::Invalid("select two distinct person UUIDs".into()));
     }
+    // A correction would move facts into a removed profile or out of it.
+    let removed: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM scholar_profile_removals WHERE author_id=ANY($1))",
+    )
+    .bind(pair.as_slice())
+    .fetch_one(&mut *conn)
+    .await?;
+    if removed {
+        return Err(conflict(
+            "one of the profiles was removed, restore it before a correction",
+        ));
+    }
     if lock {
         // Match the paper-before-profile ordering used by source edits.
         sqlx::query(
@@ -224,7 +246,8 @@ impl Store {
         if decision.token != p.token {
             return Err(conflict("identity records changed, review a new preview"));
         }
-        persist(&mut tx, &p).await?;
+        let split = matches!(decision.request, CorrectionRequest::Split { .. });
+        persist(&mut tx, &p, split).await?;
         if snapshot(&mut tx, &p.pair).await? != p.after {
             return Err(conflict("database no longer matches the reviewed change"));
         }
@@ -300,7 +323,7 @@ const WRITE_LINKS: &str = "
         revision=excluded.revision,evidence=excluded.evidence,score=excluded.score,source=excluded.source
     WHERE old.revision<>excluded.revision";
 
-async fn persist(conn: &mut PgConnection, p: &Plan) -> Result<()> {
+async fn persist(conn: &mut PgConnection, p: &Plan, split: bool) -> Result<()> {
     let state = &p.after;
     let ids = p.pair.as_slice();
     // Clear both unique keys before a transfer in either direction. All
@@ -360,6 +383,55 @@ async fn persist(conn: &mut PgConnection, p: &Plan) -> Result<()> {
         .execute(&mut *conn)
         .await?;
     }
+    sqlx::query(
+        "UPDATE scholar_positions p SET author_id=t.author_id,revision=t.revision
+         FROM jsonb_to_recordset($1) AS t(key uuid,author_id uuid,revision bigint)
+         WHERE p.id=t.key AND p.author_id<>t.author_id",
+    )
+    .bind(Json(&state.career))
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "UPDATE scholar_person_ids x SET author_id=t.author_id,revision=t.revision
+         FROM jsonb_to_recordset($1) AS t(key jsonb,author_id uuid,revision bigint)
+         WHERE x.scheme=t.key->>0 AND x.value=t.key->>1 AND x.author_id<>t.author_id",
+    )
+    .bind(Json(&state.identifiers))
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "UPDATE scholar_profile_sources s SET author_id=t.author_id,revision=t.revision
+         FROM jsonb_to_recordset($1) AS t(key uuid,author_id uuid,revision bigint)
+         WHERE s.id=t.key AND s.author_id<>t.author_id",
+    )
+    .bind(Json(&state.sources))
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "UPDATE scholar_corpus_gaps g SET author_id=t.author_id
+         FROM jsonb_to_recordset($1) AS t(key uuid,author_id uuid)
+         WHERE g.id=t.key AND g.author_id<>t.author_id",
+    )
+    .bind(Json(&state.gaps))
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "UPDATE scholar_mentorships m SET mentor_id=t.mentor_id,mentee_id=t.mentee_id,
+            position_id=t.position_id,revision=t.revision
+         FROM jsonb_to_recordset($1)
+            AS t(key uuid,mentor_id uuid,mentee_id uuid,position_id uuid,revision bigint)
+         WHERE m.id=t.key AND (m.mentor_id,m.mentee_id,m.position_id)
+            IS DISTINCT FROM (t.mentor_id,t.mentee_id,t.position_id)",
+    )
+    .bind(Json(&state.lineage))
+    .execute(&mut *conn)
+    .await?;
+    if split {
+        // A quote in one person's source no longer backs the other's fact.
+        super::profile::detach_support(conn, ids).await?;
+    }
+    // Progress is derived. Recompute it for whoever still has a profile.
+    super::profile::refresh_progress(conn, ids).await?;
     if state.hints != p.before.hints {
         sqlx::query("DELETE FROM scholar_discovery_hints WHERE author_id=ANY($1)")
             .bind(ids)

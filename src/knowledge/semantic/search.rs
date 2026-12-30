@@ -15,6 +15,9 @@ pub(super) struct Search {
     limit: Option<i64>,
     profile: Option<Value>,
     vector: Option<Vec<f32>>,
+    /// Limit the search to papers where the one author in the filter holds
+    /// one of these attribution tiers: A sole, B lead, C senior, D contributing.
+    tiers: Option<Vec<String>>,
 }
 
 // Use the same stable identifier and case rules as metadata ingestion.
@@ -58,6 +61,20 @@ impl Search {
         if self.vector.is_some() && self.profile.is_none() {
             return Err(Error::Invalid("query vector requires a profile".into()));
         }
+        if let Some(tiers) = &mut self.tiers {
+            tiers.sort_unstable();
+            tiers.dedup();
+            if f.author_ids.len() != 1
+                || tiers.is_empty()
+                || tiers
+                    .iter()
+                    .any(|t| !matches!(t.as_str(), "A" | "B" | "C" | "D"))
+            {
+                return Err(Error::Invalid(
+                    "tiers need exactly one author and values from A to D".into(),
+                ));
+            }
+        }
         super::super::ingest::clean(&mut self.query, 8192, "semantic query")?;
         f.author_ids.sort_unstable();
         f.author_ids.dedup();
@@ -71,10 +88,10 @@ const VECTORS: &str = r#"
     UNION ALL
     SELECT s.paper_id, s.parse_id, u.unit_id,
            CASE WHEN u.kind IN ('article','style') THEN u.kind ELSE 'evidence' END,
-           1.0 - (v.embedding::vector <=> $19::real[]::vector)
+           1.0 - (v.embedding::vector <=> $20::real[]::vector)
     FROM sources s
     JOIN scholar_generations g ON g.scope=$3 AND g.parse_id=s.parse_id
-        AND g.profile_id=$18 AND g.ready
+        AND g.profile_id=$19 AND g.ready
     JOIN scholar_vectors v ON v.scope=g.scope AND v.parse_id=g.parse_id AND v.profile_id=g.profile_id
     JOIN scholar_units u ON u.scope=$3 AND u.parse_id=s.parse_id AND u.unit_id=v.unit_id
     WHERE $13 OR u.kind <> 'style'
@@ -87,13 +104,16 @@ const PERSONAL: &str = r#"
         SELECT r.id AS paper_id,r.title,r.doi,r.bibcode,r.arxiv_id,
             to_tsvector('simple',concat_ws(' ',r.title,r.journal,r.doi,r.notes)) AS document
         FROM scholar_library_filter($1,$2,$4,$5,$6,$7,$8,$9,$10) r
+        -- Tiers come from the shared library's reviewed bylines. A private
+        -- library cannot ask for them.
+        WHERE $18::text[] IS NULL
     ), sources AS (
         SELECT DISTINCT ON (e.paper_id) e.paper_id,s.parse_id,
             NULL::text AS source_sha256,NULL::text AS parent_key,
             NULL::text AS attachment_key,NULL::bigint AS version
         FROM eligible e JOIN scholar_library_parses s ON s.item_id=e.paper_id
         WHERE s.library_id=scholar_current_library()
-          AND (s.profile_id=$18 OR s.profile_id IS NULL)
+          AND (s.profile_id=$19 OR s.profile_id IS NULL)
         ORDER BY e.paper_id,s.profile_id NULLS LAST
     ), matched AS (
         SELECT paper_id FROM eligible WHERE
@@ -121,6 +141,9 @@ const TEAM: &str = r#"
               AND ($8::text IS NULL OR i.collections @> ARRAY[$8])
               AND ($9::text IS NULL OR i.tags @> ARRAY[$9])
               AND ($10::text IS NULL OR ix.document @@ plainto_tsquery('simple',$10))
+              AND ($18::text[] IS NULL OR EXISTS (
+                  SELECT FROM scholar_author_tiers t
+                  WHERE t.paper_id=p.id AND t.author_id=($6::uuid[])[1] AND t.tier=ANY($18)))
         ), sources AS (
             SELECT a.id AS parse_id, a.paper_id, a.parent_key, a.attachment_key, a.version, a.source_sha256
             FROM scholar_parses a JOIN eligible e USING (paper_id, parent_key)
@@ -184,6 +207,11 @@ async fn rank(
     personal: bool,
 ) -> Result<Json<Value>> {
     let limit = input.prepare()?;
+    if personal && input.tiers.is_some() {
+        return Err(Error::Invalid(
+            "tiers are available for the shared library only".into(),
+        ));
+    }
     let f = input.filters;
     let prefix = if personal { PERSONAL } else { TEAM };
     let (scheme, identifier) = identifier(&input.query);
@@ -269,7 +297,8 @@ async fn rank(
         .bind(limit)
         .bind(f.offset)
         .bind(&input.query)
-        .bind(input.rerank);
+        .bind(input.rerank)
+        .bind(&input.tiers);
     if vectors || personal {
         statement = statement.bind(&profile);
     }
@@ -323,6 +352,9 @@ mod tests {
             json!({"query":"q", "limit":51}),
             json!({"query":"q", "filters":{"offset":-1}}),
             json!({"query":"q", "filters":{"year_from":2001,"year_to":2000}}),
+            json!({"query":"q", "tiers":["A"]}),
+            json!({"query":"q", "tiers":["E"], "filters":{"author_ids":[Uuid::nil()]}}),
+            json!({"query":"q", "tiers":[], "filters":{"author_ids":[Uuid::nil()]}}),
         ] {
             assert!(serde_json::from_value::<Search>(value)
                 .unwrap()
@@ -402,6 +434,38 @@ mod tests {
         let Json(data) = run(json!({"query":"What drives Jovian precipitation?"})).await?;
         assert_eq!(data["results"], json!([]));
         let Json(data) = run(json!({"query":"What drives Jovian winds?"})).await?;
+        assert_eq!(data["results"].as_array().unwrap().len(), 1);
+
+        // A person's sole-author paper is found under tier A and not under tier B.
+        sqlx::raw_sql(
+            r#"
+            INSERT INTO scholar_authors (id,name,revision) VALUES
+                ('00000000-0000-0000-0000-0000000000aa','Mira Chen',1);
+            INSERT INTO scholar_authorships (paper_id,author_id,status,revision,evidence) VALUES
+                ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-0000000000aa',
+                 'confirmed',1,'Byline');
+            INSERT INTO scholar_observations (paper_id,source,contributors,topics,match_keys) VALUES
+                ('00000000-0000-0000-0000-000000000001','test','[{"name":"Mira Chen"}]','{}','{}');
+            "#,
+        )
+        .execute(&db.pool)
+        .await?;
+        let person = json!({"author_ids":["00000000-0000-0000-0000-0000000000aa"]});
+        let tiered = |tiers: Value| run(json!({"query":"cloud","filters":person,"tiers":tiers}));
+        // Without a reviewed position the paper has no tier.
+        let Json(data) = tiered(json!(["A", "B", "C", "D"])).await?;
+        assert_eq!(data["results"], json!([]));
+        sqlx::query(
+            "UPDATE scholar_byline_entries SET revision=1,evidence='Publisher page',
+                author_id='00000000-0000-0000-0000-0000000000aa'",
+        )
+        .execute(&db.pool)
+        .await?;
+        let Json(data) = tiered(json!(["A"])).await?;
+        assert_eq!(data["results"].as_array().unwrap().len(), 1);
+        let Json(data) = tiered(json!(["B", "D"])).await?;
+        assert_eq!(data["results"], json!([]));
+        let Json(data) = run(json!({"query":"cloud","filters":person})).await?;
         assert_eq!(data["results"].as_array().unwrap().len(), 1);
         Ok(())
     }

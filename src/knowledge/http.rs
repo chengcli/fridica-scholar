@@ -2,8 +2,8 @@
 use super::{
     Affiliation, AffiliationInput, Author, AuthorInput, AuthorUpdate, BylineDecision, BylineEntry,
     Citation, CitationInput, CorrectionDecision, CorrectionRequest, Decision, Discovery,
-    DiscoveryReport, Error, EvolutionFilter, Filter, Link, Paper, PaperInput, Result, Status,
-    Store,
+    DiscoveryReport, Error, EvolutionFilter, FactDecision, Filter, IdentifierInput, Link, Paper,
+    PaperInput, PositionInput, Result, Status, Store,
 };
 use axum::{
     extract::{DefaultBodyLimit, Extension, Path, Query, Request, State},
@@ -231,6 +231,249 @@ async fn add_affiliation(
         .map(Json)
 }
 
+async fn add_position(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Path(author): Path<Uuid>,
+    Json(input): Json<PositionInput>,
+) -> Result<Json<serde_json::Value>> {
+    role.curator()?;
+    db.add_position(author, input, role.actor()).await.map(Json)
+}
+
+async fn decide_position(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Path(id): Path<Uuid>,
+    Json(decision): Json<FactDecision>,
+) -> Result<Json<serde_json::Value>> {
+    role.curator()?;
+    db.decide_position(id, decision, role.actor())
+        .await
+        .map(Json)
+}
+
+async fn add_identifier(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Path(author): Path<Uuid>,
+    Json(input): Json<IdentifierInput>,
+) -> Result<Json<serde_json::Value>> {
+    role.curator()?;
+    db.add_identifier(author, input, role.actor())
+        .await
+        .map(Json)
+}
+
+async fn decide_identifier(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Path((scheme, value)): Path<(super::IdentifierScheme, String)>,
+    Json(decision): Json<FactDecision>,
+) -> Result<Json<serde_json::Value>> {
+    role.curator()?;
+    db.decide_identifier(scheme, &value, decision, role.actor())
+        .await
+        .map(Json)
+}
+
+async fn accept_profile_facts(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Path(author): Path<Uuid>,
+    Json(input): Json<super::FactsAccepted>,
+) -> Result<Json<serde_json::Value>> {
+    role.curator()?;
+    db.accept_profile_facts(author, input, role.actor())
+        .await
+        .map(Json)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Acknowledged {
+    evidence: String,
+}
+async fn acknowledge_section(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Path((author, section)): Path<(Uuid, String)>,
+    Json(input): Json<Acknowledged>,
+) -> Result<Json<serde_json::Value>> {
+    role.curator()?;
+    db.acknowledge_section(author, &section, input.evidence, role.actor())
+        .await
+        .map(Json)
+}
+
+async fn profile_evidence(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Path(author): Path<Uuid>,
+) -> Result<Json<serde_json::Value>> {
+    role.curator()?;
+    db.profile_evidence(author).await.map(Json)
+}
+
+async fn start_profile_run(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Path(author): Path<Uuid>,
+    Json(options): Json<super::ProfileRunOptions>,
+) -> Result<Json<serde_json::Value>> {
+    role.curator()?;
+    db.start_profile_run(author, options).await.map(Json)
+}
+async fn profile_queue(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+) -> Result<Json<serde_json::Value>> {
+    role.curator()?;
+    db.profile_queue().await.map(Json)
+}
+async fn profile_run(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>> {
+    role.curator()?;
+    db.profile_run(id).await.map(Json)
+}
+/// A companion holding the agent credential may register sources and submit
+/// what it read. The service decides what the text is allowed to support.
+async fn add_profile_source(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Path(author): Path<Uuid>,
+    Json(input): Json<super::SourceInput>,
+) -> Result<Json<serde_json::Value>> {
+    db.add_profile_source(author, input, role.actor())
+        .await
+        .map(Json)
+}
+async fn profile_sources(
+    State(db): State<Store>,
+    Path(author): Path<Uuid>,
+) -> Result<Json<serde_json::Value>> {
+    db.profile_sources(author).await.map(Json)
+}
+async fn known_works(
+    State(db): State<Store>,
+    Path(author): Path<Uuid>,
+) -> Result<Json<serde_json::Value>> {
+    db.known_works(author).await.map(Json)
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Generations {
+    depth: Option<u8>,
+}
+async fn lineage(
+    State(db): State<Store>,
+    Path(author): Path<Uuid>,
+    Query(page): Query<Generations>,
+) -> Result<Json<serde_json::Value>> {
+    db.lineage(author, page.depth).await.map(Json)
+}
+async fn set_profile_removal(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Path(author): Path<Uuid>,
+    Json(input): Json<super::RemovalInput>,
+) -> Result<Json<serde_json::Value>> {
+    role.curator()?;
+    db.set_profile_removal(author, input, role.actor())
+        .await
+        .map(Json)
+}
+
+async fn add_mentorship(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Path(mentee): Path<Uuid>,
+    Json(input): Json<super::MentorshipInput>,
+) -> Result<Json<serde_json::Value>> {
+    role.curator()?;
+    db.add_mentorship(mentee, input, role.actor())
+        .await
+        .map(Json)
+}
+async fn decide_mentorship(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Path(id): Path<Uuid>,
+    Json(decision): Json<super::FactDecision>,
+) -> Result<Json<serde_json::Value>> {
+    role.curator()?;
+    db.decide_mentorship(id, decision, role.actor())
+        .await
+        .map(Json)
+}
+async fn mark_corpus_gap(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Path((author, paper)): Path<(Uuid, Uuid)>,
+    Json(input): Json<super::GapInput>,
+) -> Result<Json<serde_json::Value>> {
+    role.curator()?;
+    db.mark_corpus_gap(author, paper, input, role.actor())
+        .await
+        .map(Json)
+}
+async fn import_known_work(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Path((author, work)): Path<(Uuid, Uuid)>,
+) -> Result<Json<serde_json::Value>> {
+    role.curator()?;
+    db.import_known_work(author, work, role.actor())
+        .await
+        .map(Json)
+}
+async fn submit_profile_snapshot(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Path(source): Path<Uuid>,
+    Json(input): Json<super::SnapshotInput>,
+) -> Result<Json<serde_json::Value>> {
+    db.submit_profile_snapshot(source, input, role.actor())
+        .await
+        .map(Json)
+}
+async fn decide_profile_source(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Path(source): Path<Uuid>,
+    Json(decision): Json<super::SourceDecision>,
+) -> Result<Json<serde_json::Value>> {
+    role.curator()?;
+    db.decide_profile_source(source, decision, role.actor())
+        .await
+        .map(Json)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+enum RunAction {
+    Step(i32),
+    Cancel,
+}
+async fn change_profile_run(
+    State(db): State<Store>,
+    Extension(role): Extension<Role>,
+    Path(id): Path<Uuid>,
+    Json(action): Json<RunAction>,
+) -> Result<Json<serde_json::Value>> {
+    role.curator()?;
+    match action {
+        RunAction::Step(step) => db
+            .advance_profile_run(id, step, role.actor())
+            .await
+            .map(Json),
+        RunAction::Cancel => db.cancel_profile_run(id).await.map(Json),
+    }
+}
+
 async fn add_citation(
     State(db): State<Store>,
     Extension(role): Extension<Role>,
@@ -378,6 +621,48 @@ pub fn router(db: Store, access: Access) -> Router {
             post(add_affiliation).get(|State(db): State<Store>, Path(id): Path<Uuid>| async move {
                 db.affiliations(id).await.map(Json)
             }),
+        )
+        .route(
+            "/v1/authors/{id}/profile",
+            get(|State(db): State<Store>, Path(id): Path<Uuid>| async move {
+                db.profile(id).await.map(Json)
+            }),
+        )
+        .route("/v1/authors/{id}/positions", post(add_position))
+        .route("/v1/positions/{id}", put(decide_position))
+        .route("/v1/authors/{id}/identifiers", post(add_identifier))
+        .route("/v1/identifiers/{scheme}/{value}", put(decide_identifier))
+        .route("/v1/authors/{id}/profile-facts", post(accept_profile_facts))
+        .route(
+            "/v1/authors/{id}/profile-sections/{section}",
+            put(acknowledge_section),
+        )
+        .route("/v1/authors/{id}/profile-evidence", get(profile_evidence))
+        .route("/v1/authors/{id}/profile-runs", post(start_profile_run))
+        .route("/v1/profile-runs", get(profile_queue))
+        .route(
+            "/v1/authors/{id}/profile-sources",
+            get(profile_sources).post(add_profile_source),
+        )
+        .route("/v1/profile-sources/{id}", put(decide_profile_source))
+        .route("/v1/authors/{id}/known-works", get(known_works))
+        .route("/v1/authors/{id}/lineage", get(lineage))
+        .route("/v1/authors/{id}/mentors", post(add_mentorship))
+        .route("/v1/authors/{id}/profile-removal", put(set_profile_removal))
+        .route("/v1/mentorships/{id}", put(decide_mentorship))
+        .route("/v1/authors/{id}/corpus-gaps/{paper}", put(mark_corpus_gap))
+        .route(
+            "/v1/authors/{id}/known-works/{work}/import",
+            post(import_known_work),
+        )
+        .route(
+            "/v1/profile-sources/{id}/snapshots",
+            // Escaped page text needs more room than other requests.
+            post(submit_profile_snapshot).layer(DefaultBodyLimit::max(3 * 1024 * 1024)),
+        )
+        .route(
+            "/v1/profile-runs/{id}",
+            get(profile_run).post(change_profile_run),
         )
         .route("/v1/papers", post(import))
         .route("/v1/papers/resolve-doi", post(resolve_doi))

@@ -16,6 +16,7 @@ from contextlib import ExitStack, closing, contextmanager, nullcontext
 from http.client import HTTPException
 from pathlib import Path
 from threading import Event, current_thread, main_thread
+from urllib.parse import urlencode
 from uuid import UUID
 
 from . import _native, article, progress, review, zotero
@@ -553,6 +554,35 @@ class SemanticLibrary(Library):
             ranked[index] = paper
         return ranked
 
+    def corpus(self, author_id: str) -> dict:
+        """Read the manifest of a person's writing corpus in this library.
+
+        It lists the parsed papers with the person's attribution tier and word
+        counts, and the papers that have no indexed copy. Call it again while
+        ``pending`` is not zero.
+        """
+        if self.private:
+            raise ValueError("The corpus is available for the shared library only")
+        return self._request("GET", f"content/authors/{UUID(author_id)}/corpus")
+
+    def corpus_passages(
+        self, author_id: str, *, tiers=("A", "B"), kind="prose", cursor=None, limit=50
+    ) -> dict:
+        """Read passages the person wrote, oldest paper first.
+
+        ``kind`` is prose, equations or captions. Pass the returned ``next`` as
+        ``cursor`` to continue.
+        """
+        if self.private:
+            raise ValueError("The corpus is available for the shared library only")
+        if kind not in ("prose", "equations", "captions") or not 1 <= limit <= 100:
+            raise ValueError("Expected prose, equations or captions and a limit of 1 to 100")
+        query = {"tiers": ",".join(tiers), "set": kind, "limit": limit}
+        if cursor is not None:
+            query["cursor"] = cursor
+        path = f"content/authors/{UUID(author_id)}/corpus/passages?{urlencode(query)}"
+        return self._request("GET", path)
+
     def search(
         self,
         query,
@@ -566,14 +596,23 @@ class SemanticLibrary(Library):
         device="cpu",
         dimensions=None,
         revision=None,
+        tiers=None,
     ) -> dict:
-        """Accept loaded models or paths to reviewed local checkpoints."""
+        """Accept loaded models or paths to reviewed local checkpoints.
+
+        With one author in the filters, ``tiers`` keeps the papers where that
+        person is the sole (A), lead (B), senior (C) or a contributing (D) author.
+        """
         if not 1 <= limit <= 50:
             raise ValueError("Search limit must be between 1 and 50")
         if filters is not None and not isinstance(filters, dict):
             raise ValueError("Filters must be a JSON object")
         size = max(limit, 20) if reranker is not None else limit
         body = {"query": query, "filters": filters or {}, "style": style, "limit": size}
+        if tiers is not None:
+            if self.private:
+                raise ValueError("Tiers are available for the shared library only")
+            body["tiers"] = list(tiers)
         if reranker is not None or diverse_evidence:
             # The server's rerank flag includes its best candidate per unit kind
             # alongside the top two. Only a supplied model changes paper order.

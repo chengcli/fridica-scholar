@@ -81,6 +81,10 @@ def main() -> int:
         from . import enrichment_cli
 
         return enrichment_cli.main(args[1:] if args[0] == "enrich" else ["--help"])
+    if args[:1] == ["profile"] or args == ["help", "profile"]:
+        from . import profile_cli
+
+        return profile_cli.main(args[1:] if args[0] == "profile" else ["--help"])
     if args and args[0] in semantic.COMMANDS:
         return semantic.main(args)
     if len(args) == 2 and args[0] == "help" and args[1] in semantic.COMMANDS:
@@ -90,6 +94,7 @@ def main() -> int:
         print("\nLocal website\n  web               Search papers and manage processing")
         print("  query-encoder     Encode text queries over a private standard I/O stream")
         print("\nCurator commands\n  enrich            Review and apply DOI evidence")
+        print("  profile           Build research profiles in resumable steps")
         print("\nArticle commands")
         for name, description in semantic.COMMANDS.items():
             print(f"  {name:17} {description}")

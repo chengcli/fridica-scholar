@@ -157,6 +157,53 @@ def _figure(client, parse, record, block):
     return out.getvalue()
 
 
+_POSITION = (
+    "kind", "title", "department", "research_group", "start_year", "start_month",
+    "end_year", "end_month", "current_as_of", "status",
+)
+
+
+def _position(row):
+    place = row["institution"]
+    return {**{k: row.get(k) for k in _POSITION}, "institution": place["name"], "ror": place.get("ror")}
+
+
+def _trained(link):
+    # The other person's name, and their UUID only when this library lists them.
+    person, stage = link.get("person") or {}, link.get("training") or {}
+    return {
+        "name": person.get("name"), "id": person.get("id"), "kind": link.get("kind"),
+        "status": link.get("status"), "year": stage.get("end_year"),
+        "institution": stage.get("institution"),
+    }  # fmt: skip
+
+
+def _card(profile):
+    # Send career facts only. Row IDs, revisions and curator evidence stay on the server.
+    current = profile.get("current")
+    papers = profile.get("publications") or {}
+    return {
+        "identifiers": [
+            {k: i.get(k) for k in ("scheme", "value", "status")} for i in profile.get("identifiers", [])
+        ],
+        "current": _position(current) if current else None,
+        "positions": [_position(p) for p in profile.get("positions", [])],
+        "reported_institutions": [
+            {k: r.get(k) for k in ("name", "first_year", "last_year", "papers")}
+            for r in profile.get("reported_institutions", [])
+        ],
+        "publications": {k: papers.get(k) for k in ("confirmed", "first_year", "last_year")},
+        "lineage": {
+            side: [_trained(link) for link in (profile.get("lineage") or {}).get(side, [])]
+            for side in ("mentors", "trainees")
+        },
+        "sections": [
+            {k: s.get(k) for k in ("section", "state", "checked_at")}
+            for s in profile.get("sections", [])
+        ],
+    }
+
+
 class Catalogue:
     """One account per search scope. No browser-specified library or content token."""
 
@@ -308,6 +355,18 @@ class Catalogue:
                 "doi": record.get("doi"), "journal": record.get("journal"),
             })
         return {"papers": papers, "next": offset + 20 if len(page) > 20 else None}
+
+    def profile(self, author):
+        """Career facts for a verified author of this library, or None when there are none."""
+        if self.publication is not None:
+            raise PermissionError
+        try:
+            return _card(self.client.profile(_id(author)))
+        except LibraryError as error:
+            # An unknown author is 404. A service that predates profiles answers 403.
+            if error.status in (403, 404):
+                return None
+            raise
 
     def evidence(self, item, parse, page, unit, *, figure=False, browse=False):
         item, parse = _id(item), _id(parse)
