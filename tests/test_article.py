@@ -474,7 +474,6 @@ class ArticleTests(unittest.TestCase):
 
     def test_native_table_body_preserves_values_and_rejects_ambiguous_layouts(self):
         import pymupdf
-
         from fridica_scholar.p4 import scholar_pdf
 
         path = self.job.parent / "grid.pdf"
@@ -493,7 +492,6 @@ class ArticleTests(unittest.TestCase):
 
     def test_unusual_unsigned_exponent_gets_a_crop_without_changing_native_text(self):
         import pymupdf
-
         from fridica_scholar.p4 import scholar_pdf
 
         with pymupdf.open() as pdf, patch.object(scholar_pdf, "SCRATCH", self.job):

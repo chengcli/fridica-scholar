@@ -597,9 +597,13 @@ def _usage(provider, stream, prompt_name):
         ):
             if type(usage.get(key)) is int and 0 <= usage[key] < 2**63:
                 counts[key] = usage[key]
-    if provider == "codex" and "input_tokens" in counts and "cached_input_tokens" in counts:
-        if counts["cached_input_tokens"] <= counts["input_tokens"]:
-            counts["uncached_input_tokens"] = counts["input_tokens"] - counts["cached_input_tokens"]
+    if (
+        provider == "codex"
+        and "input_tokens" in counts
+        and "cached_input_tokens" in counts
+        and counts["cached_input_tokens"] <= counts["input_tokens"]
+    ):
+        counts["uncached_input_tokens"] = counts["input_tokens"] - counts["cached_input_tokens"]
     report = {"provider": provider, "pass": prompt_name, "usage": counts or None}
     with suppress(OSError, ValueError):
         sys.stderr.write("Scholar PDF usage " + json.dumps(report) + "\n")
