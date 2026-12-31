@@ -192,7 +192,9 @@ def main(argv):
         default="profile-missing",
         help="Folder for one file per person that lists the works still not indexed",
     )
-    fetching.add_argument("--limit", type=int, default=20, help="Most works to look for now")
+    fetching.add_argument(
+        "--limit", type=int, default=20, help="Most works to look for now"
+    )
     fetching.add_argument(
         "--again",
         action="store_true",
@@ -202,7 +204,8 @@ def main(argv):
         "--allow-provider",
         action="store_true",
         help="Send each PDF found to the selected agent CLI to parse it, then save it "
-        "with SCHOLAR_CONTENT_TOKEN. Without this the open copies are only listed",
+        "with SCHOLAR_CONTENT_TOKEN, or with --catalogue. Without this the open "
+        "copies are only listed",
     )
     fetching.add_argument(
         "--provider",
@@ -210,11 +213,18 @@ def main(argv):
         help="Agent CLI that parses PDFs. Defaults to SCHOLAR_PDF_PROVIDER, then codex",
     )
     fetching.add_argument(
+        "--catalogue",
+        action="store_true",
+        help="Save to the shared catalogue through the personal account of "
+        "SCHOLAR_LIBRARY_TOKEN, in place of a content library",
+    )
+    fetching.add_argument(
         "--library",
         metavar="MANAGER:LIBRARY",
         default=os.environ.get("SCHOLAR_FETCH_LIBRARY"),
         help="Content library that receives the articles. Not a Zotero library. "
-        "Defaults to SCHOLAR_FETCH_LIBRARY",
+        "Defaults to SCHOLAR_FETCH_LIBRARY. With --catalogue it only names the "
+        "source in the account, open-access:profiles by default",
     )
     saved = commands.add_parser(
         "copy", help="Submit a CV you received or a page you saved in your browser"
@@ -344,11 +354,16 @@ def main(argv):
             if args.allow_provider:
                 from .semantic import SemanticLibrary
 
-                library = tuple((args.library or "").partition(":")[::2])
-                if not all(library):
-                    parser.error("--allow-provider needs --library MANAGER:LIBRARY")
+                if args.library:
+                    library = tuple(args.library.partition(":")[::2])
+                if not args.catalogue and not (library and all(library)):
+                    parser.error(
+                        "--allow-provider needs --catalogue or --library MANAGER:LIBRARY"
+                    )
                 article.select_provider(args.provider)
-                content = SemanticLibrary(private=False)
+                content = SemanticLibrary(private=args.catalogue)
+            elif args.catalogue:
+                parser.error("--catalogue needs --allow-provider")
             result = profile_fetch.fetch_missing(
                 db,
                 str(UUID(args.author)),

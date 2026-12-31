@@ -11,7 +11,7 @@ from email.message import Message
 from pathlib import Path
 from unittest import mock
 
-from fridica_scholar import Library, article, profile_cli
+from fridica_scholar import Library, article, profile_cli, semantic
 from fridica_scholar import profile_fetch as pf
 from fridica_scholar import profile_sources as ps
 from fridica_scholar.semantic import SemanticLibrary
@@ -76,6 +76,23 @@ class Content:
     def upload(self, bundle, source, *, pdf, expected_sha256):
         self.uploads.append((source, Path(pdf).read_bytes(), expected_sha256))
         return {"id": "parse-1", "paper_id": source["paper_id"], "ready": False}
+
+
+class Account:
+    """A personal account. It saves the reference, then the catalogue plans the parse."""
+
+    private = True
+
+    def __init__(self, status="embedding"):
+        self.status, self.saved, self.offered = status, [], []
+
+    def import_paper(self, paper):
+        self.saved.append(paper)
+        return {"id": "entry-1"}
+
+    def import_pdf(self, pdf, bundle, source, *, allow_provider):
+        self.offered.append((source, Path(pdf).read_bytes(), allow_provider))
+        return {"status": self.status, "parse_id": "parse-9"}
 
 
 class Found:
@@ -455,6 +472,49 @@ class FetchTests(unittest.TestCase):
         )
         self.assertEqual(list((self.folder / "work").iterdir()), [])
 
+    def test_an_account_saves_to_the_shared_catalogue(self):
+        db, account = Db([work(1)]), Account()
+        result = self.run_fetch(db, Found(1), content=account)
+        (indexed,) = result["indexed"]
+        self.assertEqual(
+            {k: indexed[k] for k in ("paper_id", "entry_id", "parse_id", "ready")},
+            {
+                "paper_id": PAPER,
+                "entry_id": "entry-1",
+                "parse_id": "parse-9",
+                "ready": False,
+            },
+        )
+        # The account holds the reference under its own source name.
+        (saved,) = account.saved
+        key = saved["external"]["key"]
+        self.assertEqual(
+            saved["external"],
+            {"manager": "open-access", "library": "profiles", "key": key, "version": 1},
+        )
+        ((source, sent, allowed),) = account.offered
+        self.assertEqual((sent, allowed), (PDF, True))
+        self.assertEqual(
+            (source["paper_id"], source["doi"], source["key"]),
+            ("entry-1", "10.1234/clouds.1", key),
+        )
+        # The trusted record has no library item. The authorship is suggested.
+        (paper,) = db.papers
+        self.assertNotIn("external", paper)
+        self.assertEqual(
+            (paper["doi"], db.linked), ("10.1234/clouds.1", [(AUTHOR, work(1)["id"])])
+        )
+        self.assertEqual(self.record()["works"], [])
+
+        # While another client parses the article nothing is recorded for the person.
+        db, busy = Db([work(2)]), Account("wait")
+        waiting = self.run_fetch(db, Found(2), content=busy, library=("mine", "papers"))
+        self.assertEqual((waiting["indexed"], waiting["recorded"]), ([], {"failed": 1}))
+        self.assertEqual(busy.saved[0]["external"]["manager"], "mine")
+        self.assertEqual((db.papers, db.linked), ([], []))
+        with self.assertRaisesRegex(ValueError, "not a Zotero library"):
+            self.run_fetch(db, Found(2), content=busy, library=("zotero", "users/1"))
+
     def test_a_zotero_library_is_refused(self):
         for library in (("zotero", "users/1"), ("open", ""), None):
             with self.assertRaisesRegex(ValueError, "not a Zotero library"):
@@ -638,6 +698,143 @@ class FetchServiceTests(ServiceFixture):
             self.assertEqual(
                 (entry["key"], entry["status"]), ("doi:10.1234/closed", "not_found")
             )
+
+    def test_an_account_saves_to_the_catalogue_and_another_account_reuses_the_index(
+        self,
+    ):
+        accounts = [
+            {
+                "id": str(uuid.uuid4()),
+                "token": secrets.token_hex(24),
+                "agent_token": secrets.token_hex(24),
+            }
+            for _ in range(2)
+        ]
+        with (
+            self.server(accounts=accounts) as url,
+            tempfile.TemporaryDirectory() as folder,
+        ):
+            db, agent = Library(url, self.curator), Library(url, self.agent)
+            first, second = (
+                SemanticLibrary(url, a["token"], private=True) for a in accounts
+            )
+            orcid = "0000-0002-1825-0097"
+            author = db.create_author("Mira Chen", orcid=orcid)["id"]
+            page = agent.add_profile_source(
+                author, "page", "https://example.edu/~chen/"
+            )
+            agent.submit_profile_snapshot(
+                page["id"],
+                text=f"ORCID {orcid}",
+                claims=[],
+                method="agent",
+                extractor="t/1",
+            )
+            listed = (
+                "INSERT INTO scholar_known_works(source_id,scheme,identifier,doi,arxiv,record) "
+                f"VALUES ('{uuid.UUID(page['id'])}','doi','10.1234/clouds','10.1234/clouds',NULL,"
+                """'{"title":"Cloud cover by latitude","year":2024}'), """
+                f"('{uuid.UUID(page['id'])}','arxiv','2101.01234',NULL,'2101.01234',"
+                """'{"title":"Cloud cover by latitude: a preprint","year":2021}'); """
+                "UPDATE scholar_profile_sources SET works_at=now()"
+            )
+            subprocess.run(
+                [
+                    "psql",
+                    "-w",
+                    "-q",
+                    "-v",
+                    "ON_ERROR_STOP=1",
+                    self.database,
+                    "-c",
+                    listed,
+                ],
+                check=True,
+            )
+            with (
+                mock.patch.object(pf, "download", lambda url: PDF),
+                mock.patch.object(pf, "shows", lambda listed, text: True),
+                mock.patch.object(semantic, "parse_pdf", side_effect=parsed) as parse,
+            ):
+                result = pf.fetch_missing(
+                    db,
+                    author,
+                    folder,
+                    content=first,
+                    finder=Found("clouds", "arxiv.2101.01234"),
+                    today=TODAY,
+                )
+                self.assertEqual((len(result["indexed"]), result["recorded"]), (2, {}))
+                self.assertEqual(parse.call_count, 2)
+                known = db.known_works(author)
+                self.assertEqual(
+                    {k: known["summary"][k] for k in ("missing", "review")},
+                    {"missing": 0, "review": 2},
+                )
+                journal = next(w for w in result["indexed"] if w["ids"].get("doi"))
+                self.assertEqual(
+                    db.paper(journal["paper_id"])["authors"][0]["status"], "suggested"
+                )
+                self.assertEqual(
+                    first.paper(journal["entry_id"])["doi"], "10.1234/clouds"
+                )
+                status = first.plan(
+                    {
+                        "manager": "open-access",
+                        "library": "profiles",
+                        "key": first.paper(journal["entry_id"])["external_items"][0][
+                            "key"
+                        ],
+                        "attachment_key": "any",
+                        "version": 1,
+                        "paper_id": journal["entry_id"],
+                        "doi": "10.1234/clouds",
+                    }
+                )
+                self.assertEqual(
+                    (status["status"], status["parse_id"]),
+                    ("embedding", journal["parse_id"]),
+                )
+                # Another person lists the same paper. Their account reuses the index.
+                other = db.create_author("Ravi Shah", orcid="0000-0001-5109-3700")["id"]
+                page = agent.add_profile_source(
+                    other, "page", "https://example.edu/~shah/"
+                )
+                agent.submit_profile_snapshot(
+                    page["id"],
+                    text="ORCID 0000-0001-5109-3700",
+                    claims=[],
+                    method="agent",
+                    extractor="t/1",
+                )
+                subprocess.run(
+                    [
+                        "psql", "-w", "-q", "-v", "ON_ERROR_STOP=1", self.database, "-c",
+                        (
+                            "INSERT INTO scholar_known_works(source_id,scheme,identifier,doi,record) "
+                            f"VALUES ('{uuid.UUID(page['id'])}','doi','10.1234/clouds','10.1234/clouds',"
+                            """'{"title":"Cloud cover by latitude","year":2024}'); """
+                            "UPDATE scholar_profile_sources SET works_at=now()"
+                        ),
+                    ],
+                    check=True,
+                )  # fmt: skip
+                self.assertEqual(db.known_works(other)["works"][0]["state"], "review")
+                self.assertEqual(db.known_works(other)["summary"]["missing"], 0)
+                # The paper is already in the catalogue, so a second account that
+                # is offered the same file parses nothing.
+                again = pf.save(
+                    db,
+                    second,
+                    other,
+                    db.known_works(other)["works"][0],
+                    PDF,
+                    library=pf.CATALOGUE_SOURCE,
+                    folder=folder,
+                )
+                self.assertEqual(parse.call_count, 2)
+                self.assertEqual(again["parse_id"], journal["parse_id"])
+                self.assertEqual(again["paper_id"], journal["paper_id"])
 
 
 if __name__ == "__main__":
