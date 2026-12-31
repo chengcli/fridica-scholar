@@ -31,6 +31,8 @@ from .zotero import write_private
 FORMAT = "scholar.missing/1"
 MAX_PDF = 64 * 1024 * 1024
 RECHECK_DAYS = 30
+# How a personal account names the fetched copies among its sources.
+CATALOGUE_SOURCE = ("open-access", "profiles")
 _ARXIV = re.compile(r"(?:[0-9]{4}\.[0-9]{4,5}|[a-z.-]+/[0-9]{7})(?:v[0-9]+)?")
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _META = re.compile(r"<meta\b[^>]*>", re.IGNORECASE)
@@ -289,10 +291,12 @@ def locate(finder, work):
 
 
 def save(db, content, author_id, work, data, *, library, folder):
-    """Parse one PDF and save it to the content library as this person's listed work.
+    """Parse one PDF and save it as this person's listed work.
 
-    The parse is kept under the folder until the upload succeeds, so a failed
-    upload costs no second parse.
+    A content token saves to its own library. A personal account saves to the
+    shared catalogue, where every account that saves the DOI reads the same
+    index. The parse is kept under the folder until the upload succeeds, so a
+    failed upload costs no second parse.
     """
     manager, name = library
     doi, digest = doi_of(work), hashlib.sha256(data).hexdigest()
@@ -306,21 +310,8 @@ def save(db, content, author_id, work, data, *, library, folder):
             article.validate_bundle(bundle, source=pdf)
         except (ValueError, OSError):
             shutil.rmtree(bundle)
-    if not os.path.lexists(bundle):
-        try:
-            article.parse_pdf(pdf, bundle, allow_provider=True, expected_sha256=digest)
-        except article.ProviderUnavailable:
-            raise
-        except article.ArticleError:
-            if os.path.lexists(bundle):
-                raise Partial(str(bundle)) from None
-            raise
     ids = work.get("ids") or {}
-    paper = {
-        "title": work["title"],
-        "doi": doi,
-        "external": {"manager": manager, "library": name, "key": key, "version": 1},
-    }
+    paper = {"title": work["title"], "doi": doi}
     for field, value in (
         ("year", work.get("year")),
         ("journal", work.get("venue")),
@@ -330,24 +321,45 @@ def save(db, content, author_id, work, data, *, library, folder):
     ):
         if value:
             paper[field] = value
-    paper_id = db.import_paper(paper)["id"]
+    item = {"manager": manager, "library": name, "key": key, "version": 1}
+    source = {**item, "attachment_key": "pdf-" + digest[:16], "doi": doi}
+    shared = getattr(content, "private", False)
+    try:
+        if shared:
+            # The account saves the reference first. The catalogue then tells
+            # whether this DOI already has an index, and no PDF is parsed twice.
+            entry = content.import_paper({**paper, "external": item})["id"]
+            plan = content.import_pdf(
+                pdf, bundle, {**source, "paper_id": entry}, allow_provider=True
+            )
+            if plan["status"] not in ("embedding", "ready"):
+                raise ValueError(
+                    "Another client is parsing this article. Try again later"
+                )
+        elif not os.path.lexists(bundle):
+            article.parse_pdf(pdf, bundle, allow_provider=True, expected_sha256=digest)
+    except article.ProviderUnavailable:
+        raise
+    except article.ArticleError:
+        if os.path.lexists(bundle):
+            raise Partial(str(bundle)) from None
+        raise
+    paper_id = db.import_paper(paper if shared else {**paper, "external": item})["id"]
     # The authorship is only suggested. A curator confirms it.
     if db.import_known_work(author_id, work["id"])["paper_id"] != paper_id:
         raise ValueError(
             "The work's identifiers belong to two papers. Merge them first"
         )
-    source = {
-        "manager": manager,
-        "library": name,
-        "key": key,
-        "attachment_key": "pdf-" + digest[:16],
-        "version": 1,
-        "paper_id": paper_id,
-        "doi": doi,
-    }
-    parse = content.upload(bundle, source, pdf=pdf, expected_sha256=digest)
+    if shared:
+        saved = {"entry_id": entry, "parse_id": plan["parse_id"]}
+        saved["ready"] = plan["status"] == "ready"
+    else:
+        parse = content.upload(
+            bundle, {**source, "paper_id": paper_id}, pdf=pdf, expected_sha256=digest
+        )
+        saved = {"parse_id": parse["id"], "ready": parse["ready"]}
     shutil.rmtree(job, ignore_errors=True)
-    return {"paper_id": paper_id, "parse_id": parse["id"], "ready": parse["ready"]}
+    return {"paper_id": paper_id, **saved}
 
 
 # ------------------------------------------------------------------ record
@@ -387,9 +399,12 @@ def fetch_missing(
     """Index a person's missing works from open copies and record the rest.
 
     Without a content client nothing is parsed or saved: the open copies found
-    are only listed. A work that was looked for in the last 30 days is not
-    looked for again unless asked.
+    are only listed. A content token saves to the library it is granted. A
+    personal account saves to the shared catalogue. A work that was looked for
+    in the last 30 days is not looked for again unless asked.
     """
+    if content is not None and getattr(content, "private", False) and not library:
+        library = CATALOGUE_SOURCE
     if content is not None and (
         not library or library[0] == "zotero" or not all(library)
     ):

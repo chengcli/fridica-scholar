@@ -390,6 +390,8 @@ fridica-scholar profile fetch "$AUTHOR_ID"                  # look only, parse n
 export SCHOLAR_CONTENT_TOKEN=…                              # curator of the receiving library
 fridica-scholar profile fetch "$AUTHOR_ID" --allow-provider \
     --library open:profiles --limit 10                      # parse and save what is found
+export SCHOLAR_LIBRARY_TOKEN=…                              # or a personal account
+fridica-scholar profile fetch "$AUTHOR_ID" --allow-provider --catalogue
 ```
 
 ```python
@@ -419,6 +421,16 @@ report["recorded"]   # counts by status of the works left in the file
   its identifiers, becomes an item of the library named by `--library`
   and gets a suggested authorship. Nothing is confirmed. The PDF stays
   on this computer and is deleted after the upload.
+- **The shared catalogue.** `--catalogue` saves through the personal
+  account of `SCHOLAR_LIBRARY_TOKEN` in place of a content library. The
+  account saves the reference under the source `open-access:profiles`,
+  or the one `--library` names, and the parse goes to the
+  [shared catalogue](../p5/accounts.md#reuse-a-catalogue-index). Every
+  account that saves the DOI reads the same index, and a DOI the
+  catalogue already holds is not parsed again. The curator token still
+  records the paper and the suggested authorship. No content grant is
+  needed. A trusted library's search and corpus do not see these
+  copies.
 - **The library.** `--library MANAGER:LIBRARY`, or
   `SCHOLAR_FETCH_LIBRARY`, must name the
   [content grant](../p4/storage.md#content-grants) of
@@ -446,8 +458,7 @@ report["recorded"]   # counts by status of the works left in the file
   30 days, or at once with `--again`. A search that a lookup service
   cut short is repeated on the next run.
 
-**Not built yet.** A personal account's library cannot receive fetched
-copies. Tier B is the first author only. The corresponding
+**Not built yet.** Tier B is the first author only. The corresponding
 author and contribution statements are not recorded on bylines. Google
 Scholar publication lists are not collected. A private account's
 library has no corpus, and the website shows no known-work or corpus
