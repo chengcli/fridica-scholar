@@ -655,11 +655,15 @@ def claims_from(answer, text):
 
     def quoted(item):
         quote = item.get("quote") if isinstance(item, dict) else None
-        if isinstance(quote, str):
-            # The stored text has one space between words. A quote stays on one line.
-            quote = " ".join(quote.split())
-            if 0 < len(quote) <= 600 and quote in text:
-                return quote
+        if isinstance(quote, str) and 0 < len(quote) <= 600:
+            # A page often prints one entry over several lines: dates, place,
+            # title. The words must follow one another in the text. The spacing
+            # between them is the text's own, since Scholar checks the quote
+            # against the stored text exactly.
+            words = map(re.escape, quote.split())
+            found = re.search(r"\s+".join(words), text)
+            if found and found.group():
+                return found.group()
         return None
 
     positions = answer.get("positions")
@@ -762,7 +766,7 @@ def extract(person, text, *, timeout=300):
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         raise SourceError("The extractor failed. Nothing was submitted") from None
     claims, dropped = claims_from(answer, text)
-    return claims, dropped, family + "/2"
+    return claims, dropped, family + "/3"
 
 
 # ------------------------------------------------------------------ submit

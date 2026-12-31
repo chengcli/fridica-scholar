@@ -156,16 +156,26 @@ class ClaimTests(unittest.TestCase):
              "title": "Associate Professor", "start_year": 2019, "ongoing": True},
         )  # fmt: skip
         self.assertEqual(claims[0]["labels"]["kind"], "inferred")
-        # Spacing differences are fine. Invented, joined or reordered text is not.
+        # Spacing differences are fine. Invented, reordered or skipping text is not.
         spaced = answer(
             quote="Associate  Professor,\nUniversity of Example, since 2019"
         )
         self.assertEqual(len(ps.claims_from(spaced, TEXT)[0]), 1)
+        # A page prints one entry over several lines. The quote is the text's own.
+        listed = "Experience\n2019 \u2013 Present\nUniversity of Example\nAssociate Professor"
+        kept, lost = ps.claims_from(
+            answer(quote="2019 \u2013 Present University of Example Associate Professor"),
+            listed,
+        )
+        self.assertEqual(lost, 0)
+        self.assertEqual(
+            kept[0]["quote"], "2019 \u2013 Present\nUniversity of Example\nAssociate Professor"
+        )
+        self.assertIn(kept[0]["quote"], listed)
         for bad in (
             answer(quote="Dean of Everything, University of Example"),
-            answer(
-                quote="Mira Chen Associate Professor, University of Example, since 2019"
-            ),
+            answer(quote="University of Example, Associate Professor, since 2019"),
+            answer(quote="Associate Professor, since 2019"),
             answer(quote=""),
             answer(institution="  "),
             answer(start_year=2019, end_year=2011),
@@ -260,7 +270,7 @@ class ClaimTests(unittest.TestCase):
             command = f"{sys.executable} {script}"
             with mock.patch.dict(os.environ, {"SCHOLAR_PROFILE_EXTRACTOR": command}):
                 claims, dropped, name = ps.extract(PERSON, TEXT)
-            self.assertEqual((len(claims), dropped, name), (1, 0, "page-custom/2"))
+            self.assertEqual((len(claims), dropped, name), (1, 0, "page-custom/3"))
             script.write_text("raise SystemExit(3)\n")
             with (
                 mock.patch.dict(os.environ, {"SCHOLAR_PROFILE_EXTRACTOR": command}),
@@ -283,7 +293,7 @@ class ClaimTests(unittest.TestCase):
         env = {"SCHOLAR_PROFILE_PROVIDER": "claude", "SCHOLAR_PROFILE_EXTRACTOR": ""}
         with mock.patch.object(ps, "_run", run), mock.patch.dict(os.environ, env):
             claims, _, name = ps.extract(PERSON, TEXT)
-            self.assertEqual((len(claims), name), (1, "page-claude/2"))
+            self.assertEqual((len(claims), name), (1, "page-claude/3"))
             command = seen["command"]
             self.assertEqual(command[command.index("--tools") + 1], "")
             self.assertIn("--restricted", command)
@@ -359,7 +369,7 @@ class CollectTests(unittest.TestCase):
         )  # fmt: skip
         ((source, body),) = db.submitted
         self.assertEqual(
-            (source, body["method"], body["extractor"]), ("s1", "agent", "page-test/2")
+            (source, body["method"], body["extractor"]), ("s1", "agent", "page-test/3")
         )
         self.assertEqual(body["text"], TEXT)
 
