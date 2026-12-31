@@ -345,7 +345,7 @@ def _connect(parts, timeout):
     return conn
 
 
-def _get(url, timeout, limit):
+def _get(url, timeout, limit, headers=None):
     parts = public_url(url)
     conn = _connect(parts, timeout)
     try:
@@ -357,6 +357,7 @@ def _get(url, timeout, limit):
                 "User-Agent": agent_name(),
                 "Accept": "text/html,application/pdf,text/plain;q=0.8",
                 "Accept-Encoding": "identity",
+                **(headers or {}),
             },
         )
         response = conn.getresponse()
@@ -366,7 +367,7 @@ def _get(url, timeout, limit):
         conn.close()
 
 
-def fetch(url, *, timeout=20):
+def fetch(url, *, timeout=20, limit=_MAX_BODY):
     """Fetch one public page without cookies. Returns its bytes and media type."""
     for _ in range(4):
         parts = public_url(url)
@@ -381,7 +382,7 @@ def fetch(url, *, timeout=20):
                 raise SourceError(
                     "The site does not allow automated reading of this page"
                 )
-            status, headers, body = _get(url, timeout, _MAX_BODY)
+            status, headers, body = _get(url, timeout, limit)
         except (OSError, HTTPException, ValueError):
             raise SourceError("The page could not be reached") from None
         if status in (301, 302, 303, 307, 308) and headers.get("Location"):
@@ -389,7 +390,7 @@ def fetch(url, *, timeout=20):
             continue
         if status != 200:
             raise SourceError(f"The site answered HTTP {status}")
-        if len(body) > _MAX_BODY:
+        if len(body) > limit:
             raise SourceError("The page is too large")
         return body, headers.get_content_type()
     raise SourceError("Too many redirects")

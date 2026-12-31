@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from uuid import UUID
 
-from . import profile_sources
+from . import article, profile_fetch, profile_sources
 from .library import Library, LibraryError
 
 ACTIVE = ("ready", "running", "paused")
@@ -182,6 +182,40 @@ def main(argv):
         "--unobtainable", metavar="PAPER", help="Record that no text can be obtained"
     )
     written.add_argument("--evidence", help="Why the paper cannot be obtained")
+    fetching = commands.add_parser(
+        "fetch",
+        help="Index the person's missing works from open copies and record the rest",
+    )
+    fetching.add_argument("author", help="Person UUID")
+    fetching.add_argument(
+        "--dir",
+        default="profile-missing",
+        help="Folder for one file per person that lists the works still not indexed",
+    )
+    fetching.add_argument("--limit", type=int, default=20, help="Most works to look for now")
+    fetching.add_argument(
+        "--again",
+        action="store_true",
+        help="Look again for works that were not found in the last 30 days",
+    )
+    fetching.add_argument(
+        "--allow-provider",
+        action="store_true",
+        help="Send each PDF found to the selected agent CLI to parse it, then save it "
+        "with SCHOLAR_CONTENT_TOKEN. Without this the open copies are only listed",
+    )
+    fetching.add_argument(
+        "--provider",
+        choices=("codex", "claude"),
+        help="Agent CLI that parses PDFs. Defaults to SCHOLAR_PDF_PROVIDER, then codex",
+    )
+    fetching.add_argument(
+        "--library",
+        metavar="MANAGER:LIBRARY",
+        default=os.environ.get("SCHOLAR_FETCH_LIBRARY"),
+        help="Content library that receives the articles. Not a Zotero library. "
+        "Defaults to SCHOLAR_FETCH_LIBRARY",
+    )
     saved = commands.add_parser(
         "copy", help="Submit a CV you received or a page you saved in your browser"
     )
@@ -305,6 +339,25 @@ def main(argv):
                 result = corpus(author)
         elif args.command == "find":
             result = profile_sources.find(db, str(UUID(args.author)))
+        elif args.command == "fetch":
+            content = library = None
+            if args.allow_provider:
+                from .semantic import SemanticLibrary
+
+                library = tuple((args.library or "").partition(":")[::2])
+                if not all(library):
+                    parser.error("--allow-provider needs --library MANAGER:LIBRARY")
+                article.select_provider(args.provider)
+                content = SemanticLibrary(private=False)
+            result = profile_fetch.fetch_missing(
+                db,
+                str(UUID(args.author)),
+                args.dir,
+                content=content,
+                library=library,
+                limit=args.limit,
+                again=args.again,
+            )
         elif args.command == "add-source":
             result = db.add_profile_source(str(UUID(args.author)), args.kind, args.url)
         else:
