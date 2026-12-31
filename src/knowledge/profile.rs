@@ -486,6 +486,9 @@ impl Store {
         let (mut tx, author, entries) = self
             .confirmed_snapshot::<trajectory::Entry>(id, trajectory::ENTRY_COLUMNS)
             .await?;
+        // The lineage standing counts claims of current snapshots. Without this
+        // the restricted database role sees none of them.
+        sources::curator(&mut tx).await?;
         let (identifiers, positions) = facts(&mut tx, &author, false).await?;
         let mut sections = progress(&mut tx, id, false).await?;
         let known = works::summary(&mut tx, id).await?;
@@ -904,6 +907,7 @@ impl Store {
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(Error::NotFound)?;
+        sources::curator(&mut tx).await?;
         let report = sqlx::query_scalar(include_str!("profile/evidence.sql"))
             .bind(author)
             .fetch_one(&mut *tx)

@@ -1260,6 +1260,22 @@ mod tests {
         let report = db.integrity(None).await?;
         assert!(report.ok, "{:?}", report.findings);
         assert_eq!(report.domains["profile_sources"].rows, 2);
+        // The curator reads work under the policy too. They once returned no quotes.
+        if !superuser {
+            sqlx::query("ALTER TABLE scholar_profile_snapshots FORCE ROW LEVEL SECURITY")
+                .execute(&pool)
+                .await?;
+            let evidence = db.profile_evidence(author).await?;
+            let quoted: i64 = evidence["sources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["claims"].as_i64().unwrap())
+                .sum();
+            assert!(quoted > 0, "{evidence}");
+            db.lineage(author, None).await?;
+            db.profile(author).await?;
+        }
         Ok(())
     }
 
