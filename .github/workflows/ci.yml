@@ -121,6 +121,7 @@ jobs:
           python -m unittest discover -s tests -p test_doi_agent.py -v
           python -m unittest discover -s tests -p test_profile_cli.py -v
           python -m unittest discover -s tests -p test_profile_sources.py -v
+          python -m unittest discover -s tests -p test_profile_fetch.py -v
       - name: Validate Lightsail and worker systemd units against the installed CLI
         if: runner.os == 'Linux'
         run: |
@@ -157,18 +158,22 @@ jobs:
           cargo test --locked --lib --test knowledge --test relations --test discovery --test trajectory --test evolution --test corrections --test integrity --test profile -- --ignored
           python scripts/test_backup.py
           python -m unittest discover -s tests -p test_service.py -v
+          python -m unittest discover -s tests -p test_profile_fetch.py -v
           python -m unittest discover -s tests -p test_library_adoption.py -v
           python -m unittest discover -s tests -p test_enrichment_service.py -v
           python -m unittest discover -s tests -p test_agent_service.py -v
       - name: Exercise the private article API with and without pgvector
         if: runner.os == 'Linux'
         run: |
-          export PGUSER=postgres PGHOST=127.0.0.1 PGPORT=55432
+          export PGUSER=postgres PGHOST=127.0.0.1
           export PGPASSWORD="$(openssl rand -hex 32)"
           echo "::add-mask::$PGPASSWORD"
           export POSTGRES_PASSWORD="$PGPASSWORD"
-          container=$(docker run -d --rm -p 127.0.0.1:$PGPORT:5432 -e POSTGRES_PASSWORD pgvector/pgvector:pg16)
+          # Docker picks a free port. A fixed one may already be in use on the runner.
+          container=$(docker run -d --rm -p 127.0.0.1::5432 -e POSTGRES_PASSWORD pgvector/pgvector:pg16)
           trap 'docker stop "$container"' EXIT
+          PGPORT="$(docker port "$container" 5432/tcp)"
+          export PGPORT="${PGPORT##*:}"
           for i in {1..30}; do
             if pg_isready -q; then break; fi
             sleep 1

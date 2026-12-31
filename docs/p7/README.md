@@ -364,9 +364,9 @@ hits = content.search("moist convection", filters={"author_ids": [person]}, tier
   author and works for the shared library only.
 - **Gaps.** `manifest["missing"]` lists the library's confirmed papers
   without a current parse, with an open-access address when a source
-  gave one. Nothing is downloaded. Add the PDF through your reference
-  manager and the [P4 import](../p4/README.md), or record with evidence
-  that no text can be obtained. `mark_unobtainable(…, unobtainable=False)`
+  gave one. Reading the corpus downloads nothing. Add the PDF through
+  your reference manager and the [P4 import](../p4/README.md), or record
+  with evidence that no text can be obtained. `mark_unobtainable(…, unobtainable=False)`
   takes that back.
 - **Corpus part.** A corpus read saves the part's state on the profile,
   without a count or a title. `collecting` while entries are being
@@ -378,7 +378,76 @@ hits = content.search("moist convection", filters={"author_ids": [person]}, tier
   deleting it removes them. The next read rebuilds from the current
   parse. A changed byline review changes the tier the same way.
 
-**Not built yet.** Tier B is the first author only. The corresponding
+### Index the missing works
+
+`profile fetch` looks for an open copy of each work a person is listed
+with but the library lacks. A copy that is found is parsed on this
+computer and saved to a content library. Every work that is still not
+indexed is recorded in one file per person.
+
+```sh
+fridica-scholar profile fetch "$AUTHOR_ID"                  # look only, parse nothing
+export SCHOLAR_CONTENT_TOKEN=…                              # curator of the receiving library
+fridica-scholar profile fetch "$AUTHOR_ID" --allow-provider \
+    --library open:profiles --limit 10                      # parse and save what is found
+```
+
+```python
+from fridica_scholar import Library, profile_fetch
+from fridica_scholar.semantic import SemanticLibrary
+
+report = profile_fetch.fetch_missing(
+    Library(token=curator_token), person, "profile-missing",
+    content=SemanticLibrary(private=False), library=("open", "profiles"),
+)
+report["indexed"]    # the works saved now, with paper and parse UUIDs
+report["recorded"]   # counts by status of the works left in the file
+```
+
+- **Where it looks.** The arXiv ID, the open-access address a registry
+  listed, Unpaywall, Semantic Scholar and ADS, in that order. Unpaywall
+  is asked only when `SCHOLAR_CONTACT` holds an email address, and ADS
+  only with `ADS_TOKEN`. A publisher's file is fetched only when one of
+  them marks it as open. Downloads obey `robots.txt`, carry no cookies
+  and stop at 64 MiB. A landing page is followed once to the PDF it
+  names in `citation_pdf_url`.
+- **The right paper.** A PDF is used only when its text prints the
+  work's DOI, its arXiv ID or its whole title. Another file is tried
+  next and listed under `tried`.
+- **Saving.** The work needs a title and a DOI or an arXiv ID. An arXiv
+  work is indexed by its arXiv DOI. The paper is found or created by
+  its identifiers, becomes an item of the library named by `--library`
+  and gets a suggested authorship. Nothing is confirmed. The PDF stays
+  on this computer and is deleted after the upload.
+- **The library.** `--library MANAGER:LIBRARY`, or
+  `SCHOLAR_FETCH_LIBRARY`, must name the
+  [content grant](../p4/storage.md#content-grants) of
+  `SCHOLAR_CONTENT_TOKEN`. A Zotero library is refused, because its
+  items come from Zotero. Grant a separate library for fetched copies.
+  The corpus and the search of another library do not see them.
+- **The parser.** `--allow-provider` sends each PDF to the agent CLI,
+  as [`parse`](../p4/README.md) does. Without it nothing is parsed or
+  saved. A usage limit stops the run. An incomplete parse is kept for
+  `fridica-scholar repair`.
+- **The file.** `profile-missing/<person UUID>.json`, or the folder
+  given by `--dir`, lists each work with its identifiers, title, what
+  was tried and one status.
+
+  | Status | Meaning |
+  | --- | --- |
+  | `found` | An open copy exists at `found.url`. It was not parsed. |
+  | `not_found` | No open copy was found. Add the PDF through a reference manager. |
+  | `no_identifier` | No title, or neither a DOI nor an arXiv ID. |
+  | `partial` | The parse at `bundle` needs repair. |
+  | `failed` | The copy was parsed but not saved. `reason` says why. The parse is kept and the next run uploads it. |
+  | `not_checked` | Not reached yet because of `--limit`. |
+
+- **Later runs.** A work that was not found is looked for again after
+  30 days, or at once with `--again`. A search that a lookup service
+  cut short is repeated on the next run.
+
+**Not built yet.** A personal account's library cannot receive fetched
+copies. Tier B is the first author only. The corresponding
 author and contribution statements are not recorded on bylines. Google
 Scholar publication lists are not collected. A private account's
 library has no corpus, and the website shows no known-work or corpus
