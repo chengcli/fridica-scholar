@@ -342,6 +342,26 @@ class FetchTests(unittest.TestCase):
             db, AUTHOR, self.folder, finder=finder, today=TODAY, **options
         )
 
+    def test_conference_abstracts_are_left_alone_unless_asked_for(self):
+        works = [
+            {**work(1), "type": "conference-abstract"},
+            work(2, ids={"doi": "10.5194/egusphere-egu23-4314"}),
+            work(3, ids={"doi": "10.5194/EPSC2024-154"}),
+            # A Copernicus preprint or journal article is not a meeting abstract.
+            work(4, ids={"doi": "10.5194/egusphere-2024-1234"}),
+        ]
+        db, finder = Db(works), Found()
+        result = self.run_fetch(db, finder, limit=1)
+        self.assertEqual((result["missing"], result["examined"]), (4, 1))
+        self.assertEqual(result["recorded"], {"abstract": 3, "not_found": 1})
+        record = json.loads((self.folder / f"{AUTHOR}.json").read_text())
+        self.assertEqual(
+            record["works"][0]["reason"], "A conference abstract. Not looked for"
+        )
+        self.assertNotIn("checked", record["works"][0])
+        again = self.run_fetch(Db(works), Found(), abstracts=True, again=True)
+        self.assertEqual(again["recorded"], {"not_found": 4})
+
     def test_without_a_parser_the_file_lists_what_was_found_and_what_was_not(self):
         works = [
             work(1),

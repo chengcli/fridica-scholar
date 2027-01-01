@@ -201,6 +201,11 @@ def main(argv):
         help="Look again for works that were not found in the last 30 days",
     )
     fetching.add_argument(
+        "--abstracts",
+        action="store_true",
+        help="Also look for conference abstracts. They are left alone by default",
+    )
+    fetching.add_argument(
         "--allow-provider",
         action="store_true",
         help="Send each PDF found to the selected agent CLI to parse it, then save it "
@@ -372,6 +377,7 @@ def main(argv):
                 library=library,
                 limit=args.limit,
                 again=args.again,
+                abstracts=args.abstracts,
             )
         elif args.command == "add-source":
             result = db.add_profile_source(str(UUID(args.author)), args.kind, args.url)

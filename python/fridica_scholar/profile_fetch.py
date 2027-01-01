@@ -39,6 +39,8 @@ _META = re.compile(r"<meta\b[^>]*>", re.IGNORECASE)
 _ATTRIBUTE = re.compile(r"""([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
 # Seconds between two requests to one host. arXiv asks for three.
 _PAUSE = {"arxiv.org": 3.0}
+# Meeting abstracts that Copernicus registers with a DOI, for EGU and EPSC.
+_MEETING = re.compile(r"10\.5194/(?:egusphere-egu|epsc)", re.IGNORECASE)
 _OPEN = ("GOLD", "GREEN", "HYBRID", "BRONZE")
 _KEPT = ("status", "reason", "checked", "tried", "found", "bundle", "incomplete")
 _last = {}
@@ -87,6 +89,12 @@ def doi_of(work):
     except ValueError:
         pass
     return None
+
+
+def is_abstract(work):
+    """Whether a listed work is a conference abstract: about a page, with no article text."""
+    doi = (work.get("ids") or {}).get("doi") or ""
+    return work.get("type") == "conference-abstract" or bool(_MEETING.match(doi))
 
 
 def key_of(work):
@@ -393,6 +401,7 @@ def fetch_missing(
     library=None,
     limit=20,
     again=False,
+    abstracts=False,
     finder=None,
     today=None,
 ):
@@ -401,7 +410,8 @@ def fetch_missing(
     Without a content client nothing is parsed or saved: the open copies found
     are only listed. A content token saves to the library it is granted. A
     personal account saves to the shared catalogue. A work that was looked for
-    in the last 30 days is not looked for again unless asked.
+    in the last 30 days is not looked for again unless asked. Conference
+    abstracts are recorded and left alone unless asked for.
     """
     if content is not None and getattr(content, "private", False) and not library:
         library = CATALOGUE_SOURCE
@@ -448,6 +458,12 @@ def fetch_missing(
                 **{k: work.get(k) for k in ("title", "year", "venue")},
             }
             old = previous.get(key)
+            if not abstracts and is_abstract(work):
+                entry.update(
+                    status="abstract", reason="A conference abstract. Not looked for"
+                )
+                entries.append(entry)
+                continue
             if (
                 stopped
                 or examined >= limit

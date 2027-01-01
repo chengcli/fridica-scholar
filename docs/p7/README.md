@@ -453,6 +453,7 @@ report["recorded"]   # counts by status of the works left in the file
   | `partial` | The parse at `bundle` needs repair. |
   | `failed` | The copy was parsed but not saved. `reason` says why. The parse is kept and the next run uploads it. |
   | `not_checked` | Not reached yet because of `--limit`. |
+  | `abstract` | A conference abstract. It is left alone unless `--abstracts` is given. |
 
 - **Later runs.** A work that was not found is looked for again after
   30 days, or at once with `--again`. A search that a lookup service
