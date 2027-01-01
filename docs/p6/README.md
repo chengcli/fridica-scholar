@@ -6,8 +6,8 @@ confirmed publications, source topics and saved citations from the
 the papers and their links. P6.1 expands discovery. P6.2 and P6.3 add the
 [unified website](website.md) for public search and human work on the
 database. [Run the site](website.md#start-the-local-website) with a private reader account.
-The [design preview](website.html) illustrates the screens with
-sample data. P7 builds a [research profile](../p7/README.md) for each
+The [page design](redesign.md) lists the pages for a reader, a curator
+and a manager. P7 builds a [research profile](../p7/README.md) for each
 indexed person. Interpretation, detailed evidence and client support
 follow as P7.6.
 The site runs locally through P8. [P9](website.md#phase-9--aws-deployment)

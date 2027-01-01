@@ -12,7 +12,7 @@ from http.server import ThreadingHTTPServer
 from importlib.resources import files
 from pathlib import Path
 
-from . import article, models, review_http, semantic, zotero
+from . import article, models, review_http, semantic, web_pages, zotero
 from .library import Library, LibraryError
 from .query_encoder import PipeEncoder
 from .web_progress import Companion, Dashboard
@@ -22,6 +22,7 @@ _ASSETS = {
     "": ("text/html; charset=utf-8", "website.html"),
     "site.js": ("text/javascript; charset=utf-8", "website.js"),
     "site.css": ("text/css; charset=utf-8", "website.css"),
+    "curate.js": ("text/javascript; charset=utf-8", "website_curate.js"),
     "review/": ("text/html; charset=utf-8", "review_ui.html"),
     "review/app.js": ("text/javascript; charset=utf-8", "review_ui.js"),
 }
@@ -87,7 +88,27 @@ class _Handler(review_http._Handler):
                 media, name = _ASSETS[path]
                 return self._send(200, media, files("fridica_scholar").joinpath(name).read_bytes())
             if not write and path == "session":
-                result = {"private": private, "dashboard": private and bool(server.dashboard)}
+                result = {
+                    "private": private,
+                    "dashboard": private and bool(server.dashboard),
+                    "library": private and bool(server.shelf),
+                    "curator": private and bool(server.desk),
+                    "profiles": private and bool(server.dashboard and server.dashboard.curator),
+                }
+            elif (
+                private
+                and (route := web_pages.ROUTES.get(path))
+                and route[0] == write
+                and getattr(server, route[1])
+            ):
+                try:
+                    result = route[2](getattr(server, route[1]), data)
+                except LibraryError as exc:
+                    if exc.status not in (400, 403, 404, 409, 429):
+                        raise
+                    # The owner needs the service's reason for a refused decision.
+                    reason = str(exc).split(": ", 1)[-1][:300]
+                    return self._send(exc.status, *review_http._json({"error": reason}))
             elif write and path == "search":
                 result = scope.search(data["query"])
             elif write and private and path == "study":
@@ -134,13 +155,16 @@ class _Server(ThreadingHTTPServer):
 
 
 @contextmanager
-def server(private, dashboard, *, public=None, port=0):
+def server(private, dashboard, *, public=None, port=0, shelf=None, desk=None, status=None):
     with _Server(("127.0.0.1", port), _Handler) as http:
         http.authority = f"127.0.0.1:{http.server_port}"
         http.prefix = f"/local/{secrets.token_urlsafe(32)}/"
         http.private = private
         http.public = public
         http.dashboard = dashboard
+        http.shelf = shelf
+        http.desk = desk
+        http.status = status
         yield http
 
 
@@ -158,6 +182,11 @@ def main(args=None):
         "--profiles",
         action="store_true",
         help="Show research profile progress in the dashboard, read with SCHOLAR_TOKEN",
+    )
+    parser.add_argument(
+        "--curator",
+        action="store_true",
+        help="Allow curator decisions from this site, made with SCHOLAR_TOKEN",
     )
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--model", help="Local embedding checkpoint")
@@ -191,9 +220,19 @@ def main(args=None):
                 parser.error("Provision a separate public library")
             public = Catalogue(guest, encoder, publication=opts.public_approvals, lock=lock)
             public._validate_collection(public._grant())
-        curator = Library(token=os.environ["SCHOLAR_TOKEN"]) if opts.profiles else None
+        trusted = opts.profiles or opts.curator
+        curator = Library(token=os.environ["SCHOLAR_TOKEN"], timeout=60) if trusted else None
         dashboard = Dashboard(client, companion, curator)
-        with server(private, dashboard, public=public, port=opts.port) as http:
+        desk = web_pages.Desk(curator) if opts.curator else None
+        with server(
+            private,
+            dashboard,
+            public=public,
+            port=opts.port,
+            shelf=web_pages.Shelf(client),
+            desk=desk,
+            status=web_pages.Status(client, desk, companion, encoder),
+        ) as http:
             url = f"http://{http.authority}{http.prefix}"
             if opts.launcher:
                 marker = "<!doctype html><!-- Scholar website -->"

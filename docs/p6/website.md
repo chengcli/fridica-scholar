@@ -1,6 +1,6 @@
 # Scholar website · Search and curation
 
-**Local implementation and rollout plan · P6–P9** · [Screen designs](website.html) · [Roadmap](../roadmap.md)
+**Local implementation and rollout plan · P6–P9** · [Page design](redesign.md) · [Roadmap](../roadmap.md)
 
 A reader asks a question and sees which papers address it, with the exact
 words and page that support each match. A reviewer works through the same
@@ -50,14 +50,64 @@ pipe. The model profile and vector come back over standard output. Without
 a compatible encoder, the results show **Lexical fallback**. The website
 does not need a local PostgreSQL installation.
 
-## One site and two audiences
+## One site and three roles
 
-The web server listens on loopback through P8. Private search and the
-dashboard use the owner launch URL. The **Dashboard** link opens
-`#dashboard`. Results use `#results`, with the query held in the tab.
-Select a result to read the excerpts on the right. Use **Inspect and correct**
-on the dashboard for a pending review. Search, ranking and the selected batch stay in the tab
-while switching views.
+The web server listens on loopback through P8. Every page is a plain list
+or record. The address after `#` holds the page, the query and the filters,
+so a reload or the back button returns to the same view.
+
+| Page | Address | Who | What it does |
+| --- | --- | --- | --- |
+| Search | `#/search?q=` | Reader | Ranked works with the matching text, figure and table |
+| Works | `#/works` | Reader | The library as a table, with filters. Save a paper by DOI |
+| Work | `#/work/ID` | Reader | The record, sources, bylines, figures and tables, citations and history. Edit tags and notes, detach a source, remove the entry |
+| Authors | `#/authors`, `#/author/ID` | Reader | Verified authors, their career, lineage and papers |
+| Journals | `#/journals` | Reader | Journals of the saved papers |
+| Catalogue | `#/catalogue` | Reader | Verified shared records by title, DOI, ISSN or ORCID |
+| Library | `#/library` | Reader | Parsing and indexing progress, and the review of flagged papers |
+| Curate | `#/curate`, `#/curate/ID` | Curator | Research profiles: facts, sources, works, papers, lineage, runs and identity |
+| Manage | `#/manage` | Manager | Service status and counts, and the commands that need a shell |
+
+A reader page uses the account in `SCHOLAR_LIBRARY_TOKEN`. An account's
+read-only agent token shows the same pages without the edit controls.
+
+### Curate from the site
+
+Start the site with `--curator` and the trusted `SCHOLAR_TOKEN` to make
+curator decisions in the browser.
+
+```sh
+SCHOLAR_TOKEN=... fridica-scholar web --curator --launcher "$HOME/scholar-local.html"
+```
+
+**Curate** lists each person whose profile is being collected. A person
+opens in seven tabs.
+
+| Tab | Decisions |
+| --- | --- |
+| Facts | Accept or reject a position or an identifier. Accept all corroborated facts. Record a position or an identifier. Mark a part as having nothing more to find |
+| Sources | Bind a source to the person with its origin, reject it or mark it unreachable. Register a page, CV, thesis or genealogy entry |
+| Works | Import the record of a missing work |
+| Papers | Confirm, reject or unlink an authorship. Compare candidates for a byline position, link it or clear it. Mark the text of a paper unobtainable |
+| Lineage | Accept or reject a mentorship. Record a mentor |
+| Runs | Start, advance or cancel a collection run |
+| Identity | Edit the name and identifiers. Preview and apply a merge or an undo. Remove or restore the profile |
+
+Write the evidence note at the top of the page before a decision. Each
+decision is sent with that note and the revision shown. When the record
+changed in the meantime the service refuses, and the page shows the new
+state. Removing a profile asks for the person's name. A curator can also
+publish or replace a verified record from **Catalogue**.
+
+With `--curator` the browser of the workstation owner receives evidence,
+revisions and row UUIDs of the trusted workspace. Without it the site
+holds no curator credential. The service records each decision under the
+`curator` role. It has no named reviewers.
+
+These steps stay on a workstation, because they need local files, Zotero
+or an agent CLI: parsing and uploading PDFs, reading profile pages,
+`profile fetch`, DOI enrichment plans and identity splits. **Manage**
+lists them with their commands.
 
 ### Preview approved public results
 
@@ -118,19 +168,18 @@ without changing the public search scope.
    priority, one result per edition and deterministic tie breaks. Default
    to hybrid search. Label lexical fallback when semantic retrieval is
    unavailable. Access failures stop the request.
-3. **Explore authors and journals.** The left column counts articles in
-   the ranked results. Select an indexed author to see their confirmed
-   publication history and filter the results by profile UUID. A journal
-   link filters by journal UUID when available, otherwise by exact title.
-   Printed name links filter by spelling and may include namesakes. Select
-   **All results** to clear the filter.
-4. **Read.** The middle column preserves the [benchmark](../../scripts/evaluate_retrieval.py)
-   order and original ranks, with ten results per page. Expand an article
-   for the full printed byline and score. The first paper opens automatically.
-   Choose another title to update the evidence without rerunning search.
-5. **Inspect evidence.** The right column shows the selected paper’s DOI
-   and up to one matching text block, figure and table from its current
-   parse. Page links jump to the corresponding excerpts. The two highest
+3. **Filter by author or journal.** The left column counts articles in
+   the ranked results. A verified author filters by profile UUID. A journal
+   filters by title. Printed names are offered only when no author is
+   verified. They filter by spelling and may include namesakes. Remove
+   a filter with its **×**.
+4. **Read.** The list preserves the [benchmark](../../scripts/evaluate_retrieval.py)
+   order and original ranks, with ten results per page. Each row shows the
+   byline, journal, year, DOI, match type and score. On the private site
+   the title opens the work and a verified author opens their page.
+5. **Inspect evidence.** Each result has a button for up to one matching
+   text block, figure and table from its current parse. A button opens
+   the block under the result. The first result opens automatically. The two highest
    ranked regions qualify directly. An additional type needs at least two
    query terms in its indexed content or caption, or the single available
    term for a one-term query. Page-only hits do not identify a specific
@@ -245,22 +294,22 @@ requires it. An indexed paper does not automatically become public.
 
 ## Phase 7 · Research profile
 
-Selecting an indexed author in a private search shows their
+A verified author's page shows their
 [research profile](../p7/README.md#7--left-column-of-the-results-page)
-above the history. It lists the current position, other identifiers,
-the dated career and the institutions printed on their papers. Accepted
-positions carry ✓. Positions that independent sources agree on carry ◦
-until a curator decides. **Lineage** lists mentors and students with
-the same marks. A person in the current results can be selected. A
-later phase adds corpus counts.
+above their papers. It lists the current position, other identifiers,
+the dated career and the institutions printed on their papers. Each
+position and each mentor or student carries its status: `accepted`, or
+`corroborated` until a curator decides. A person who is also a verified
+author of this library is a link. A later phase adds corpus counts.
 The public preview shows no profile yet.
 
 Start the site with `--profiles` and `SCHOLAR_TOKEN` to add a
-**Research profiles** panel to the dashboard. It lists each person whose
+**Research profiles** panel to the **Library** page. It lists each person whose
 profile is [being collected](../p7/README.md#collect-from-registries),
 the state of every section and what waits for review. The panel is
 read-only. It sends names, states and counts to the browser, never
-evidence, revisions or row UUIDs. Decisions are made from Python.
+evidence, revisions or row UUIDs. Use `--curator` to
+[decide from the site](#curate-from-the-site).
 
 **Research history** opens from verified author links in the index and on
 results. The private timeline uses the reader's confirmed library papers,
@@ -280,7 +329,7 @@ authorship or citation. Zotero and MCP use the same authorized references.
 
 ## Phase 8 · Search performance
 
-Keep the home page unchanged. Add **Ranking** on the results page with
+Add **Ranking** on the results page with
 automatic, hybrid, text reranking and multimodal reranking options when
 available. Show the mode actually used, any fallback and whether the order
 is final. If reranking runs after the initial list appears, offer the new

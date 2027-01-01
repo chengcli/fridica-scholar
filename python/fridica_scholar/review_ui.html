@@ -6,33 +6,33 @@
 <title>Paper review · Fridica Scholar</title>
 <style>
 :root {
-  --ink:#192f31; --muted:#53666a; --teal:#00685e; --pale:#e5f3ef;
-  --paper:#fffefa; --line:#d8ded9; --ground:#f4f4ef;
-  font:15px/1.5 system-ui,sans-serif; color:var(--ink); background:var(--ground);
+  --ink:#1a1a1a; --muted:#5f6368; --teal:#0b57d0; --pale:#eef3fd;
+  --paper:#fff; --line:#d9dce0; --ground:#fff;
+  font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif; color:var(--ink); background:var(--ground);
 }
 * { box-sizing:border-box }
 body,h1,h2,p,fieldset,figure { margin:0 }
 [hidden] { display:none !important }
-h1,h2 { font-family:Georgia,serif; font-weight:500; line-height:1.18; text-wrap:pretty }
+h1,h2 { font-weight:600; line-height:1.25 }
 h1 { font-size:1.48rem }
-h2 { font-size:clamp(1.4rem,2vw,2.05rem); letter-spacing:-.02em }
+h2 { font-size:1.3rem }
 small,.sub { color:var(--muted); font-size:.86rem }
 a { color:var(--teal); text-underline-offset:3px; font-weight:550 }
 button,input,select,textarea {
   font:inherit; font-size:.91rem; color:inherit; background:white;
-  border:1px solid #bccbc7; border-radius:7px; padding:.48rem .75rem; min-width:0;
+  border:1px solid #bccbc7; border-radius:2px; padding:.48rem .75rem; min-width:0;
 }
 button,select { cursor:pointer }
 button { font-weight:560; line-height:1.4; min-height:2.36rem }
-button:enabled:hover { background:#eef5f1; border-color:var(--teal) }
+button:enabled:hover { background:#f6f7f8; border-color:var(--teal) }
 button:disabled { opacity:.48; cursor:default }
 button.primary { background:var(--teal); color:white; border-color:var(--teal) }
-button.primary:enabled:hover { background:#044e49 }
-:focus-visible { outline:3px solid #138783; outline-offset:2px }
+button.primary:enabled:hover { background:#0842a0 }
+:focus-visible { outline:2px solid var(--teal); outline-offset:2px }
 .flex { display:flex; align-items:center; gap:.55rem; flex-wrap:wrap }
 .between { justify-content:space-between }
 header { background:var(--paper); border-bottom:1px solid var(--line); padding:.9rem 2vw }
-.brand { color:var(--teal); font-weight:700; letter-spacing:-.03em; font-size:1.05rem }
+.brand { color:var(--ink); font-weight:700; font-size:1.05rem }
 header h1 { padding-left:1rem; margin-left:.6rem; border-left:1px solid var(--line) }
 main {
   max-width:1700px; margin:auto; padding:1.5rem 2vw;
@@ -49,7 +49,7 @@ aside { display:flex; flex-direction:column; gap:.9rem; min-width:0; position:st
 }
 #papers button:focus-visible { outline-offset:-3px }
 #papers button:hover { background:var(--paper) }
-#papers button[aria-current=true] { color:#094c47; background:var(--pale); box-shadow:inset 3px 0 var(--teal) }
+#papers button[aria-current=true] { color:var(--ink); background:var(--pale); box-shadow:inset 3px 0 var(--teal) }
 #papers small { display:block; margin-top:.42rem; font-size:.8rem }
 #papers button span { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden }
 article,.content,section { min-width:0 }
@@ -58,40 +58,40 @@ article { overflow-wrap:anywhere }
 #reason { margin:.8rem 0 1.15rem; color:var(--muted); font-size:.95rem }
 #doi { font-variant-numeric:tabular-nums; margin-right:.6rem }
 .content { display:grid; grid-template-columns:minmax(0,1fr) clamp(19rem,26vw,24rem); gap:1.2rem; align-items:start }
-.card { border:1px solid var(--line); border-radius:12px; padding:1.15rem; background:var(--paper) }
-.eyebrow { font-size:.73rem; text-transform:uppercase; color:var(--muted); font-weight:700; letter-spacing:.09em }
+.card { border:1px solid var(--line); border-radius:2px; padding:1.15rem; background:var(--paper) }
+.eyebrow { font-size:.73rem; color:var(--muted); font-weight:600 }
 #flag { flex:1; width:100%; max-width:100%; text-overflow:ellipsis }
 #flags { flex-wrap:nowrap }
 #badges { margin:1rem 0 .45rem }
-.badge { background:#f8ebd2; color:#744316; border-radius:5px; padding:.15rem .48rem; font-size:.82rem; font-weight:650 }
+.badge { background:#f8ebd2; color:#744316; border-radius:2px; padding:.15rem .48rem; font-size:.82rem; font-weight:650 }
 #guidance { font-size:.96rem }
 #ignore { margin-bottom:1rem; padding-bottom:1rem; border-bottom:1px solid var(--line) }
 #ignore .flex { flex-wrap:nowrap; margin-top:.5rem }
 #ignore button { flex:1; font-size:.86rem; padding:.4rem .5rem }
 #ignore button[aria-pressed=true] { background:var(--ink); color:white; border-color:var(--ink) }
 #ignore p { margin-top:.45rem; font-size:.82rem }
-#cells { margin:.7rem 0; border-radius:8px; background:var(--pale); padding:.75rem }
+#cells { margin:.7rem 0; border-radius:2px; background:var(--pale); padding:.75rem }
 #cells label { display:block; margin:.65rem 0 .2rem; font-size:.88rem; font-weight:600 }
 #cells input[type=text] { width:100%; border-color:var(--teal) }
 #cells .blank { margin-top:.25rem; font-size:.82rem; font-weight:400 }
 #cells input[type=checkbox] { accent-color:var(--teal); vertical-align:middle }
 #cells input:disabled { background:transparent }
 #editRegion { width:100%; margin-top:.5rem; font-size:.86rem; padding:.4rem .5rem }
-#editor { width:100%; min-height:9rem; margin:.48rem 0 0; font:1.05rem/1.5 Georgia,serif; border-color:var(--teal) }
+#editor { width:100%; min-height:9rem; margin:.48rem 0 0; font:inherit; line-height:1.5; border-color:var(--teal) }
 .badge.off { background:#e4e7e4; color:var(--muted) }
 #evidence { margin-top:1rem }
 #imageTools { margin-bottom:.55rem }
 #imageTools button { font-size:.83rem; padding:.32rem .55rem; min-height:2rem }
-figure { position:relative; overflow:hidden; background:#fff; border:1px solid var(--line); border-radius:5px }
+figure { position:relative; overflow:hidden; background:#fff; border:1px solid var(--line); border-radius:2px }
 img { display:block; position:absolute }
 #box { position:absolute; outline:2px solid #008274; background:rgba(0,132,110,.045); box-shadow:0 0 0 100vw rgba(20,47,50,.08) }
 #outlines { position:absolute; inset:0; pointer-events:none }
 #outlines div { position:absolute; outline:1px solid #008274; background:rgba(0,132,110,.045) }
-#excerpt { white-space:pre-wrap; max-height:15rem; overflow:auto; font:1.05rem/1.5 Georgia,serif; margin-top:.48rem }
+#excerpt { white-space:pre-wrap; max-height:15rem; overflow:auto; font:inherit; line-height:1.5; margin-top:.48rem }
 #transcription { margin-top:1.15rem; border-top:1px solid var(--line); padding-top:.95rem }
 fieldset,legend { min-width:0; border:0; padding:0 }
 legend { font-size:1.06rem; font-weight:650; margin-bottom:.75rem }
-.choice { display:flex; gap:.56rem; align-items:start; margin-top:.55rem; cursor:pointer; border:1px solid var(--line); padding:.58rem .72rem; border-radius:7px; font-size:.92rem }
+.choice { display:flex; gap:.56rem; align-items:start; margin-top:.55rem; cursor:pointer; border:1px solid var(--line); padding:.58rem .72rem; border-radius:2px; font-size:.92rem }
 .choice:hover,.choice:has(:checked) { border-color:var(--teal); background:var(--pale) }
 input[type=radio] { accent-color:var(--teal); margin:.23rem 0; flex-shrink:0 }
 .choice small { display:block; font-size:.82rem; margin-top:.12rem }
@@ -104,7 +104,7 @@ textarea { width:100%; resize:vertical; display:block; min-height:4.2rem; margin
 #outage { font-size:.8rem; padding:0 .15rem; font-weight:600 }
 #policy,#status:not(:empty) { margin-top:.64rem }
 #status { color:var(--teal); font-weight:600; font-size:.9rem }
-#error { color:#863522; background:#fbe7dd; padding:.7rem; border-radius:6px; margin-bottom:.8rem; position:sticky; top:0; z-index:1 }
+#error { color:#863522; background:#fbe7dd; padding:.7rem; border-radius:2px; margin-bottom:.8rem; position:sticky; top:0; z-index:1 }
 #empty { padding:clamp(2rem,6vw,6rem) 1.5rem; text-align:center }
 #empty p { margin:.8rem auto 0; max-width:32rem; color:var(--muted) }
 #empty svg { margin-bottom:1rem; color:var(--teal) }

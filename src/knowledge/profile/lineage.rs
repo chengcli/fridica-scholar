@@ -805,6 +805,8 @@ impl Store {
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .execute(&mut *tx)
             .await?;
+        // Sources of a link and named people come from claims of current snapshots.
+        sources::curator(&mut tx).await?;
         let author: Author = sqlx::query_scalar::<_, Json<Author>>(
             "SELECT to_jsonb(a) FROM scholar_authors a WHERE id=$1 AND redirect_to IS NULL",
         )

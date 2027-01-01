@@ -122,6 +122,7 @@ jobs:
           python -m unittest discover -s tests -p test_profile_cli.py -v
           python -m unittest discover -s tests -p test_profile_sources.py -v
           python -m unittest discover -s tests -p test_profile_fetch.py -v
+          python -m unittest discover -s tests -p test_web_pages.py -v
       - name: Validate Lightsail and worker systemd units against the installed CLI
         if: runner.os == 'Linux'
         run: |
